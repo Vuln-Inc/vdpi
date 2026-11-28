@@ -1,12 +1,12 @@
 {
-    "version": "0.6.3",
+    "version": "0.6.4",
     "description": "Zero-hassle, self-healing anti-DPI engine in Rust (CLI & Control Center TUI)",
     "homepage": "https://github.com/Vuln-Inc/vdpi",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Vuln-Inc/vdpi/releases/download/v0.6.3/vdpi-windows-x86_64.zip",
-            "hash": "bfc88e8e2f1a4fb1a0932658f5c42fe1567d364e162b9e504ae8832a33113609"
+            "url": "https://github.com/Vuln-Inc/vdpi/releases/download/v0.6.4/vdpi-windows-x86_64.zip",
+            "hash": "94ce2725ba1c4b837285bb99c5ff3cfcfab88c23fcc01a4cb8d6d0779081dda9"
         }
     },
     "bin": "vdpi.exe",
