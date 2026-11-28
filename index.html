@@ -3,334 +3,1096 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>vdpi - Self-healing anti-DPI engine in Rust</title>
-  <meta name="description" content="Download vdpi Desktop GUI, CLI/TUI, Android, and iOS. Zero remote servers, zero telemetry, MIT licensed.">
+  <title>vdpi - Downloads</title>
+  <meta name="description" content="Download vdpi for Windows, macOS, Linux, Android, and iOS.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('vdpi-pages-theme');
+        if (saved === 'dark' || saved === 'light') {
+          document.documentElement.setAttribute('data-theme', saved);
+        }
+      } catch (_) {}
+    })();
+  </script>
   <style>
     :root {
-      color-scheme: dark light;
-      --bg: #0b0d10;
-      --surface: #13171d;
-      --surface-2: #191f28;
-      --border: #252d3a;
-      --border-strong: #364152;
-      --text: #f3f5f8;
-      --muted: #98a2b3;
-      --accent: #38bdf8;
-      --accent-soft: rgba(56, 189, 248, 0.12);
-      --ok: #34d399;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+      --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-mono: 'Geist Mono', ui-monospace, 'SFMono-Regular', 'Cascadia Code', Consolas, monospace;
+
+      --weight-regular: 400;
+      --weight-medium: 500;
+      --weight-semibold: 600;
+
+      --radius-sm: 6px;
+      --radius-md: 8px;
+      --radius-lg: 10px;
+
+      --duration-fast: 100ms;
+      --duration-base: 120ms;
+      --duration-slow: 180ms;
+      --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+      --ease-thumb: cubic-bezier(0.22, 1, 0.36, 1);
+
+      --container: 840px;
     }
+
+    /* Dark Theme (Default) — Neutral Charcoal */
+    :root,
+    [data-theme="dark"] {
+      color-scheme: dark;
+      --bg-canvas: #0B0C0E;
+      --bg-surface: #131518;
+      --bg-surface-subtle: #171A1F;
+      --bg-surface-hover: #21252D;
+      --bg-input: #0E1013;
+
+      --segmented-track: #0E1013;
+      --segmented-thumb: #2A303C;
+      --segmented-thumb-border: #5B6577;
+
+      --border-hairline: rgba(255, 255, 255, 0.07);
+      --border-subtle: rgba(255, 255, 255, 0.10);
+      --border-default: rgba(255, 255, 255, 0.14);
+      --border-strong: rgba(255, 255, 255, 0.22);
+      --border-control: #6C778C;
+
+      --ink-primary: #F3F4F6;
+      --ink-secondary: #A1A6B0;
+      --ink-tertiary: #949BA8;
+      --ink-muted: #7D8593;
+      --ink-on-accent: #FFFFFF;
+
+      --accent: #2563EB;
+      --accent-hover: #1D4ED8;
+      --accent-fg: #60A5FA;
+      --focus-ring-color: #60A5FA;
+
+      --status-green-fg: #30D158;
+      --status-green-border: rgba(48, 209, 88, 0.36);
+
+      --card-shadow: none;
+      --thumb-shadow: none;
+    }
+
+    /* Light Theme — Crisp Neutral */
+    [data-theme="light"] {
+      color-scheme: light;
+      --bg-canvas: #F5F6F8;
+      --bg-surface: #FFFFFF;
+      --bg-surface-subtle: #EDF0F4;
+      --bg-surface-hover: #E9ECF1;
+      --bg-input: #F7F8FA;
+
+      --segmented-track: #D8DDE6;
+      --segmented-thumb: #FFFFFF;
+      --segmented-thumb-border: rgba(11, 12, 14, 0.10);
+
+      --border-hairline: rgba(11, 12, 14, 0.07);
+      --border-subtle: rgba(11, 12, 14, 0.10);
+      --border-default: rgba(11, 12, 14, 0.14);
+      --border-strong: rgba(11, 12, 14, 0.24);
+      --border-control: #767E8D;
+
+      --ink-primary: #111317;
+      --ink-secondary: #4E5460;
+      --ink-tertiary: #575E6B;
+      --ink-muted: #626976;
+      --ink-on-accent: #FFFFFF;
+
+      --accent: #0066CC;
+      --accent-hover: #0055B3;
+      --accent-fg: #0052A3;
+      --focus-ring-color: #0066CC;
+
+      --status-green-fg: #146932;
+      --status-green-border: rgba(24, 121, 58, 0.36);
+
+      --card-shadow: 0 1px 2px rgba(11, 12, 14, 0.05);
+      --thumb-shadow: 0 1px 2px rgba(11, 12, 14, 0.10);
+    }
+
     @media (prefers-color-scheme: light) {
-      :root {
-        --bg: #f8fafc;
-        --surface: #ffffff;
-        --surface-2: #f1f5f9;
-        --border: #e2e8f0;
-        --border-strong: #cbd5e1;
-        --text: #0f172a;
-        --muted: #475569;
-        --accent: #0284c7;
-        --accent-soft: rgba(2, 132, 199, 0.09);
-        --ok: #059669;
+      :root:not([data-theme="dark"]) {
+        color-scheme: light;
+        --bg-canvas: #F5F6F8;
+        --bg-surface: #FFFFFF;
+        --bg-surface-subtle: #EDF0F4;
+        --bg-surface-hover: #E9ECF1;
+        --bg-input: #F7F8FA;
+
+        --segmented-track: #D8DDE6;
+        --segmented-thumb: #FFFFFF;
+        --segmented-thumb-border: rgba(11, 12, 14, 0.10);
+
+        --border-hairline: rgba(11, 12, 14, 0.07);
+        --border-subtle: rgba(11, 12, 14, 0.10);
+        --border-default: rgba(11, 12, 14, 0.14);
+        --border-strong: rgba(11, 12, 14, 0.24);
+        --border-control: #767E8D;
+
+        --ink-primary: #111317;
+        --ink-secondary: #4E5460;
+        --ink-tertiary: #575E6B;
+        --ink-muted: #626976;
+        --ink-on-accent: #FFFFFF;
+
+        --accent: #0066CC;
+        --accent-hover: #0055B3;
+        --accent-fg: #0052A3;
+        --focus-ring-color: #0066CC;
+
+        --status-green-fg: #146932;
+        --status-green-border: rgba(24, 121, 58, 0.36);
+
+        --card-shadow: 0 1px 2px rgba(11, 12, 14, 0.05);
+        --thumb-shadow: 0 1px 2px rgba(11, 12, 14, 0.10);
       }
     }
-    * { box-sizing: border-box; }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scrollbar-gutter: stable;
+    }
+
     body {
       margin: 0;
-      font-family: var(--sans);
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.5;
-      -webkit-font-smoothing: antialiased;
-    }
-    main {
-      max-width: 920px;
-      margin: 0 auto;
-      padding: 48px 20px 72px;
-    }
-    header {
-      margin-bottom: 36px;
-    }
-    .kicker {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      font-family: var(--mono);
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--accent);
-      background: var(--accent-soft);
-      border: 1px solid var(--border);
-      padding: 4px 10px;
-      border-radius: 999px;
-      margin-bottom: 14px;
-    }
-    h1 {
-      margin: 0 0 10px;
-      font-size: 32px;
-      font-weight: 600;
-      letter-spacing: -0.025em;
-    }
-    .lead {
-      margin: 0;
-      color: var(--muted);
-      font-size: 15px;
-      max-width: 68ch;
-    }
-    h2 {
-      font-size: 13px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--muted);
-      margin: 34px 0 12px;
-    }
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      overflow: hidden;
-    }
-    .row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 14px;
-      padding: 16px 18px;
-      border-top: 1px solid var(--border);
-    }
-    .row:first-child { border-top: 0; }
-    .info { flex: 1 1 360px; min-width: 0; }
-    .label {
-      font-size: 15px;
-      font-weight: 600;
-      margin-bottom: 3px;
-    }
-    .sub {
-      font-size: 13px;
-      color: var(--muted);
-    }
-    .cmd-group {
+      min-height: 100vh;
       display: flex;
       flex-direction: column;
-      gap: 8px;
-      margin-top: 10px;
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 20px;
+      font-weight: var(--weight-regular);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
     }
-    .cmd {
+
+    :focus-visible {
+      outline: 2px solid var(--focus-ring-color);
+      outline-offset: 2px;
+    }
+
+    .tnum {
+      font-variant-numeric: tabular-nums;
+      font-feature-settings: "tnum" 1;
+    }
+
+    /* Top Bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      height: 52px;
+      background: var(--bg-canvas);
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .topbar-inner {
+      max-width: var(--container);
+      height: 100%;
+      margin: 0 auto;
+      padding: 0 24px;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
       gap: 10px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 10px;
-      font-family: var(--mono);
-      font-size: 12.5px;
-      overflow-x: auto;
-    }
-    .cmd code {
-      white-space: nowrap;
-      color: var(--text);
-    }
-    .tag {
-      font-size: 11px;
-      font-family: var(--sans);
-      font-weight: 600;
-      color: var(--muted);
-      margin-right: 6px;
+      text-decoration: none;
+      color: var(--ink-primary);
       user-select: none;
     }
-    .copy-btn {
+
+    .brand-mark {
+      width: 20px;
+      height: 20px;
       flex-shrink: 0;
-      font-family: var(--sans);
+      color: var(--ink-primary);
+    }
+
+    .brand-name {
+      font-size: 14px;
+      font-weight: var(--weight-semibold);
+      letter-spacing: -0.02em;
+    }
+
+    .brand-ver {
+      font-family: var(--font-mono);
       font-size: 12px;
-      font-weight: 500;
-      color: var(--text);
-      background: var(--surface);
-      border: 1px solid var(--border-strong);
-      border-radius: 6px;
-      padding: 4px 9px;
-      cursor: pointer;
+      color: var(--ink-muted);
     }
-    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
-    .copy-btn[data-copied="1"] { border-color: var(--ok); color: var(--ok); }
-    .links {
+
+    .topnav {
       display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
       align-items: center;
+      gap: 18px;
     }
-    .btn {
-      display: inline-block;
+
+    .topnav a {
       font-size: 13px;
-      font-weight: 500;
+      font-weight: var(--weight-medium);
+      color: var(--ink-secondary);
       text-decoration: none;
-      color: var(--text);
-      background: var(--surface-2);
-      border: 1px solid var(--border-strong);
-      border-radius: 8px;
-      padding: 7px 12px;
-      white-space: nowrap;
+      transition: color var(--duration-fast) var(--ease-standard);
     }
-    .btn:hover { border-color: var(--accent); color: var(--accent); }
-    .btn.primary {
+
+    .topnav a:hover {
+      color: var(--ink-primary);
+    }
+
+    .icon-btn {
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      color: var(--ink-secondary);
+      cursor: pointer;
+      transition: background var(--duration-fast) var(--ease-standard),
+                  border-color var(--duration-fast) var(--ease-standard),
+                  color var(--duration-fast) var(--ease-standard);
+    }
+
+    .icon-btn:hover {
+      background: var(--bg-surface-hover);
+      border-color: var(--border-default);
+      color: var(--ink-primary);
+    }
+
+    .icon-btn svg {
+      width: 15px;
+      height: 15px;
+    }
+
+    /* Main Container */
+    main {
+      width: 100%;
+      max-width: var(--container);
+      margin: 0 auto;
+      padding: 36px 24px 48px;
+      flex: 1;
+    }
+
+    /* Page Header */
+    .hero {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      margin-bottom: 28px;
+    }
+
+    .hero-copy {
+      min-width: 0;
+    }
+
+    h1 {
+      margin: 0 0 6px;
+      font-size: 24px;
+      line-height: 30px;
+      font-weight: var(--weight-semibold);
+      letter-spacing: -0.02em;
+      color: var(--ink-primary);
+    }
+
+    .lead {
+      margin: 0;
+      font-size: 14px;
+      line-height: 20px;
+      color: var(--ink-secondary);
+    }
+
+    .hero-cta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Buttons */
+    .btn {
+      height: 32px;
+      padding: 0 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-default);
+      background: var(--bg-surface-subtle);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: var(--weight-medium);
+      text-decoration: none;
+      white-space: nowrap;
+      user-select: none;
+      cursor: pointer;
+      transition: background var(--duration-fast) var(--ease-standard),
+                  border-color var(--duration-fast) var(--ease-standard),
+                  color var(--duration-fast) var(--ease-standard);
+    }
+
+    .btn:hover {
+      background: var(--bg-surface-hover);
+      border-color: var(--border-strong);
+    }
+
+    .btn-primary {
+      height: 36px;
+      padding: 0 14px;
       background: var(--accent);
       border-color: var(--accent);
-      color: #04121b;
-      font-weight: 600;
+      color: var(--ink-on-accent);
+      font-weight: var(--weight-medium);
     }
-    .btn.primary:hover { opacity: 0.92; color: #04121b; }
-    .sub-links a { color: var(--accent); text-decoration: none; }
-    .sub-links a:hover { text-decoration: underline; }
-    footer {
-      margin-top: 40px;
-      padding-top: 18px;
-      border-top: 1px solid var(--border);
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+      color: var(--ink-on-accent);
+    }
+
+    .btn-sm {
+      height: 28px;
+      padding: 0 10px;
+      font-size: 12px;
+      border-radius: var(--radius-sm);
+    }
+
+    .btn svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+
+    /* Toolbar Row: Segmented Control + Release Meta */
+    .toolbar {
       display: flex;
-      flex-wrap: wrap;
-      gap: 18px;
-      font-size: 13px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 16px;
     }
-    footer a { color: var(--muted); text-decoration: none; }
-    footer a:hover { color: var(--text); }
+
+    .segmented {
+      position: relative;
+      display: inline-grid;
+      grid-template-columns: repeat(3, minmax(92px, 1fr));
+      padding: 3px;
+      border-radius: var(--radius-md);
+      background: var(--segmented-track);
+      border: 1px solid var(--border-control);
+      user-select: none;
+    }
+
+    .segmented-thumb {
+      position: absolute;
+      top: 3px;
+      bottom: 3px;
+      left: 3px;
+      border-radius: 5px;
+      background: var(--segmented-thumb);
+      border: 1px solid var(--segmented-thumb-border);
+      box-shadow: var(--thumb-shadow);
+      pointer-events: none;
+      will-change: transform, width;
+    }
+
+    .segmented-thumb.ready {
+      transition: transform var(--duration-slow) var(--ease-thumb),
+                  width var(--duration-slow) var(--ease-thumb);
+    }
+
+    .seg-btn {
+      position: relative;
+      z-index: 1;
+      height: 28px;
+      padding: 0 14px;
+      border: 0;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: var(--weight-medium);
+      cursor: pointer;
+      border-radius: 5px;
+      white-space: nowrap;
+      transition: color var(--duration-base) var(--ease-standard);
+    }
+
+    .seg-btn:hover {
+      color: var(--ink-primary);
+    }
+
+    .seg-btn[aria-selected="true"] {
+      color: var(--ink-primary);
+    }
+
+    .toolbar-meta {
+      font-size: 12px;
+      color: var(--ink-muted);
+      white-space: nowrap;
+    }
+
+    /* Tab Panels */
+    .panel {
+      display: none;
+    }
+
+    .panel.active {
+      display: block;
+    }
+
+    .stack {
+      display: grid;
+      gap: 12px;
+    }
+
+    /* Platform Card */
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--card-shadow);
+      overflow: hidden;
+    }
+
+    .card-head {
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .card-title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .os-icon {
+      width: 16px;
+      height: 16px;
+      color: var(--ink-secondary);
+      flex-shrink: 0;
+    }
+
+    .card-title-text {
+      min-width: 0;
+    }
+
+    .card-title {
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: var(--weight-semibold);
+      color: var(--ink-primary);
+    }
+
+    .card-sub {
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-secondary);
+    }
+
+    .card-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Full-Width Symmetrical Command Grid */
+    .cmd-list {
+      padding: 12px 16px;
+      display: grid;
+      gap: 8px;
+    }
+
+    .cmd-row {
+      display: grid;
+      grid-template-columns: 56px minmax(0, 1fr) 64px;
+      align-items: center;
+      gap: 10px;
+      height: 36px;
+      padding: 0 6px 0 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-input);
+      border: 1px solid var(--border-hairline);
+    }
+
+    .cmd-tag {
+      font-size: 11px;
+      font-weight: var(--weight-medium);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--ink-muted);
+      user-select: none;
+    }
+
+    .cmd-code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-primary);
+      white-space: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      user-select: text;
+    }
+
+    .cmd-code::-webkit-scrollbar {
+      display: none;
+    }
+
+    .copy-btn {
+      width: 64px;
+      height: 24px;
+      padding: 0;
+      border-radius: 5px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: var(--weight-medium);
+      cursor: pointer;
+      user-select: none;
+      transition: background var(--duration-fast) var(--ease-standard),
+                  border-color var(--duration-fast) var(--ease-standard),
+                  color var(--duration-fast) var(--ease-standard);
+    }
+
+    .copy-btn:hover {
+      background: var(--bg-surface-hover);
+      border-color: var(--border-default);
+      color: var(--ink-primary);
+    }
+
+    .copy-btn[data-copied="1"] {
+      color: var(--status-green-fg);
+      border-color: var(--status-green-border);
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border-hairline);
+    }
+
+    .footer-inner {
+      max-width: var(--container);
+      margin: 0 auto;
+      padding: 18px 24px 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    .footer-links {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .footer-links a {
+      color: var(--ink-secondary);
+      text-decoration: none;
+      transition: color var(--duration-fast) var(--ease-standard);
+    }
+
+    .footer-links a:hover {
+      color: var(--ink-primary);
+    }
+
+    /* Responsive */
+    @media (max-width: 720px) {
+      .topbar-inner, main, .footer-inner {
+        padding-left: 16px;
+        padding-right: 16px;
+      }
+      .topnav a.hide-sm {
+        display: none;
+      }
+      .hero {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 16px;
+      }
+      .hero-cta .btn-primary {
+        width: 100%;
+      }
+      .toolbar {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+      }
+      .segmented {
+        width: 100%;
+      }
+      .card-head {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 12px;
+      }
+      .card-actions {
+        width: 100%;
+        flex-wrap: wrap;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
   </style>
 </head>
 <body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="https://github.com/Vuln-Inc/vdpi">
+        <svg class="brand-mark" viewBox="0 0 44 44" aria-hidden="true">
+          <path d="M 18.6 13.8 C 19.6 12.8 20.4 13.2 20.4 14.5 L 20.4 33.8 C 20.4 35.1 19.6 35.5 18.6 34.5 L 7.6 25.3 C 6.4 24.3 6.4 22.9 7.6 21.9 Z" fill="currentColor"/>
+          <path d="M 25.4 9.5 C 24.4 8.5 23.6 8.9 23.6 10.2 L 23.6 29.5 C 23.6 30.8 24.4 31.2 25.4 30.2 L 36.4 21.0 C 37.6 20.0 37.6 18.6 36.4 17.6 Z" fill="currentColor" opacity="0.58"/>
+        </svg>
+        <span class="brand-name">vdpi</span>
+        <span class="brand-ver tnum">0.6.3</span>
+      </a>
+
+      <nav class="topnav" aria-label="Primary">
+        <a href="https://github.com/Vuln-Inc/vdpi">GitHub</a>
+        <a href="https://github.com/Vuln-Inc/vdpi/releases/latest">Releases</a>
+        <a class="hide-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/SHA256SUMS.txt">Checksums</a>
+        <a class="hide-sm" href="https://github.com/Vuln-Inc/vdpi/blob/main/SECURITY.md">Security</a>
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle color theme">
+          <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
   <main>
-    <header>
-      <div class="kicker">v0.6.3 - MIT - 100% On-Device</div>
-      <h1>vdpi</h1>
-      <p class="lead">Self-healing anti-DPI engine and encrypted DNS-over-HTTPS resolver in Rust. Native Desktop GUI, interactive Control Center TUI, and zero-root mobile apps - zero remote servers, zero telemetry.</p>
-    </header>
-
-    <h2>Desktop App (GUI) - Recommended</h2>
-    <div class="card">
-      <div class="row">
-        <div class="info">
-          <div class="label">Windows (x86_64)</div>
-          <div class="sub">Portable app - bundles vdpi.exe and WHQL-signed wintun.dll. No setup installer.</div>
-          <div class="cmd-group">
-            <div class="cmd"><span><span class="tag">PS1</span><code>irm https://vuln-inc.github.io/vdpi/install-desktop.ps1 | iex</code></span><button class="copy-btn" data-copy="irm https://vuln-inc.github.io/vdpi/install-desktop.ps1 | iex">Copy</button></div>
-            <div class="cmd"><span><span class="tag">Scoop</span><code>scoop install https://vuln-inc.github.io/vdpi/vdpi-desktop.json</code></span><button class="copy-btn" data-copy="scoop install https://vuln-inc.github.io/vdpi/vdpi-desktop.json">Copy</button></div>
-            <div class="cmd"><span><span class="tag">WinGet</span><code>winget install Vuln-Inc.vdpi.Desktop</code></span><button class="copy-btn" data-copy="winget install Vuln-Inc.vdpi.Desktop">Copy</button></div>
-          </div>
-        </div>
-        <div class="links">
-          <a class="btn primary" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-windows-x86_64-portable.zip">Portable .zip</a>
-        </div>
+    <section class="hero">
+      <div class="hero-copy">
+        <h1>Download vdpi</h1>
+        <p class="lead">Local DPI bypass and encrypted DNS resolver for desktop and mobile.</p>
       </div>
-
-      <div class="row">
-        <div class="info">
-          <div class="label">macOS (Universal - Apple Silicon &amp; Intel)</div>
-          <div class="sub">macOS 12 Monterey or newer. SHA-256 verified installer or drag-to-Applications DMG.</div>
-          <div class="cmd-group">
-            <div class="cmd"><span><span class="tag">Shell</span><code>curl -fsSL https://vuln-inc.github.io/vdpi/install-desktop.sh | sh</code></span><button class="copy-btn" data-copy="curl -fsSL https://vuln-inc.github.io/vdpi/install-desktop.sh | sh">Copy</button></div>
-          </div>
-        </div>
-        <div class="links">
-          <a class="btn primary" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-macos-universal.dmg">Universal .dmg</a>
-        </div>
+      <div class="hero-cta">
+        <a id="primary-dl" class="btn btn-primary" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-windows-x86_64-portable.zip">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span id="primary-dl-label">Download for Windows</span>
+        </a>
       </div>
+    </section>
 
-      <div class="row">
-        <div class="info">
-          <div class="label">Linux (x86_64)</div>
-          <div class="sub">Debian/Ubuntu .deb and universal AppImage - auto-detected and SHA-256 verified.</div>
-          <div class="cmd-group">
-            <div class="cmd"><span><span class="tag">Shell</span><code>curl -fsSL https://vuln-inc.github.io/vdpi/install-desktop.sh | sh</code></span><button class="copy-btn" data-copy="curl -fsSL https://vuln-inc.github.io/vdpi/install-desktop.sh | sh">Copy</button></div>
-          </div>
-        </div>
-        <div class="links">
-          <a class="btn primary" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-linux-x86_64.deb">.deb</a>
-          <a class="btn" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-linux-x86_64.AppImage">.AppImage</a>
-        </div>
+    <div class="toolbar">
+      <div class="segmented" role="tablist" aria-label="Edition">
+        <div class="segmented-thumb" aria-hidden="true"></div>
+        <button class="seg-btn" role="tab" id="tab-desktop" aria-controls="panel-desktop" aria-selected="true" data-tab="desktop">Desktop</button>
+        <button class="seg-btn" role="tab" id="tab-cli" aria-controls="panel-cli" aria-selected="false" data-tab="cli" tabindex="-1">CLI</button>
+        <button class="seg-btn" role="tab" id="tab-mobile" aria-controls="panel-mobile" aria-selected="false" data-tab="mobile" tabindex="-1">Mobile</button>
       </div>
+      <div class="toolbar-meta tnum">Release v0.6.3 &middot; MIT License</div>
     </div>
 
-    <h2>Terminal / Control Center TUI (CLI)</h2>
-    <div class="card">
-      <div class="row">
-        <div class="info">
-          <div class="label">Windows CLI / TUI</div>
-          <div class="cmd-group">
-            <div class="cmd"><span><span class="tag">PS1</span><code>irm https://vuln-inc.github.io/vdpi/install.ps1 | iex</code></span><button class="copy-btn" data-copy="irm https://vuln-inc.github.io/vdpi/install.ps1 | iex">Copy</button></div>
-            <div class="cmd"><span><span class="tag">Scoop</span><code>scoop install https://vuln-inc.github.io/vdpi/vdpi.json</code></span><button class="copy-btn" data-copy="scoop install https://vuln-inc.github.io/vdpi/vdpi.json">Copy</button></div>
-            <div class="cmd"><span><span class="tag">WinGet</span><code>winget install Vuln-Inc.vdpi</code></span><button class="copy-btn" data-copy="winget install Vuln-Inc.vdpi">Copy</button></div>
+    <!-- Desktop GUI -->
+    <section class="panel active" id="panel-desktop" role="tabpanel" aria-labelledby="tab-desktop">
+      <div class="stack">
+        <article class="card">
+          <div class="card-head">
+            <div class="card-title-group">
+              <svg class="os-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="8" height="8" rx="1"/>
+                <rect x="13" y="3" width="8" height="8" rx="1"/>
+                <rect x="3" y="13" width="8" height="8" rx="1"/>
+                <rect x="13" y="13" width="8" height="8" rx="1"/>
+              </svg>
+              <div class="card-title-text">
+                <div class="card-title">Windows</div>
+                <div class="card-sub">x86_64 &middot; Portable archive bundling vdpi.exe and wintun.dll</div>
+              </div>
+            </div>
+            <div class="card-actions">
+              <a class="btn btn-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-windows-x86_64-portable.zip">Portable .zip</a>
+            </div>
           </div>
-        </div>
-        <div class="links">
-          <a class="btn" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-windows-x86_64.zip">.zip</a>
-        </div>
-      </div>
-
-      <div class="row">
-        <div class="info">
-          <div class="label">macOS &amp; Linux CLI / TUI (x86_64 &amp; arm64)</div>
-          <div class="cmd-group">
-            <div class="cmd"><span><span class="tag">Shell</span><code>curl -fsSL https://vuln-inc.github.io/vdpi/install.sh | sh</code></span><button class="copy-btn" data-copy="curl -fsSL https://vuln-inc.github.io/vdpi/install.sh | sh">Copy</button></div>
-            <div class="cmd"><span><span class="tag">Cargo</span><code>cargo binstall vdpi</code></span><button class="copy-btn" data-copy="cargo binstall vdpi">Copy</button></div>
+          <div class="cmd-list">
+            <div class="cmd-row">
+              <span class="cmd-tag">PS1</span>
+              <code class="cmd-code">irm https://vuln-inc.github.io/vdpi/install-desktop.ps1 | iex</code>
+              <button class="copy-btn" type="button" data-copy="irm https://vuln-inc.github.io/vdpi/install-desktop.ps1 | iex">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <span class="cmd-tag">Scoop</span>
+              <code class="cmd-code">scoop install https://vuln-inc.github.io/vdpi/vdpi-desktop.json</code>
+              <button class="copy-btn" type="button" data-copy="scoop install https://vuln-inc.github.io/vdpi/vdpi-desktop.json">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <span class="cmd-tag">WinGet</span>
+              <code class="cmd-code">winget install Vuln-Inc.vdpi.Desktop</code>
+              <button class="copy-btn" type="button" data-copy="winget install Vuln-Inc.vdpi.Desktop">Copy</button>
+            </div>
           </div>
-        </div>
-        <div class="links">
-          <a class="btn" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-macos-universal.tar.gz">macOS</a>
-          <a class="btn" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-linux-x86_64.tar.gz">Linux x64</a>
-          <a class="btn" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-linux-arm64.tar.gz">Linux arm64</a>
-        </div>
-      </div>
-    </div>
+        </article>
 
-    <h2>Mobile (Zero-Root Local VPN)</h2>
-    <div class="card">
-      <div class="row">
-        <div class="info">
-          <div class="label">Android (8.0+)</div>
-          <div class="sub">Signed universal APK (arm64-v8a, armeabi-v7a, x86_64) - track updates with <a href="https://github.com/ImranR98/Obtainium">Obtainium</a> using <code>https://github.com/Vuln-Inc/vdpi</code>.</div>
-        </div>
-        <div class="links">
-          <a class="btn primary" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-android-universal.apk">Download .apk</a>
-        </div>
-      </div>
+        <article class="card">
+          <div class="card-head">
+            <div class="card-title-group">
+              <svg class="os-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="14" rx="2"/>
+                <path d="M8 21h8M12 18v3"/>
+              </svg>
+              <div class="card-title-text">
+                <div class="card-title">macOS</div>
+                <div class="card-sub">Apple Silicon &amp; Intel &middot; macOS 12 Monterey or newer</div>
+              </div>
+            </div>
+            <div class="card-actions">
+              <a class="btn btn-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-macos-universal.dmg">Universal .dmg</a>
+            </div>
+          </div>
+          <div class="cmd-list">
+            <div class="cmd-row">
+              <span class="cmd-tag">Shell</span>
+              <code class="cmd-code">curl -fsSL https://vuln-inc.github.io/vdpi/install-desktop.sh | sh</code>
+              <button class="copy-btn" type="button" data-copy="curl -fsSL https://vuln-inc.github.io/vdpi/install-desktop.sh | sh">Copy</button>
+            </div>
+          </div>
+        </article>
 
-      <div class="row">
-        <div class="info">
-          <div class="label">iOS / iPadOS (16+)</div>
-          <div class="sub">Source URL: <code>https://vuln-inc.github.io/vdpi/apps.json</code></div>
-          <div class="sub sub-links">Stores: <a href="altstore://source?url=https://vuln-inc.github.io/vdpi/apps.json">AltStore</a> &middot; <a href="sidestore://source?url=https://vuln-inc.github.io/vdpi/apps.json">SideStore</a> &middot; <a href="feather://source/https://vuln-inc.github.io/vdpi/apps.json">Feather</a> &middot; <a href="./apps.json">apps.json</a></div>
-        </div>
-        <div class="links">
-          <a class="btn" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-ios-unsigned.ipa">Download .ipa</a>
-        </div>
+        <article class="card">
+          <div class="card-head">
+            <div class="card-title-group">
+              <svg class="os-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="4 17 10 11 4 5"/>
+                <line x1="12" y1="19" x2="20" y2="19"/>
+              </svg>
+              <div class="card-title-text">
+                <div class="card-title">Linux</div>
+                <div class="card-sub">x86_64 &middot; Debian/Ubuntu .deb package or universal AppImage</div>
+              </div>
+            </div>
+            <div class="card-actions">
+              <a class="btn btn-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-linux-x86_64.deb">.deb</a>
+              <a class="btn btn-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-linux-x86_64.AppImage">.AppImage</a>
+            </div>
+          </div>
+          <div class="cmd-list">
+            <div class="cmd-row">
+              <span class="cmd-tag">Shell</span>
+              <code class="cmd-code">curl -fsSL https://vuln-inc.github.io/vdpi/install-desktop.sh | sh</code>
+              <button class="copy-btn" type="button" data-copy="curl -fsSL https://vuln-inc.github.io/vdpi/install-desktop.sh | sh">Copy</button>
+            </div>
+          </div>
+        </article>
       </div>
-    </div>
+    </section>
 
-    <footer>
-      <a href="https://github.com/Vuln-Inc/vdpi">GitHub</a>
-      <a href="https://crates.io/crates/vdpi">crates.io</a>
-      <a href="https://github.com/Vuln-Inc/vdpi/releases/latest">Latest Release</a>
-      <a href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>
-      <a href="https://github.com/Vuln-Inc/vdpi/blob/main/CHANGELOG.md">Changelog</a>
-      <a href="https://github.com/Vuln-Inc/vdpi/blob/main/SECURITY.md">Security</a>
-    </footer>
+    <!-- Terminal / CLI -->
+    <section class="panel" id="panel-cli" role="tabpanel" aria-labelledby="tab-cli">
+      <div class="stack">
+        <article class="card">
+          <div class="card-head">
+            <div class="card-title-group">
+              <svg class="os-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="8" height="8" rx="1"/>
+                <rect x="13" y="3" width="8" height="8" rx="1"/>
+                <rect x="3" y="13" width="8" height="8" rx="1"/>
+                <rect x="13" y="13" width="8" height="8" rx="1"/>
+              </svg>
+              <div class="card-title-text">
+                <div class="card-title">Windows CLI / TUI</div>
+                <div class="card-sub">x86_64 &middot; Standalone engine binary and terminal interface</div>
+              </div>
+            </div>
+            <div class="card-actions">
+              <a class="btn btn-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-windows-x86_64.zip">Windows .zip</a>
+            </div>
+          </div>
+          <div class="cmd-list">
+            <div class="cmd-row">
+              <span class="cmd-tag">PS1</span>
+              <code class="cmd-code">irm https://vuln-inc.github.io/vdpi/install.ps1 | iex</code>
+              <button class="copy-btn" type="button" data-copy="irm https://vuln-inc.github.io/vdpi/install.ps1 | iex">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <span class="cmd-tag">Scoop</span>
+              <code class="cmd-code">scoop install https://vuln-inc.github.io/vdpi/vdpi.json</code>
+              <button class="copy-btn" type="button" data-copy="scoop install https://vuln-inc.github.io/vdpi/vdpi.json">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <span class="cmd-tag">WinGet</span>
+              <code class="cmd-code">winget install Vuln-Inc.vdpi</code>
+              <button class="copy-btn" type="button" data-copy="winget install Vuln-Inc.vdpi">Copy</button>
+            </div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div class="card-title-group">
+              <svg class="os-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="4 17 10 11 4 5"/>
+                <line x1="12" y1="19" x2="20" y2="19"/>
+              </svg>
+              <div class="card-title-text">
+                <div class="card-title">macOS &amp; Linux CLI / TUI</div>
+                <div class="card-sub">Universal macOS, Linux x86_64 &amp; arm64</div>
+              </div>
+            </div>
+            <div class="card-actions">
+              <a class="btn btn-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-macos-universal.tar.gz">macOS</a>
+              <a class="btn btn-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-linux-x86_64.tar.gz">Linux x64</a>
+              <a class="btn btn-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-linux-arm64.tar.gz">Linux arm64</a>
+            </div>
+          </div>
+          <div class="cmd-list">
+            <div class="cmd-row">
+              <span class="cmd-tag">Shell</span>
+              <code class="cmd-code">curl -fsSL https://vuln-inc.github.io/vdpi/install.sh | sh</code>
+              <button class="copy-btn" type="button" data-copy="curl -fsSL https://vuln-inc.github.io/vdpi/install.sh | sh">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <span class="cmd-tag">Cargo</span>
+              <code class="cmd-code">cargo binstall vdpi</code>
+              <button class="copy-btn" type="button" data-copy="cargo binstall vdpi">Copy</button>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Mobile -->
+    <section class="panel" id="panel-mobile" role="tabpanel" aria-labelledby="tab-mobile">
+      <div class="stack">
+        <article class="card">
+          <div class="card-head">
+            <div class="card-title-group">
+              <svg class="os-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="5" y="2" width="14" height="20" rx="2"/>
+                <line x1="12" y1="18" x2="12.01" y2="18"/>
+              </svg>
+              <div class="card-title-text">
+                <div class="card-title">Android</div>
+                <div class="card-sub">Android 8.0+ &middot; Signed universal APK (arm64-v8a, armeabi-v7a, x86_64)</div>
+              </div>
+            </div>
+            <div class="card-actions">
+              <a class="btn btn-sm" href="https://github.com/ImranR98/Obtainium">Obtainium</a>
+              <a class="btn btn-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-android-universal.apk">Download .apk</a>
+            </div>
+          </div>
+          <div class="cmd-list">
+            <div class="cmd-row">
+              <span class="cmd-tag">Repo</span>
+              <code class="cmd-code">https://github.com/Vuln-Inc/vdpi</code>
+              <button class="copy-btn" type="button" data-copy="https://github.com/Vuln-Inc/vdpi">Copy</button>
+            </div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div class="card-title-group">
+              <svg class="os-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="5" y="2" width="14" height="20" rx="2"/>
+                <line x1="12" y1="18" x2="12.01" y2="18"/>
+              </svg>
+              <div class="card-title-text">
+                <div class="card-title">iOS &amp; iPadOS</div>
+                <div class="card-sub">iOS 16+ &middot; Unsigned IPA and sideloading store feed</div>
+              </div>
+            </div>
+            <div class="card-actions">
+              <a class="btn btn-sm" href="altstore://source?url=https://vuln-inc.github.io/vdpi/apps.json">AltStore</a>
+              <a class="btn btn-sm" href="sidestore://source?url=https://vuln-inc.github.io/vdpi/apps.json">SideStore</a>
+              <a class="btn btn-sm" href="feather://source/https://vuln-inc.github.io/vdpi/apps.json">Feather</a>
+              <a class="btn btn-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-ios-unsigned.ipa">Download .ipa</a>
+            </div>
+          </div>
+          <div class="cmd-list">
+            <div class="cmd-row">
+              <span class="cmd-tag">Feed</span>
+              <code class="cmd-code">https://vuln-inc.github.io/vdpi/apps.json</code>
+              <button class="copy-btn" type="button" data-copy="https://vuln-inc.github.io/vdpi/apps.json">Copy</button>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
   </main>
 
+  <footer>
+    <div class="footer-inner">
+      <span>All release archives are verified against <a href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/SHA256SUMS.txt" style="color: var(--ink-secondary); text-decoration: none;">SHA256SUMS.txt</a></span>
+      <div class="footer-links">
+        <a href="https://github.com/Vuln-Inc/vdpi/blob/main/CHANGELOG.md">Changelog</a>
+        <a href="https://crates.io/crates/vdpi">crates.io</a>
+        <a href="https://github.com/Vuln-Inc/vdpi/blob/main/SECURITY.md">Security</a>
+        <a href="https://github.com/Vuln-Inc/vdpi">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
   <script>
-    document.querySelectorAll('.copy-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(btn.dataset.copy);
-          btn.dataset.copied = '1';
-          btn.textContent = 'Copied';
-          setTimeout(() => {
-            btn.dataset.copied = '0';
-            btn.textContent = 'Copy';
-          }, 1400);
-        } catch (_) {}
+    (function () {
+      // Auto-detect visitor OS for the single primary download CTA
+      var ua = navigator.userAgent || '';
+      var primaryLink = document.getElementById('primary-dl');
+      var primaryLabel = document.getElementById('primary-dl-label');
+      var base = 'https://github.com/Vuln-Inc/vdpi/releases/latest/download/';
+      if (/Android/i.test(ua)) {
+        primaryLink.href = base + 'vdpi-android-universal.apk';
+        primaryLabel.textContent = 'Download for Android';
+      } else if (/iPhone|iPad|iPod/i.test(ua)) {
+        primaryLink.href = base + 'vdpi-ios-unsigned.ipa';
+        primaryLabel.textContent = 'Download for iOS';
+      } else if (/Mac OS X|Macintosh/i.test(ua)) {
+        primaryLink.href = base + 'vdpi-desktop-macos-universal.dmg';
+        primaryLabel.textContent = 'Download for macOS';
+      } else if (/Linux/i.test(ua)) {
+        primaryLink.href = base + 'vdpi-desktop-linux-x86_64.AppImage';
+        primaryLabel.textContent = 'Download for Linux';
+      }
+
+      // Theme toggle
+      var themeBtn = document.getElementById('theme-toggle');
+      var themeIcon = document.getElementById('theme-icon');
+      function effectiveTheme() {
+        var attr = document.documentElement.getAttribute('data-theme');
+        if (attr === 'dark' || attr === 'light') return attr;
+        return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      }
+      function renderThemeIcon() {
+        var dark = effectiveTheme() === 'dark';
+        themeIcon.innerHTML = dark
+          ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'
+          : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+      }
+      renderThemeIcon();
+      themeBtn.addEventListener('click', function () {
+        var next = effectiveTheme() === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('vdpi-pages-theme', next); } catch (_) {}
+        renderThemeIcon();
       });
-    });
+
+      // Sliding-thumb SegmentedControl
+      var tabs = Array.prototype.slice.call(document.querySelectorAll('.seg-btn'));
+      var panels = Array.prototype.slice.call(document.querySelectorAll('.panel'));
+      var thumb = document.querySelector('.segmented-thumb');
+      var seg = document.querySelector('.segmented');
+
+      function positionThumb(activeBtn, animate) {
+        if (!activeBtn || !thumb) return;
+        if (!animate) thumb.classList.remove('ready');
+        var rect = activeBtn.getBoundingClientRect();
+        var parentRect = seg.getBoundingClientRect();
+        var left = rect.left - parentRect.left - 3;
+        thumb.style.width = rect.width + 'px';
+        thumb.style.transform = 'translateX(' + left + 'px)';
+        if (!animate) {
+          requestAnimationFrame(function () {
+            thumb.classList.add('ready');
+          });
+        }
+      }
+
+      function selectTab(name, focusTab) {
+        var activeBtn = null;
+        tabs.forEach(function (btn) {
+          var selected = btn.dataset.tab === name;
+          btn.setAttribute('aria-selected', selected ? 'true' : 'false');
+          btn.tabIndex = selected ? 0 : -1;
+          if (selected) activeBtn = btn;
+        });
+        panels.forEach(function (p) {
+          p.classList.toggle('active', p.id === 'panel-' + name);
+        });
+        positionThumb(activeBtn, true);
+        if (focusTab && activeBtn) activeBtn.focus();
+      }
+
+      tabs.forEach(function (btn, idx) {
+        btn.addEventListener('click', function () { selectTab(btn.dataset.tab, false); });
+        btn.addEventListener('keydown', function (e) {
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            selectTab(tabs[(idx + 1) % tabs.length].dataset.tab, true);
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            selectTab(tabs[(idx - 1 + tabs.length) % tabs.length].dataset.tab, true);
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            selectTab(tabs[0].dataset.tab, true);
+          } else if (e.key === 'End') {
+            e.preventDefault();
+            selectTab(tabs[tabs.length - 1].dataset.tab, true);
+          }
+        });
+      });
+
+      var initialTab = tabs[0];
+      if (/Android|iPhone|iPad|iPod/i.test(ua)) {
+        selectTab('mobile', false);
+        initialTab = document.getElementById('tab-mobile');
+      }
+      positionThumb(initialTab, false);
+      window.addEventListener('resize', function () {
+        var current = document.querySelector('.seg-btn[aria-selected="true"]');
+        positionThumb(current, false);
+      });
+
+      // Copy buttons
+      document.querySelectorAll('.copy-btn').forEach(function (btn) {
+        var timer = null;
+        btn.addEventListener('click', async function () {
+          try {
+            await navigator.clipboard.writeText(btn.dataset.copy);
+            btn.dataset.copied = '1';
+            btn.textContent = 'Copied';
+            clearTimeout(timer);
+            timer = setTimeout(function () {
+              btn.dataset.copied = '0';
+              btn.textContent = 'Copy';
+            }, 1400);
+          } catch (_) {}
+        });
+      });
+    })();
   </script>
 </body>
 </html>
