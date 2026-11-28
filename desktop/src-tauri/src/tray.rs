@@ -1963,7 +1963,7 @@ mod tests {
                 .unwrap_or_else(|err| panic!("{name} must decode: {err}"));
             assert_eq!((image.width(), image.height()), (44, 44), "{name} size");
             let mut has_opaque = false;
-            for px in image.rgba().chunks_exact(4) {
+            for px in image.rgba().as_chunks::<4>().0 {
                 if px[3] > 0 {
                     has_opaque = true;
                     assert_eq!((px[0], px[1], px[2]), (0, 0, 0), "{name} must be pure black template mask");

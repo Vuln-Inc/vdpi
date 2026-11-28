@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "vdpi Desktop",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "identifier": "com.vulninc.vdpi.desktop",
   "build": {
     "beforeDevCommand": "npm --prefix ../ui run dev",
@@ -39,7 +39,7 @@
       "icons/icon.ico"
     ],
     "publisher": "Vuln-Inc",
-    "category": "Network",
+    "category": "Utility",
     "shortDescription": "Self-healing anti-DPI engine for desktop",
     "longDescription": "Zero-hassle transparent TUN and fail-open local proxy anti-DPI client with visual split tunneling and encrypted DNS.",
     "macOS": {

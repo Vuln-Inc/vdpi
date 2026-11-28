@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-11-28
+
+### Added
+- Self-hosted Linux Flatpak single-file bundle (`vdpi-desktop-linux-x86_64.flatpak`) built in release CI under `desktop/flatpak/` with GNOME 48 WebKitGTK 4.1 runtime and bundled Ayatana tray libraries.
+
+### Changed
+- Adopted Apple HIG monochrome template menu bar icons on macOS so status icons automatically adapt to light and dark menu bars.
+- Hardened Android release APK signing with explicit v1 + v2 + v3 schemes, disabled Google Play dependency metadata blocks, and enforced `usesCleartextTraffic="false"`.
+- Restored clean repository root layout with packaging metadata scoped under platform directories.
+
 ## [0.6.3] - 2026-11-27
 
 ### Fixed
@@ -266,7 +276,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Configured `CODE_SIGN_ENTITLEMENTS` in iOS `project.yml` so XcodeGen preserves `.entitlements` files.
 - Fixed release workflow entitlement verification and restricted automatic release runs to version tags and manual dispatch.
 
-[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.4...HEAD
+[0.6.4]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.0...v0.6.1

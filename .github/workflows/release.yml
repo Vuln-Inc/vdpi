@@ -45,11 +45,16 @@ jobs:
           tauri_conf = json.loads(pathlib.Path("desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
           ui_pkg = json.loads(pathlib.Path("desktop/ui/package.json").read_text(encoding="utf-8"))
           ios_yml = pathlib.Path("ios/project.yml").read_text(encoding="utf-8")
+          flatpak_metainfo = pathlib.Path("desktop/flatpak/io.github.vuln_inc.vdpi.metainfo.xml").read_text(encoding="utf-8")
           changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
 
           ios_match = re.search(r'^\s*MARKETING_VERSION:\s*"?([^"\s#]+)"?\s*$', ios_yml, re.M)
           if not ios_match:
               sys.exit("ERROR: Could not read MARKETING_VERSION from ios/project.yml")
+
+          flatpak_match = re.search(r'<release\s+version="([^"]+)"', flatpak_metainfo)
+          if not flatpak_match:
+              sys.exit("ERROR: Could not read latest release version from desktop/flatpak/io.github.vuln_inc.vdpi.metainfo.xml")
 
           changelog_match = re.search(r'^## \[([0-9]+\.[0-9]+\.[0-9]+[^\]]*)\]', changelog, re.M)
           if not changelog_match:
@@ -61,6 +66,7 @@ jobs:
               "desktop/src-tauri/tauri.conf.json": tauri_conf["version"],
               "desktop/ui/package.json": ui_pkg["version"],
               "ios/project.yml": ios_match.group(1),
+              "desktop/flatpak/io.github.vuln_inc.vdpi.metainfo.xml": flatpak_match.group(1),
               "CHANGELOG.md": changelog_match.group(1),
           }
 
@@ -1121,6 +1127,144 @@ jobs:
             dist/desktop-linux/vdpi-desktop-linux-x86_64.deb
             dist/desktop-linux/vdpi-desktop-linux-x86_64.AppImage
 
+  build-desktop-flatpak:
+    name: Build Desktop GUI (Linux Flatpak x86_64)
+    needs: [build-desktop-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-desktop-linux
+          path: flatpak-inputs
+      - name: Install Flatpak, Flatpak Builder & Tray Runtime Libraries
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            flatpak \
+            flatpak-builder \
+            ostree \
+            elfutils \
+            appstream \
+            appstream-compose \
+            desktop-file-utils \
+            librsvg2-common \
+            libayatana-appindicator3-1
+          # Ubuntu 24.04 restricts unprivileged user namespaces via AppArmor,
+          # which blocks bubblewrap inside flatpak-builder and flatpak run.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Install GNOME 48 Flatpak Runtime & SDK
+        run: |
+          set -euo pipefail
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.gnome.Platform//48 \
+            org.gnome.Sdk//48
+      - name: Validate Flatpak Desktop & AppStream Metadata
+        run: |
+          set -euo pipefail
+          desktop-file-validate desktop/flatpak/io.github.vuln_inc.vdpi.desktop
+          appstreamcli validate --no-net --explain desktop/flatpak/io.github.vuln_inc.vdpi.metainfo.xml
+      - name: Stage Binaries & Tray Libraries from .deb
+        run: |
+          set -euo pipefail
+          DEB_FILE="flatpak-inputs/vdpi-desktop-linux-x86_64.deb"
+          test -s "$DEB_FILE"
+
+          STAGE_DIR="desktop/flatpak/stage"
+          DEB_DIR="${RUNNER_TEMP}/vdpi-deb-extract"
+          rm -rf "$STAGE_DIR" "$DEB_DIR"
+          mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/lib" "$DEB_DIR"
+
+          dpkg-deb -x "$DEB_FILE" "$DEB_DIR"
+          test -x "$DEB_DIR/usr/bin/vdpi-desktop"
+          test -x "$DEB_DIR/usr/lib/vdpi Desktop/vdpi"
+
+          install -Dm755 "$DEB_DIR/usr/bin/vdpi-desktop" "$STAGE_DIR/bin/vdpi-desktop"
+          install -Dm755 "$DEB_DIR/usr/lib/vdpi Desktop/vdpi" "$STAGE_DIR/bin/vdpi"
+
+          # Bundle Ayatana AppIndicator & dbusmenu tray libs not shipped in org.gnome.Platform.
+          for lib_prefix in \
+            libayatana-appindicator3.so.1 \
+            libayatana-indicator3.so.7 \
+            libayatana-ido3-0.4.so.0 \
+            libdbusmenu-gtk3.so.4 \
+            libdbusmenu-glib.so.4; do
+            shopt -s nullglob
+            matches=(/usr/lib/x86_64-linux-gnu/${lib_prefix}*)
+            shopt -u nullglob
+            if [ "${#matches[@]}" -gt 0 ]; then
+              cp -a "${matches[@]}" "$STAGE_DIR/lib/"
+            fi
+          done
+          test -e "$STAGE_DIR/lib/libayatana-appindicator3.so.1"
+          ls -la "$STAGE_DIR/bin" "$STAGE_DIR/lib"
+      - name: Build & Verify Self-Hosted Flatpak Bundle
+        run: |
+          set -euo pipefail
+          APP_ID="io.github.vuln_inc.vdpi"
+          BRANCH="stable"
+          BUNDLE_PATH="dist/desktop-flatpak/vdpi-desktop-linux-x86_64.flatpak"
+          rm -rf flatpak-build-dir flatpak-repo dist/desktop-flatpak
+          mkdir -p dist/desktop-flatpak
+
+          flatpak-builder \
+            --user \
+            --arch=x86_64 \
+            --default-branch="$BRANCH" \
+            --force-clean \
+            --disable-rofiles-fuse \
+            --repo=flatpak-repo \
+            flatpak-build-dir \
+            desktop/flatpak/io.github.vuln_inc.vdpi.yml
+
+          flatpak build-bundle \
+            --arch=x86_64 \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            flatpak-repo \
+            "$BUNDLE_PATH" \
+            "$APP_ID" \
+            "$BRANCH"
+          test -s "$BUNDLE_PATH"
+
+          echo "Verifying OSTree commit metadata:"
+          ostree --repo=flatpak-repo refs | grep -Fx "app/${APP_ID}/x86_64/${BRANCH}"
+          ostree --repo=flatpak-repo show "app/${APP_ID}/x86_64/${BRANCH}"
+
+          echo "Verifying single-file bundle install, Platform runtime linkage & CLI execution:"
+          flatpak install --user -y "$BUNDLE_PATH"
+          flatpak info --user "$APP_ID"
+
+          # Verify every shared library resolves inside the real org.gnome.Platform//48 sandbox.
+          for target in /app/bin/vdpi-desktop /app/bin/vdpi /app/lib/libayatana-appindicator3.so.1; do
+            echo "Checking GNOME 48 Platform sandbox linkage for $target"
+            LDD_OUT="$(flatpak run --user --command=sh "$APP_ID" -c 'if command -v ldd >/dev/null 2>&1; then ldd "$1"; else /lib64/ld-linux-x86-64.so.2 --list "$1"; fi' _ "$target")"
+            printf '%s\n' "$LDD_OUT"
+            if printf '%s\n' "$LDD_OUT" | grep -q "not found"; then
+              echo "ERROR: Unresolved shared library in Flatpak runtime for $target" >&2
+              exit 1
+            fi
+          done
+
+          EXPECTED_VERSION="$(python3 -c "import json; print(json.load(open('desktop/src-tauri/tauri.conf.json'))['version'].strip())")"
+          INSTALLED_CLI_VER="$(flatpak run --user --command=vdpi "$APP_ID" --version)"
+          echo "Installed Flatpak vdpi --version: $INSTALLED_CLI_VER"
+          case " $INSTALLED_CLI_VER " in
+            *" ${EXPECTED_VERSION} "*) ;;
+            *)
+              echo "ERROR: Installed Flatpak vdpi CLI version '$INSTALLED_CLI_VER' does not contain expected version '$EXPECTED_VERSION'" >&2
+              exit 1
+              ;;
+          esac
+          flatpak uninstall --user -y "$APP_ID"
+          ls -lh "$BUNDLE_PATH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-flatpak
+          path: dist/desktop-flatpak/vdpi-desktop-linux-x86_64.flatpak
+
   publish-release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
@@ -1133,6 +1277,7 @@ jobs:
       - build-desktop-windows
       - build-desktop-macos
       - build-desktop-linux
+      - build-desktop-flatpak
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -1164,11 +1309,16 @@ jobs:
           tauri_conf = json.loads(pathlib.Path("desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
           ui_pkg = json.loads(pathlib.Path("desktop/ui/package.json").read_text(encoding="utf-8"))
           ios_yml = pathlib.Path("ios/project.yml").read_text(encoding="utf-8")
+          flatpak_metainfo = pathlib.Path("desktop/flatpak/io.github.vuln_inc.vdpi.metainfo.xml").read_text(encoding="utf-8")
           changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
 
           ios_match = re.search(r'^\s*MARKETING_VERSION:\s*"?([^"\s#]+)"?\s*$', ios_yml, re.M)
           if not ios_match:
               sys.exit("ERROR: Could not read MARKETING_VERSION from ios/project.yml")
+
+          flatpak_match = re.search(r'<release\s+version="([^"]+)"', flatpak_metainfo)
+          if not flatpak_match:
+              sys.exit("ERROR: Could not read latest release version from desktop/flatpak/io.github.vuln_inc.vdpi.metainfo.xml")
 
           changelog_match = re.search(r'^## \[([0-9]+\.[0-9]+\.[0-9]+[^\]]*)\]', changelog, re.M)
           if not changelog_match:
@@ -1181,6 +1331,7 @@ jobs:
               "desktop/src-tauri/tauri.conf.json": tauri_conf["version"],
               "desktop/ui/package.json": ui_pkg["version"],
               "ios/project.yml": ios_match.group(1),
+              "desktop/flatpak/io.github.vuln_inc.vdpi.metainfo.xml": flatpak_match.group(1),
               "CHANGELOG.md": changelog_match.group(1),
           }
 
@@ -1270,6 +1421,7 @@ jobs:
           | **macOS** (Apple Silicon & Intel) | [vdpi-desktop-macos-universal.dmg](__BASE_URL__/vdpi-desktop-macos-universal.dmg) | Open DMG and drag `vdpi Desktop` to Applications |
           | **Linux** (Debian / Ubuntu `x86_64`) | [vdpi-desktop-linux-x86_64.deb](__BASE_URL__/vdpi-desktop-linux-x86_64.deb) | Install via `sudo apt install ./vdpi-desktop-linux-x86_64.deb` |
           | **Linux** (Any distro `x86_64`) | [vdpi-desktop-linux-x86_64.AppImage](__BASE_URL__/vdpi-desktop-linux-x86_64.AppImage) | `chmod +x` and run directly |
+          | **Linux** (Flatpak `x86_64`) | [vdpi-desktop-linux-x86_64.flatpak](__BASE_URL__/vdpi-desktop-linux-x86_64.flatpak) | Self-hosted bundle: `flatpak install --user -y vdpi-desktop-linux-x86_64.flatpak` (uses Flathub GNOME 48 runtime) |
 
           #### Terminal / TUI (CLI) - Lightweight, no GUI window
           Interactive terminal Control Center TUI + background service CLI (`vdpi`). Ideal for terminal users, scripts, or headless/ARM64 Linux.
@@ -1328,6 +1480,7 @@ jobs:
             vdpi-desktop-macos-universal.dmg
             vdpi-desktop-linux-x86_64.deb
             vdpi-desktop-linux-x86_64.AppImage
+            vdpi-desktop-linux-x86_64.flatpak
           )
           sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
           printf '%s  wintun.dll\n' "$EXPECTED_WINTUN_SHA256" >> SHA256SUMS.txt
