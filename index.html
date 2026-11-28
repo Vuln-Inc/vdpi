@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>vdpi - Downloads</title>
   <meta name="description" content="Download vdpi for Windows, macOS, Linux, Android, and iOS.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" sizes="180x180">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -40,7 +44,7 @@
       --container: 840px;
     }
 
-    /* Dark Theme (Default) — Neutral Charcoal */
+    /* Dark Theme (Default) - Neutral Charcoal */
     :root,
     [data-theme="dark"] {
       color-scheme: dark;
@@ -78,7 +82,7 @@
       --thumb-shadow: none;
     }
 
-    /* Light Theme — Crisp Neutral */
+    /* Light Theme - Crisp Neutral */
     [data-theme="light"] {
       color-scheme: light;
       --bg-canvas: #F5F6F8;
@@ -682,7 +686,7 @@
           <path d="M 25.4 9.5 C 24.4 8.5 23.6 8.9 23.6 10.2 L 23.6 29.5 C 23.6 30.8 24.4 31.2 25.4 30.2 L 36.4 21.0 C 37.6 20.0 37.6 18.6 36.4 17.6 Z" fill="currentColor" opacity="0.58"/>
         </svg>
         <span class="brand-name">vdpi</span>
-        <span class="brand-ver tnum">0.6.3</span>
+        <span class="brand-ver tnum">0.6.4</span>
       </a>
 
       <nav class="topnav" aria-label="Primary">
@@ -725,7 +729,7 @@
         <button class="seg-btn" role="tab" id="tab-cli" aria-controls="panel-cli" aria-selected="false" data-tab="cli" tabindex="-1">CLI</button>
         <button class="seg-btn" role="tab" id="tab-mobile" aria-controls="panel-mobile" aria-selected="false" data-tab="mobile" tabindex="-1">Mobile</button>
       </div>
-      <div class="toolbar-meta tnum">Release v0.6.3 &middot; MIT License</div>
+      <div class="toolbar-meta tnum">Release v0.6.4 &middot; MIT License</div>
     </div>
 
     <!-- Desktop GUI -->
@@ -802,11 +806,12 @@
               </svg>
               <div class="card-title-text">
                 <div class="card-title">Linux</div>
-                <div class="card-sub">x86_64 &middot; Debian/Ubuntu .deb package or universal AppImage</div>
+                <div class="card-sub">x86_64 &middot; Debian/Ubuntu .deb, Flatpak bundle, or AppImage</div>
               </div>
             </div>
             <div class="card-actions">
               <a class="btn btn-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-linux-x86_64.deb">.deb</a>
+              <a class="btn btn-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-linux-x86_64.flatpak">.flatpak</a>
               <a class="btn btn-sm" href="https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-linux-x86_64.AppImage">.AppImage</a>
             </div>
           </div>
@@ -815,6 +820,11 @@
               <span class="cmd-tag">Shell</span>
               <code class="cmd-code">curl -fsSL https://vuln-inc.github.io/vdpi/install-desktop.sh | sh</code>
               <button class="copy-btn" type="button" data-copy="curl -fsSL https://vuln-inc.github.io/vdpi/install-desktop.sh | sh">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <span class="cmd-tag">Flatpak</span>
+              <code class="cmd-code">curl -fsSLO https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-linux-x86_64.flatpak &amp;&amp; flatpak install --user -y vdpi-desktop-linux-x86_64.flatpak</code>
+              <button class="copy-btn" type="button" data-copy="curl -fsSLO https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-linux-x86_64.flatpak &amp;&amp; flatpak install --user -y vdpi-desktop-linux-x86_64.flatpak">Copy</button>
             </div>
           </div>
         </article>
