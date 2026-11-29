@@ -132,6 +132,11 @@ const en = {
   uninstallCancelled: "Service uninstall cancelled.",
   uninstallFailed: "Failed to uninstall background service.",
   uninstallSuccess: "Background service uninstalled.",
+  sessionStarted: "Temporary {engine} session started.",
+  sessionStopped: "Temporary session stopped.",
+  sessionStartCancelled: "Temporary session start cancelled.",
+  sessionStartFailed: "Failed to start temporary session.",
+  sessionStopFailed: "Failed to stop temporary session.",
   resetNetworkSuccess: "Network settings reset to defaults.",
   resetNetworkCancelled: "Network reset was cancelled.",
   resetNetworkFailed: "Failed to reset network settings.",
@@ -325,6 +330,11 @@ const tr: ShellDict = {
   uninstallCancelled: "Servis kaldırma işlemi iptal edildi.",
   uninstallFailed: "Arka plan servisi kaldırılamadı.",
   uninstallSuccess: "Arka plan servisi kaldırıldı.",
+  sessionStarted: "Geçici {engine} oturumu başlatıldı.",
+  sessionStopped: "Geçici oturum durduruldu.",
+  sessionStartCancelled: "Geçici oturum başlatma iptal edildi.",
+  sessionStartFailed: "Geçici oturum başlatılamadı.",
+  sessionStopFailed: "Geçici oturum durdurulamadı.",
   resetNetworkSuccess: "Ağ ayarları varsayılanlara sıfırlandı.",
   resetNetworkCancelled: "Ağ sıfırlama iptal edildi.",
   resetNetworkFailed: "Ağ ayarları sıfırlanamadı.",
@@ -489,6 +499,8 @@ const KNOWN_ACTION_MESSAGES_TR: Record<string, string> = {
   "Background service is already uninstalled.":
     "Arka plan servisi zaten kaldırılmış.",
   "Background service uninstalled.": "Arka plan servisi kaldırıldı.",
+  "Temporary session stopped.": "Geçici oturum durduruldu.",
+  "No temporary session is running.": "Çalışan geçici oturum yok.",
   "Uninstalled vdpi background service and restored system proxy settings.":
     "vdpi arka plan servisi kaldırıldı ve sistem proxy ayarları geri yüklendi.",
   "Uninstalled vdpi background service. Restart protection if needed.":
@@ -672,6 +684,12 @@ export function localizeActionMessage(
     );
   if (installStarted) {
     return `vdpi arka plan servisi kuruldu ve başlatıldı (${installStarted[1]} modu).`;
+  }
+
+  const tempSessionStarted =
+    /^Temporary (TUN|Proxy) session started for this session\.$/.exec(message);
+  if (tempSessionStarted) {
+    return `Bu oturum için geçici ${tempSessionStarted[1]} oturumu başlatıldı.`;
   }
 
   const installRestartNoDetail =
@@ -936,6 +954,14 @@ export function localizeActionMessage(
     [
       /^Failed to uninstall background service: (.+)$/,
       (m) => `Arka plan servisi kaldırılamadı: ${m[1]}`,
+    ],
+    [
+      /^Failed to start temporary session: (.+)$/,
+      (m) => `Geçici oturum başlatılamadı: ${m[1]}`,
+    ],
+    [
+      /^Failed to stop temporary session: (.+)$/,
+      (m) => `Geçici oturum durdurulamadı: ${m[1]}`,
     ],
     [
       /^Failed to save DNS and routing (?:settings|rules): (.+)$/,

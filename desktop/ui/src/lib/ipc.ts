@@ -37,7 +37,7 @@ export const STATUS_EVENT = "vdpi://status";
 
 export type AppFolderTarget = "config" | "logs" | "app";
 
-const APP_VERSION = "0.6.4";
+const APP_VERSION = "0.6.5";
 const READ_IPC_TIMEOUT_MS = 15_000;
 const APP_ICONS_TIMEOUT_MS = 10_000;
 const UPDATE_IPC_TIMEOUT_MS = 25_000;
@@ -442,6 +442,7 @@ interface MockStore {
   liveVersionStale: boolean;
   pendingOperation: ServiceOperation | null;
   runningFromReadonlyDmg: boolean;
+  temporarySession: boolean;
   vpnConflict: string | null;
   wintun: WintunStatus;
   traySupported: boolean;
@@ -497,6 +498,17 @@ function buildLiveTelemetry(
 }
 
 function createInitialMockStore(): MockStore {
+  const search =
+    typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+  const previewOnboarding = search?.get("onboarding") === "1";
+  const previewNotInstalled =
+    previewOnboarding || search?.get("not_installed") === "1";
+  const previewThemeParam = search?.get("theme");
+  const previewTheme =
+    previewThemeParam === "dark" || previewThemeParam === "light"
+      ? previewThemeParam
+      : "system";
+
   const settings: DesktopSettingsPayload = {
     engine: "tun",
     dnsAddr: "1.1.1.1",
@@ -513,24 +525,26 @@ function createInitialMockStore(): MockStore {
     splitTunnelMode: "exclude",
     splitTunnelApps: ["Discord.exe", "steam.exe"],
     gui: {
-      theme: "system",
+      theme: previewTheme,
       language: "system",
       keepInTrayOnClose: false,
       minimizeToTray: false,
       startMinimizedToTray: false,
       showTaskbarIconWhenMinimized: false,
+      onboardingCompleted: !previewOnboarding,
     },
   };
 
   return {
     snapshotSeq: 0,
-    serviceState: "running",
-    installedVersion: APP_VERSION,
+    serviceState: previewNotInstalled ? "not_installed" : "running",
+    installedVersion: previewNotInstalled ? null : APP_VERSION,
     bundledEngineVersion: APP_VERSION,
     canInstallFromBundle: true,
     liveVersionStale: false,
     pendingOperation: null,
     runningFromReadonlyDmg: false,
+    temporarySession: false,
     vpnConflict: null,
     wintun: {
       required: true,
@@ -542,7 +556,9 @@ function createInitialMockStore(): MockStore {
     settings,
     discoveredApps: createDefaultDiscoveredApps(),
     presets: createDefaultPresets(),
-    live: buildLiveTelemetry(settings, null, null, APP_VERSION),
+    live: previewNotInstalled
+      ? null
+      : buildLiveTelemetry(settings, null, null, APP_VERSION),
     tickIndex: 0,
     pickerIndex: 0,
   };
@@ -606,6 +622,7 @@ function cloneSnapshot(store: MockStore): DesktopStatusSnapshot {
     canInstallFromBundle: store.canInstallFromBundle,
     liveVersionStale: store.liveVersionStale,
     runningFromReadonlyDmg: store.runningFromReadonlyDmg,
+    temporarySession: store.temporarySession,
   };
   if (store.configWarning !== null) {
     snapshot.configWarning = store.configWarning;
@@ -1061,6 +1078,10 @@ export async function saveGuiPreferences(
       minimizeToTray: Boolean(prefs.minimizeToTray),
       startMinimizedToTray: Boolean(prefs.startMinimizedToTray),
       showTaskbarIconWhenMinimized: Boolean(prefs.showTaskbarIconWhenMinimized),
+      onboardingCompleted:
+        prefs.onboardingCompleted !== undefined
+          ? Boolean(prefs.onboardingCompleted)
+          : Boolean(mockStore.settings.gui.onboardingCompleted),
     },
   };
   return {
@@ -1081,6 +1102,9 @@ export async function toggleProtection(
   }
 
   if (mockStore.serviceState === "not_installed") {
+    if (mockStore.temporarySession && connect === false) {
+      return stopTemporarySession();
+    }
     return {
       ok: false,
       message:
@@ -1555,6 +1579,7 @@ export async function installService(
     required: targetEngine === "tun",
   };
   mockStore.serviceState = "running";
+  mockStore.temporarySession = false;
   mockStore.installedVersion = mockStore.bundledEngineVersion;
   mockStore.liveVersionStale = false;
   mockStore.live = buildLiveTelemetry(
@@ -1568,6 +1593,84 @@ export async function installService(
   return {
     ok: true,
     message: "Background service installed and started.",
+    snapshot: cloneSnapshot(mockStore),
+  };
+}
+
+export async function startTemporarySession(
+  engine?: EngineMode,
+): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invokeWithTimeout<ActionResult>(
+      "start_temporary_session",
+      SERVICE_ACTION_TIMEOUT_MS,
+      engine !== undefined ? { engine } : {},
+    );
+  }
+
+  if (!mockStore.canInstallFromBundle || !mockStore.bundledEngineVersion) {
+    return {
+      ok: false,
+      code: "bundled_cli_missing",
+      message:
+        "Bundled vdpi engine binary was not found in the application folder.",
+      snapshot: cloneSnapshot(mockStore),
+    };
+  }
+
+  const targetEngine: EngineMode = engine ?? "tun";
+  if (targetEngine === "tun" && !mockStore.wintun.ready) {
+    return {
+      ok: false,
+      code: "wintun_missing",
+      message:
+        mockStore.wintun.message ??
+        "wintun.dll is missing beside vdpi.exe. Extract all files or use Proxy mode.",
+      snapshot: cloneSnapshot(mockStore),
+    };
+  }
+
+  mockStore.settings = {
+    ...mockStore.settings,
+    engine: targetEngine,
+  };
+  mockStore.wintun = {
+    ...mockStore.wintun,
+    required: targetEngine === "tun",
+  };
+  mockStore.temporarySession = true;
+  mockStore.live = buildLiveTelemetry(
+    mockStore.settings,
+    mockStore.vpnConflict,
+    null,
+    mockStore.bundledEngineVersion,
+  );
+  emitMockStatus();
+
+  return {
+    ok: true,
+    message: `Temporary ${targetEngine === "tun" ? "TUN" : "Proxy"} session started for this session.`,
+    snapshot: cloneSnapshot(mockStore),
+  };
+}
+
+export async function stopTemporarySession(): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invokeWithTimeout<ActionResult>(
+      "stop_temporary_session",
+      SERVICE_ACTION_TIMEOUT_MS,
+    );
+  }
+
+  mockStore.temporarySession = false;
+  if (mockStore.serviceState === "not_installed") {
+    mockStore.live = null;
+  }
+  emitMockStatus();
+
+  return {
+    ok: true,
+    message: "Temporary session stopped.",
     snapshot: cloneSnapshot(mockStore),
   };
 }

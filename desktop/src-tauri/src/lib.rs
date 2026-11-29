@@ -631,6 +631,8 @@ pub fn run() {
             commands::get_app_icons,
             commands::run_diagnostics,
             commands::install_service,
+            commands::start_temporary_session,
+            commands::stop_temporary_session,
             commands::upgrade_service,
             commands::repair_service,
             commands::uninstall_service,
@@ -648,6 +650,9 @@ pub fn run() {
                 RunEvent::Exit => {
                     if let Some(state) = app_handle.try_state::<DesktopAppState>() {
                         state.set_quitting(true);
+                        if state.temporary_session_active() {
+                            let _ = actions::stop_temporary_session(&state);
+                        }
                     }
                     wake_status_poller(app_handle);
                     sidecar::sweep_stale_temp_files();

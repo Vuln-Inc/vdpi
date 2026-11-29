@@ -552,7 +552,7 @@ fn default_engine_for_windows_service_binary_path(
             return engine;
         }
     }
-    RuntimeConfig::default().engine
+    EngineMode::Tun
 }
 
 fn default_engine_for_service_mode(system_service_installed: bool) -> EngineMode {
@@ -570,7 +570,7 @@ fn default_engine_for_service_mode(system_service_installed: bool) -> EngineMode
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     let _ = system_service_installed;
-    RuntimeConfig::default().engine
+    EngineMode::Tun
 }
 
 fn load_seed_file_config(
@@ -1800,6 +1800,151 @@ where
                 "Failed to uninstall background service: {}",
                 redact_message(&err)
             ),
+            None,
+        ),
+    }
+}
+
+/// Starts a temporary ("Run for now") `vdpi` session using the bundled CLI binary
+/// without installing any OS startup service. Defaults to TUN mode.
+pub fn start_temporary_session(
+    state: &crate::state::DesktopAppState,
+    engine: Option<EngineModeDto>,
+) -> ActionResultDto {
+    let target_engine = engine.map(engine_mode_from_dto).unwrap_or(EngineMode::Tun);
+
+    if let Err(err) = sidecar::resolve_bundled_vdpi_cli_binary() {
+        return action_err_with_code(redact_message(&err), ActionErrorCodeDto::BundledCliMissing);
+    }
+
+    if let Err((code, err)) = check_windows_tun_wintun_preflight(target_engine, false) {
+        return action_err_with_code(redact_message(&err), code);
+    }
+
+    // Stop any previous temporary session cleanly before launching a new one.
+    if state.temporary_session_active() {
+        let _ = stop_temporary_session(state);
+    }
+
+    let root = match vdpi_root_dir() {
+        Ok(dir) => dir,
+        Err(err) => {
+            return action_err(
+                format!(
+                    "Failed to locate vdpi data directory: {}",
+                    redact_message(&format!("{err:#}"))
+                ),
+                None,
+            );
+        }
+    };
+    if let Err(err) = fs::create_dir_all(&root) {
+        return action_err(
+            format!(
+                "Failed to prepare vdpi data directory: {}",
+                redact_message(&err.to_string())
+            ),
+            None,
+        );
+    }
+
+    static SESSION_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SESSION_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let gui_pid = std::process::id();
+    let stop_file = root.join(format!("session-stop-{gui_pid}-{seq}.flag"));
+    let _ = fs::remove_file(&stop_file);
+
+    let stop_file_str = stop_file.to_string_lossy().into_owned();
+    let parent_pid_str = gui_pid.to_string();
+    let engine_flag = engine_install_flag(target_engine);
+    let user_cfg = user_config_path();
+    let user_cfg_str = user_cfg.to_string_lossy().into_owned();
+    let mut args: Vec<&str> = vec![
+        "start",
+        engine_flag,
+        "--quiet",
+        "--stop-file",
+        &stop_file_str,
+        "--parent-pid",
+        &parent_pid_str,
+    ];
+    if user_cfg.is_file() {
+        args.push("--config");
+        args.push(&user_cfg_str);
+    }
+
+    let needs_elevation = target_engine == EngineMode::Tun;
+    match sidecar::spawn_bundled_vdpi_session(&args, needs_elevation) {
+        sidecar::SpawnSessionOutcome::Started(child) => {
+            state.set_temporary_session(Some(crate::state::TemporarySessionHandle {
+                engine: target_engine,
+                stop_file,
+                child,
+            }));
+            let label = engine_display_name(target_engine);
+            action_ok(
+                format!("Temporary {label} session started for this session."),
+                Some(false),
+            )
+        }
+        sidecar::SpawnSessionOutcome::Cancelled => action_cancelled(),
+        sidecar::SpawnSessionOutcome::Err(err) => action_err(
+            format!(
+                "Failed to start temporary session: {}",
+                redact_message(&err)
+            ),
+            None,
+        ),
+    }
+}
+
+/// Stops an active GUI-managed temporary ("Run for now") session gracefully via its
+/// stop sentinel file so routes/DNS/proxy settings are restored without a second
+/// elevation prompt.
+pub fn stop_temporary_session(state: &crate::state::DesktopAppState) -> ActionResultDto {
+    let Some(mut handle) = state.take_temporary_session() else {
+        return action_ok("No temporary session is running.", Some(false));
+    };
+
+    let signal_res = sidecar::signal_session_stop_file(&handle.stop_file);
+    let deadline = Instant::now() + Duration::from_secs(4);
+
+    if let Some(ref mut child) = handle.child {
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    } else {
+        let probe_cfg = RuntimeConfig {
+            engine: handle.engine,
+            ..RuntimeConfig::default()
+        };
+        while Instant::now() < deadline {
+            if crate::status::probe_live_version_quick(&probe_cfg).is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+
+    let _ = fs::remove_file(&handle.stop_file);
+
+    #[cfg(target_os = "windows")]
+    if handle.engine == EngineMode::Proxy {
+        let _ = vdpi::platform::windows::clear_all_windows_proxies();
+        refresh_interactive_windows_proxy_env();
+    }
+
+    match signal_res {
+        Ok(()) => action_ok("Temporary session stopped.", Some(false)),
+        Err(err) => action_err(
+            format!("Failed to stop temporary session: {}", redact_message(&err)),
             None,
         ),
     }
@@ -4914,24 +5059,24 @@ mod tests {
             ),
             EngineMode::Proxy
         );
-        // Missing or flagless binary_path falls back to RuntimeConfig::default().engine.
+        // Missing or flagless binary_path falls back to EngineMode::Tun (desktop default).
         assert_eq!(
             default_engine_for_windows_service_binary_path(true, None),
-            RuntimeConfig::default().engine
+            EngineMode::Tun
         );
         assert_eq!(
             default_engine_for_windows_service_binary_path(
                 true,
                 Some(r#""C:\Program Files\vdpi\bin\vdpi.exe" --service --quiet"#),
             ),
-            RuntimeConfig::default().engine
+            EngineMode::Tun
         );
         assert_eq!(
             default_engine_for_windows_service_binary_path(
                 false,
                 Some(r#""C:\Program Files\vdpi\bin\vdpi.exe" --service --tun"#),
             ),
-            RuntimeConfig::default().engine
+            EngineMode::Tun
         );
 
         // Post-mutation Windows WinINET/env refresh and unelevated pause/uninstall cleanup rules.

@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-11-29
+
+### Added
+- Guided 4-step desktop onboarding and replayable tutorial (accessible anytime from Settings) with upfront English/Turkish language selection, visual TUN vs. Proxy overview, everyday control summary, and setup mode picker.
+- Temporary "Run for now" desktop session mode (`--stop-file` and `--parent-pid` graceful shutdown watchers) so users can run TUN or Proxy for the current session without installing a permanent background service, stopping cleanly on close or manual stop.
+
+### Changed
+- Set TUN as the default desktop engine across first-run onboarding, Installation, and fresh desktop configuration fallbacks.
+- Refined iOS navigation header symmetry and monochrome Liquid Glass controls.
+
 ## [0.6.4] - 2026-11-28
 
 ### Added
@@ -276,7 +286,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Configured `CODE_SIGN_ENTITLEMENTS` in iOS `project.yml` so XcodeGen preserves `.entitlements` files.
 - Fixed release workflow entitlement verification and restricted automatic release runs to version tags and manual dispatch.
 
-[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.4...HEAD
+[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.1...v0.6.2

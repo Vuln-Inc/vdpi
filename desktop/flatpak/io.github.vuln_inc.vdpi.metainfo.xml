@@ -50,11 +50,11 @@
   <screenshots>
     <screenshot type="default">
       <caption>Overview dashboard with live throughput and protection controls</caption>
-      <image type="source">https://raw.githubusercontent.com/Vuln-Inc/vdpi/v0.6.4/docs/screenshots/desktop-gui-overview.png</image>
+      <image type="source">https://raw.githubusercontent.com/Vuln-Inc/vdpi/v0.6.5/docs/screenshots/desktop-gui-overview.png</image>
     </screenshot>
     <screenshot>
       <caption>Visual per-app split tunneling with quick presets</caption>
-      <image type="source">https://raw.githubusercontent.com/Vuln-Inc/vdpi/v0.6.4/docs/screenshots/desktop-gui-split.png</image>
+      <image type="source">https://raw.githubusercontent.com/Vuln-Inc/vdpi/v0.6.5/docs/screenshots/desktop-gui-split.png</image>
     </screenshot>
   </screenshots>
 
@@ -70,6 +70,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.6.5" date="2026-11-29" type="stable">
+      <url type="details">https://github.com/Vuln-Inc/vdpi/releases/tag/v0.6.5</url>
+      <description>
+        <p>Added a guided first-run onboarding and replayable desktop tutorial with upfront language selection, temporary Run-for-now session mode alongside background service installation, TUN as the default desktop engine, and iOS header polish.</p>
+      </description>
+    </release>
     <release version="0.6.4" date="2026-11-28" type="stable">
       <url type="details">https://github.com/Vuln-Inc/vdpi/releases/tag/v0.6.4</url>
       <description>

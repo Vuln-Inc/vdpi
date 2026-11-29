@@ -93,6 +93,8 @@ pub enum ServiceOperationDto {
     Pausing,
     SwitchingEngine,
     SavingConfig,
+    StartingSession,
+    StoppingSession,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +176,8 @@ pub struct DesktopStatusSnapshotDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_operation: Option<ServiceOperationDto>,
     pub running_from_readonly_dmg: bool,
+    #[serde(default)]
+    pub temporary_session: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -186,6 +190,8 @@ pub struct GuiPreferencesDto {
     pub minimize_to_tray: bool,
     pub start_minimized_to_tray: bool,
     pub show_taskbar_icon_when_minimized: bool,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

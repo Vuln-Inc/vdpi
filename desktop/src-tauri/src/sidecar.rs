@@ -2046,6 +2046,91 @@ mod win_elevate {
             ),
         }
     }
+
+    fn spawn_elevated_detached_on_sta_thread(clean_bin: &Path, params: &str) -> SidecarOutcome {
+        let _com_guard = ComStaGuard::init();
+        let work_dir = windows_system32_dir();
+
+        let verb_wide = encode_wide_nul(OsStr::new("runas"));
+        let file_wide = encode_wide_nul(clean_bin.as_os_str());
+        let params_wide = encode_wide_nul(OsStr::new(params));
+        let dir_wide = encode_wide_nul(work_dir.as_os_str());
+
+        let mut info = ShellExecuteInfoW {
+            cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+            f_mask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            hwnd: 0,
+            lp_verb: verb_wide.as_ptr(),
+            lp_file: file_wide.as_ptr(),
+            lp_parameters: if params.is_empty() {
+                ptr::null()
+            } else {
+                params_wide.as_ptr()
+            },
+            lp_directory: dir_wide.as_ptr(),
+            n_show: SW_HIDE,
+            h_inst_app: 0,
+            lp_id_list: ptr::null_mut(),
+            lp_class: ptr::null(),
+            hkey_class: 0,
+            dw_hot_key: 0,
+            h_icon_or_monitor: 0,
+            h_process: 0,
+        };
+
+        // SAFETY: `info` and all NUL-terminated UTF-16 buffers outlive `ShellExecuteExW`.
+        let ok = unsafe { ShellExecuteExW(&mut info) };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            return classify_windows_launch_error(err);
+        }
+
+        if info.h_process == 0 {
+            return SidecarOutcome::Err(
+                "Elevated vdpi launch did not return a process handle.".to_string(),
+            );
+        }
+
+        let process = ProcessHandleGuard(info.h_process);
+        // Briefly observe whether the detached engine exits immediately with an error.
+        let wait_res = unsafe { WaitForSingleObject(process.0, 350) };
+        if wait_res == WAIT_OBJECT_0 {
+            let mut exit_code: u32 = 0;
+            let got_exit = unsafe { GetExitCodeProcess(process.0, &mut exit_code) };
+            if got_exit != 0 {
+                return classify_windows_exit_code(exit_code, false);
+            }
+            return SidecarOutcome::Err(
+                "Temporary vdpi session exited immediately after launch.".to_string(),
+            );
+        }
+        SidecarOutcome::Ok(String::new())
+    }
+
+    pub(super) fn spawn_elevated_detached(bin: &Path, args: &[&str]) -> SidecarOutcome {
+        let params = match build_windows_parameters(args) {
+            Ok(p) => p,
+            Err(err) => return SidecarOutcome::Err(err),
+        };
+        let clean_bin = strip_windows_verbatim_prefix(bin);
+        let handle = match std::thread::Builder::new()
+            .name("vdpi-win-session".to_string())
+            .spawn(move || spawn_elevated_detached_on_sta_thread(&clean_bin, &params))
+        {
+            Ok(h) => h,
+            Err(err) => {
+                return SidecarOutcome::Err(format!(
+                    "Failed to spawn elevation helper thread: {err}"
+                ));
+            }
+        };
+        match handle.join() {
+            Ok(outcome) => outcome,
+            Err(_) => SidecarOutcome::Err(
+                "Elevated vdpi helper thread panicked before completing.".to_string(),
+            ),
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -2614,6 +2699,195 @@ where
 
     let allow_saved_needs_restart = is_config_apply_file_args(args);
     exec_resolved(&bin, args, elevated, timeout_secs, allow_saved_needs_restart)
+}
+
+/// Result of spawning a detached temporary ("Run for now") `vdpi` session.
+#[derive(Debug)]
+pub enum SpawnSessionOutcome {
+    /// Detached engine process launched cleanly; `child` is present when spawned directly
+    /// without OS elevation.
+    Started(Option<Child>),
+    /// User cancelled the OS elevation prompt.
+    Cancelled,
+    /// Launch failed; contains URL-redacted diagnostic text.
+    Err(String),
+}
+
+/// Spawns the bundled `vdpi` CLI binary for a temporary ("Run for now") session that
+/// runs until its `--stop-file` sentinel is created or `--parent-pid` exits.
+pub fn spawn_bundled_vdpi_session(args: &[&str], elevated: bool) -> SpawnSessionOutcome {
+    if args.iter().any(|arg| arg.contains('\0')) {
+        return SpawnSessionOutcome::Err("vdpi arguments cannot contain NUL characters.".to_string());
+    }
+
+    let bin = match resolve_bundled_vdpi_cli_binary() {
+        Ok(path) => path,
+        Err(err) => return SpawnSessionOutcome::Err(err),
+    };
+
+    let spawn_direct = |exec_bin: &Path| -> SpawnSessionOutcome {
+        let mut cmd = Command::new(exec_bin);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        match cmd.spawn() {
+            Ok(mut child) => {
+                std::thread::sleep(Duration::from_millis(250));
+                if let Ok(Some(status)) = child.try_wait() {
+                    return SpawnSessionOutcome::Err(format!(
+                        "Temporary vdpi session exited immediately (status: {status})."
+                    ));
+                }
+                SpawnSessionOutcome::Started(Some(child))
+            }
+            Err(err) => SpawnSessionOutcome::Err(redact_urls_in_text(&format!(
+                "Failed to start temporary vdpi session: {err}"
+            ))),
+        }
+    };
+
+    if !elevated {
+        return spawn_direct(&bin);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if vdpi::platform::windows_service::is_elevated() {
+            return spawn_direct(&bin);
+        }
+        match win_elevate::spawn_elevated_detached(&bin, args) {
+            SidecarOutcome::Ok(_) | SidecarOutcome::SavedNeedsRestart(_) => {
+                SpawnSessionOutcome::Started(None)
+            }
+            SidecarOutcome::Cancelled => SpawnSessionOutcome::Cancelled,
+            SidecarOutcome::Err(err) => SpawnSessionOutcome::Err(err),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if vdpi::service::is_unix_root() {
+            return spawn_direct(&bin);
+        }
+        let caller_ids = unsafe { Some((libc::geteuid(), libc::getegid())) };
+        let shell_cmd = match build_posix_shell_command_with_caller_ids(&bin, args, caller_ids) {
+            Ok(s) => s,
+            Err(err) => return SpawnSessionOutcome::Err(err),
+        };
+        let detached_cmd = format!("nohup {shell_cmd} >/dev/null 2>&1 &");
+        let escaped_cmd = detached_cmd.replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped_prompt = MACOS_ELEVATION_PROMPT
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let script = format!(
+            "do shell script \"{escaped_cmd}\" with administrator privileges with prompt \"{escaped_prompt}\""
+        );
+        let mut cmd = Command::new("/usr/bin/osascript");
+        cmd.arg("-e").arg(&script);
+        match run_command_with_timeout(&mut cmd, Duration::from_secs(60)) {
+            Ok(output) => match classify_osascript_outcome(&output, false) {
+                SidecarOutcome::Ok(_) | SidecarOutcome::SavedNeedsRestart(_) => {
+                    SpawnSessionOutcome::Started(None)
+                }
+                SidecarOutcome::Cancelled => SpawnSessionOutcome::Cancelled,
+                SidecarOutcome::Err(err) => SpawnSessionOutcome::Err(err),
+            },
+            Err(err) => SpawnSessionOutcome::Err(redact_urls_in_text(&err)),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if vdpi::service::is_unix_root() {
+            return spawn_direct(&bin);
+        }
+        let current_exe = std::env::current_exe().ok();
+        let appdir = std::env::var_os("APPDIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .filter(|dir| {
+                current_exe_is_inside_appdir(current_exe.as_deref(), Some(dir.as_path()))
+            });
+        let exec_bin = if !is_verified_system_cli_candidate(&bin)
+            && is_appimage_fuse_path(&bin, appdir.as_deref())
+        {
+            match stage_appimage_binary_for_pkexec(&bin, appdir.as_deref()) {
+                Ok(mut guard) => {
+                    // Keep the staged executable alive for the temporary session; the
+                    // parent session directory is cleaned on next startup sweep.
+                    let staged = guard.path().to_path_buf();
+                    std::mem::forget(guard);
+                    staged
+                }
+                Err(err) => return SpawnSessionOutcome::Err(redact_urls_in_text(&err)),
+            }
+        } else {
+            bin.clone()
+        };
+        let pkexec_candidates: Vec<PathBuf> =
+            PKEXEC_CANDIDATES.iter().map(PathBuf::from).collect();
+        let pkexec = match resolve_pkexec_from_candidates(&pkexec_candidates) {
+            Ok(path) => path,
+            Err(err) => return SpawnSessionOutcome::Err(err),
+        };
+        let mut cmd = Command::new(&pkexec);
+        scrub_linux_appimage_env(&mut cmd);
+        cmd.env_remove("LC_ALL")
+            .env_remove("LANGUAGE")
+            .env("LC_MESSAGES", "C");
+        cmd.arg("/bin/sh")
+            .arg("-c")
+            .arg("nohup \"$@\" >/dev/null 2>&1 &")
+            .arg("_")
+            .arg(&exec_bin)
+            .args(args);
+        match run_command_with_timeout(&mut cmd, Duration::from_secs(60)) {
+            Ok(output) => match classify_pkexec_outcome(&output, false) {
+                SidecarOutcome::Ok(_) | SidecarOutcome::SavedNeedsRestart(_) => {
+                    SpawnSessionOutcome::Started(None)
+                }
+                SidecarOutcome::Cancelled => SpawnSessionOutcome::Cancelled,
+                SidecarOutcome::Err(err) => SpawnSessionOutcome::Err(err),
+            },
+            Err(err) => SpawnSessionOutcome::Err(redact_urls_in_text(&err)),
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        spawn_direct(&bin)
+    }
+}
+
+/// Writes a temporary-session stop sentinel file cleanly so an elevated or
+/// non-elevated temporary `vdpi start` process triggers graceful teardown without
+/// requiring a second elevation prompt.
+pub fn signal_session_stop_file(stop_file: &Path) -> Result<(), String> {
+    if let Some(parent) = stop_file.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("Failed to prepare stop-file directory: {err}"))?;
+    }
+    if let Ok(meta) = fs::symlink_metadata(stop_file) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to write stop sentinel to a symlink.".to_string());
+        }
+        return Ok(());
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(stop_file)
+        .map_err(|err| format!("Failed to create stop sentinel file: {err}"))?;
+    let _ = file.write_all(b"stop\n");
+    let _ = file.sync_all();
+    Ok(())
 }
 
 /// Runs ONLY the bundled `vdpi` CLI binary shipped inside the vdpi Desktop package

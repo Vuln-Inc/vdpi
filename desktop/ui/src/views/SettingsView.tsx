@@ -64,6 +64,7 @@ export interface SettingsViewProps {
   onUpgradeService?: () => void | Promise<void>;
   onUninstallService?: () => void | Promise<void>;
   onResetNetwork?: () => void | Promise<void>;
+  onOpenTutorial?: () => void;
   onNavigate?: (tab: NavTab) => void;
   onPushToast: (tone: ToastTone, message: string) => void;
   onModalOpenChange?: (open: boolean) => void;
@@ -588,6 +589,7 @@ function SettingsViewComponent({
   onUpgradeService,
   onUninstallService,
   onResetNetwork,
+  onOpenTutorial,
   onNavigate,
   onPushToast,
   onModalOpenChange,
@@ -1611,6 +1613,28 @@ function SettingsViewComponent({
               />
             </div>
           </div>
+
+          {onOpenTutorial ? (
+            <div className="settings-row">
+              <div className="settings-row__copy">
+                <span className="settings-row__label">
+                  {tSettings(lang, "tutorialLabel")}
+                </span>
+                <p className="settings-row__desc">
+                  {tSettings(lang, "tutorialDesc")}
+                </p>
+              </div>
+              <div className="settings-row__control">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={onOpenTutorial}
+                >
+                  <span>{tSettings(lang, "btnOpenTutorial")}</span>
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       </section>
 
@@ -1960,6 +1984,7 @@ function areSettingsPropsEqual(
     prev.onUpgradeService !== next.onUpgradeService ||
     prev.onUninstallService !== next.onUninstallService ||
     prev.onResetNetwork !== next.onResetNetwork ||
+    prev.onOpenTutorial !== next.onOpenTutorial ||
     prev.onNavigate !== next.onNavigate ||
     prev.onPushToast !== next.onPushToast
   ) {

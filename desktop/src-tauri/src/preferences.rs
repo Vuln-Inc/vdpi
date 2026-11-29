@@ -877,6 +877,7 @@ mod tests {
             minimize_to_tray: true,
             start_minimized_to_tray: true,
             show_taskbar_icon_when_minimized: false,
+            onboarding_completed: true,
         };
         save_gui_preferences_to_path(&prefs_path, &initial).expect("save initial prefs");
 
@@ -891,6 +892,7 @@ mod tests {
         assert_eq!(json["minimizeToTray"], true);
         assert_eq!(json["startMinimizedToTray"], true);
         assert_eq!(json["showTaskbarIconWhenMinimized"], false);
+        assert_eq!(json["onboardingCompleted"], true);
 
         let updated = GuiPreferencesDto {
             theme: ThemePreferenceDto::Light,
@@ -899,6 +901,7 @@ mod tests {
             minimize_to_tray: true,
             start_minimized_to_tray: false,
             show_taskbar_icon_when_minimized: true,
+            onboarding_completed: false,
         };
         save_gui_preferences_to_path(&prefs_path, &updated).expect("overwrite prefs");
 
@@ -998,6 +1001,7 @@ mod tests {
                 minimize_to_tray: true,
                 start_minimized_to_tray: false,
                 show_taskbar_icon_when_minimized: false,
+                onboarding_completed: false,
             }
         );
     }

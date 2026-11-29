@@ -466,7 +466,7 @@ function ensureStyles(): void {
 function formatVersionPill(version: string | undefined | null): string {
   const trimmed = version?.trim();
   const normalized = trimmed ? trimmed.replace(/^[vV]/, "") : "";
-  const base = normalized.length > 0 ? normalized : "0.6.4";
+  const base = normalized.length > 0 ? normalized : "0.6.5";
   return `v${base}`;
 }
 
@@ -499,7 +499,7 @@ function deriveFooterStatus(
     (status.platform === "windows" || status.wintun.required) &&
     !status.wintun.ready;
 
-  if (status.serviceState === "not_installed") {
+  if (status.serviceState === "not_installed" && !(status.temporarySession && isLiveRunning)) {
     return {
       tone: "warn",
       label: tShell(lang, "statusSetupNeeded"),

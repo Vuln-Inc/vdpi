@@ -7,7 +7,7 @@
 Engelli siteleri ve çevrimiçi oyunları kendi cihazınızda açın.  
 vdpi, masaüstü ve mobilde yerel olarak çalışır. Trafiğiniz uzak bir VPN sunucusu yerine doğrudan internete gider.
 
-[![Sürüm](https://img.shields.io/badge/Release-v0.6.4-38bdf8?style=for-the-badge&logo=github)](https://github.com/Vuln-Inc/vdpi/releases/latest)
+[![Sürüm](https://img.shields.io/badge/Release-v0.6.5-38bdf8?style=for-the-badge&logo=github)](https://github.com/Vuln-Inc/vdpi/releases/latest)
 [![Lisans: MIT](https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge)](./LICENSE)
 [![Platformlar](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-818cf8?style=for-the-badge)](#kurulum)
 

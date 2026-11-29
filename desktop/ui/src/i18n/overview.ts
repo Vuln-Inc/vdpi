@@ -24,6 +24,7 @@ const en = {
   headlineYielded: "Yielded to VPN",
   headlineStarting: "Starting...",
   headlineProtected: "Protected",
+  headlineSessionProtected: "Protected (Session)",
   headlinePaused: "Paused",
 
   // Subtitles
@@ -41,6 +42,7 @@ const en = {
   subtitleVia: "{iface} via {nic}",
   subtitleProtectionPaused: "Protection paused",
   subtitleServiceStopped: "Service stopped",
+  subtitleTemporarySession: "Temporary session",
 
   // Primary button
   btnSettingUp: "Setting up...",
@@ -53,6 +55,10 @@ const en = {
   btnSetUpAndConnect: "Set Up & Connect",
   btnPause: "Pause",
   btnConnect: "Connect",
+  btnStopSession: "Stop session",
+  btnStartingSession: "Starting session...",
+  btnStoppingSession: "Stopping session...",
+  btnRunForNow: "Run for now",
 
   // VPN conflict banner
   vpnYieldedTitle: "Yielded to active VPN",
@@ -97,6 +103,12 @@ const en = {
     "The background service registration or binary looks incomplete. Open Installation to repair or reinstall without losing your configuration.",
   btnOpenSettings: "Open Settings",
   btnOpenInstallation: "Open Installation",
+
+  // Temporary session banner
+  tempSessionBannerTitle: "Running for this session only",
+  tempSessionBannerDesc:
+    "Protection stops cleanly when you close vdpi. Install the background service to keep protection active automatically.",
+  tempSessionBannerAction: "Install service",
 
   // Engine upgrade banner
   upgradeAvailableTitle: "Engine update available",
@@ -199,6 +211,7 @@ const tr: OverviewDict = {
   headlineYielded: "VPN'e Öncelik Verildi",
   headlineStarting: "Başlatılıyor...",
   headlineProtected: "Korunuyor",
+  headlineSessionProtected: "Korunuyor (Oturum)",
   headlinePaused: "Duraklatıldı",
 
   // Subtitles
@@ -216,6 +229,7 @@ const tr: OverviewDict = {
   subtitleVia: "{iface} ({nic})",
   subtitleProtectionPaused: "Koruma duraklatıldı",
   subtitleServiceStopped: "Servis durduruldu",
+  subtitleTemporarySession: "Geçici oturum",
 
   // Primary button
   btnSettingUp: "Kuruluyor...",
@@ -228,6 +242,10 @@ const tr: OverviewDict = {
   btnSetUpAndConnect: "Kur ve Bağlan",
   btnPause: "Duraklat",
   btnConnect: "Bağlan",
+  btnStopSession: "Oturumu durdur",
+  btnStartingSession: "Oturum başlatılıyor...",
+  btnStoppingSession: "Oturum durduruluyor...",
+  btnRunForNow: "Şimdilik çalıştır",
 
   // VPN conflict banner
   vpnYieldedTitle: "Etkin VPN'e öncelik verildi",
@@ -272,6 +290,12 @@ const tr: OverviewDict = {
     "Arka plan servis kaydı veya ikili dosya eksik görünüyor. Yapılandırmanızı kaybetmeden onarmak veya yeniden kurmak için Kurulum sekmesini açın.",
   btnOpenSettings: "Ayarları Aç",
   btnOpenInstallation: "Kuruluma Git",
+
+  // Temporary session banner
+  tempSessionBannerTitle: "Yalnızca bu oturum için çalışıyor",
+  tempSessionBannerDesc:
+    "vdpi'yi kapattığınızda koruma temiz bir şekilde durur. Otomatik ve sürekli koruma için arka plan servisini kurun.",
+  tempSessionBannerAction: "Servisi kur",
 
   // Engine upgrade banner
   upgradeAvailableTitle: "Motor güncellemesi mevcut",

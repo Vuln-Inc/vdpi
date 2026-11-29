@@ -151,6 +151,12 @@ pub(crate) fn busy_result_for_operation(active_op: Option<ServiceOperationDto>) 
         Some(ServiceOperationDto::SavingConfig) => {
             "Configuration changes are currently being applied.".to_string()
         }
+        Some(ServiceOperationDto::StartingSession) => {
+            "Starting temporary protection session.".to_string()
+        }
+        Some(ServiceOperationDto::StoppingSession) => {
+            "Stopping temporary protection session.".to_string()
+        }
         None => "Another service action is already in progress.".to_string(),
     };
     ActionResultDto {
@@ -674,9 +680,17 @@ pub async fn toggle_protection(
     )
     .await;
 
-    let mut result = tokio::task::spawn_blocking(move || actions::toggle_protection(should_connect))
-        .await
-        .map_err(|err| format!("Failed to toggle protection: {err}"))?;
+    let app_for_toggle = app.clone();
+    let mut result = tokio::task::spawn_blocking(move || {
+        let st = app_for_toggle.state::<DesktopAppState>();
+        if !should_connect && st.temporary_session_active() {
+            actions::stop_temporary_session(&st)
+        } else {
+            actions::toggle_protection(should_connect)
+        }
+    })
+    .await
+    .map_err(|err| format!("Failed to toggle protection: {err}"))?;
 
     let wait = if should_connect && result.ok && result.needs_restart != Some(true) {
         ReadinessWait::Live
@@ -862,10 +876,16 @@ pub async fn install_service(
     }
 
     let op_guard = ServiceOperationGuard::acquire(&app, ServiceOperationDto::Installing).await;
-    let mut result =
-        tokio::task::spawn_blocking(move || actions::install_background_service(engine))
-            .await
-            .map_err(|err| format!("Failed to install background service: {err}"))?;
+    let app_for_install = app.clone();
+    let mut result = tokio::task::spawn_blocking(move || {
+        let st = app_for_install.state::<DesktopAppState>();
+        if st.temporary_session_active() {
+            let _ = actions::stop_temporary_session(&st);
+        }
+        actions::install_background_service(engine)
+    })
+    .await
+    .map_err(|err| format!("Failed to install background service: {err}"))?;
 
     let wait = if result.ok && result.needs_restart != Some(true) {
         ReadinessWait::Live
@@ -875,6 +895,71 @@ pub async fn install_service(
     result.snapshot = refresh_and_broadcast_status_with_readiness(&app, Some(op_guard), wait)
         .await
         .ok();
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn start_temporary_session(
+    app: AppHandle,
+    engine: Option<EngineModeDto>,
+) -> Result<ActionResultDto, String> {
+    let state = app.state::<DesktopAppState>();
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+    let Ok(_guard) = state.action_lock.try_lock() else {
+        return Ok(busy_result_for_operation(state.active_operation()));
+    };
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+
+    let op_guard = ServiceOperationGuard::acquire(&app, ServiceOperationDto::StartingSession).await;
+    let app_for_start = app.clone();
+    let mut result = tokio::task::spawn_blocking(move || {
+        let st = app_for_start.state::<DesktopAppState>();
+        actions::start_temporary_session(&st, engine)
+    })
+    .await
+    .map_err(|err| format!("Failed to start temporary session: {err}"))?;
+
+    let wait = if result.ok {
+        ReadinessWait::Live
+    } else {
+        ReadinessWait::None
+    };
+    result.snapshot = refresh_and_broadcast_status_with_readiness(&app, Some(op_guard), wait)
+        .await
+        .ok();
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn stop_temporary_session(app: AppHandle) -> Result<ActionResultDto, String> {
+    let state = app.state::<DesktopAppState>();
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+    let Ok(_guard) = state.action_lock.try_lock() else {
+        return Ok(busy_result_for_operation(state.active_operation()));
+    };
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+
+    let op_guard = ServiceOperationGuard::acquire(&app, ServiceOperationDto::StoppingSession).await;
+    let app_for_stop = app.clone();
+    let mut result = tokio::task::spawn_blocking(move || {
+        let st = app_for_stop.state::<DesktopAppState>();
+        actions::stop_temporary_session(&st)
+    })
+    .await
+    .map_err(|err| format!("Failed to stop temporary session: {err}"))?;
+
+    result.snapshot =
+        refresh_and_broadcast_status_with_readiness(&app, Some(op_guard), ReadinessWait::None)
+            .await
+            .ok();
     Ok(result)
 }
 
@@ -1191,6 +1276,7 @@ mod tests {
             live_version_stale: true,
             pending_operation: Some(ServiceOperationDto::Upgrading),
             running_from_readonly_dmg: false,
+            temporary_session: false,
         };
 
         // LiveFreshVersion keeps waiting while live daemon is still on old version.
@@ -1394,6 +1480,7 @@ mod tests {
             live_version_stale: false,
             pending_operation: None,
             running_from_readonly_dmg: false,
+            temporary_session: false,
         };
 
         // Orphan foreground daemon with NotInstalled service can be paused explicitly or via tray toggle.

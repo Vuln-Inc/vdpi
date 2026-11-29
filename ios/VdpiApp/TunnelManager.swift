@@ -96,7 +96,7 @@ public final class TunnelManager: ObservableObject {
                 return trimmed
             }
         }
-        return "0.6.4"
+        return "0.6.5"
     }
 
     private static let providerConfigSettingsKey = "vdpiSettingsJSON"

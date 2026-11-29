@@ -125,6 +125,10 @@ const en = {
     "Stops vdpi and clears OS proxy/PAC, WinHTTP, orphan TUN routes, and DNS cache if your connection got stuck after a crash or antivirus removal.",
   btnResetNetwork: "Reset Network",
   btnResettingNetwork: "Resetting...",
+  tutorialLabel: "Setup guide & tutorial",
+  tutorialDesc:
+    "Review how TUN and Proxy work, everyday controls, or switch between temporary session and background service.",
+  btnOpenTutorial: "Open tutorial",
 
   // Uninstall confirm dialog
   uninstallTitle: "Uninstall background service?",
@@ -275,6 +279,10 @@ const tr: SettingsDict = {
     "Çökme veya antivirüs kaldırması sonrası bağlantı takılırsa vdpi'yi durdurur; OS proxy/PAC, WinHTTP, sahipsiz TUN yollarını ve DNS önbelleğini temizler.",
   btnResetNetwork: "Ağı Sıfırla",
   btnResettingNetwork: "Sıfırlanıyor...",
+  tutorialLabel: "Kurulum rehberi ve tanıtım",
+  tutorialDesc:
+    "TUN ve Proxy modlarını, temel kontrolleri inceleyin veya geçici oturum ile arka plan servisi arasında seçim yapın.",
+  btnOpenTutorial: "Rehberi aç",
 
   // Uninstall confirm dialog
   uninstallTitle: "Arka plan servisi kaldırılsın mı?",

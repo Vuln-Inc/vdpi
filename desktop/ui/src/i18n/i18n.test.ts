@@ -15,6 +15,7 @@ import {
   translateDomainRuleError,
 } from "./dns";
 import { INSTALLATION_STRINGS, tInstallation } from "./installation";
+import { ONBOARDING_STRINGS, tOnboarding } from "./onboarding";
 import { OVERVIEW_STRINGS } from "./overview";
 import { SETTINGS_STRINGS } from "./settings";
 import { SHELL_STRINGS } from "./shell";
@@ -159,6 +160,7 @@ describe("i18n dictionary completeness", () => {
     { name: "settings", dict: SETTINGS_STRINGS },
     { name: "shell", dict: SHELL_STRINGS },
     { name: "installation", dict: INSTALLATION_STRINGS },
+    { name: "onboarding", dict: ONBOARDING_STRINGS },
   ] as const;
 
   for (const { name, dict } of dictionaries) {
@@ -198,6 +200,14 @@ describe("i18n dictionary completeness", () => {
     expect(tDns("tr", "title")).toBe("DNS ve Kurallar");
     expect(tDiagnostics("tr", "title")).toBe("Tanılama");
     expect(tInstallation("tr", "title")).toBe("Kurulum");
+    expect(tOnboarding("en", "langTitle")).toBe("Choose your language");
+    expect(tOnboarding("tr", "langTitle")).toBe("Dilinizi seçin");
+    expect(tOnboarding("en", "stepLabel", { current: 1, total: 4 })).toBe(
+      "Step 1 of 4",
+    );
+    expect(tOnboarding("tr", "stepLabel", { current: 1, total: 4 })).toBe(
+      "Adım 1 / 4",
+    );
   });
 });
 

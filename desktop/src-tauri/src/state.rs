@@ -397,8 +397,20 @@ pub const fn is_mutating_install_operation(op: Option<ServiceOperationDto>) -> b
                 | ServiceOperationDto::SavingConfig
                 | ServiceOperationDto::Resuming
                 | ServiceOperationDto::Pausing
+                | ServiceOperationDto::StartingSession
+                | ServiceOperationDto::StoppingSession
         )
     )
+}
+
+/// Handle to a GUI-launched temporary ("Run for now") engine session that does
+/// not register any OS startup service. Stopped cleanly via `stop_file` (and
+/// automatically if the GUI exits via `--parent-pid`).
+#[derive(Debug)]
+pub struct TemporarySessionHandle {
+    pub engine: EngineMode,
+    pub stop_file: PathBuf,
+    pub child: Option<std::process::Child>,
 }
 
 /// Shared runtime state managed by Tauri for the desktop application.
@@ -430,6 +442,7 @@ pub struct DesktopAppState {
     pub last_snapshot: RwLock<Option<Arc<DesktopStatusSnapshotDto>>>,
     pub static_probe_cache: Mutex<StaticProbeCache>,
     pub binary_metadata_cache: Mutex<BinaryMetadataCache>,
+    pub temporary_session: Mutex<Option<TemporarySessionHandle>>,
 }
 
 impl Default for DesktopAppState {
@@ -453,7 +466,51 @@ impl DesktopAppState {
             last_snapshot: RwLock::new(None),
             static_probe_cache: Mutex::new(StaticProbeCache::new()),
             binary_metadata_cache: Mutex::new(BinaryMetadataCache::new()),
+            temporary_session: Mutex::new(None),
         }
+    }
+
+    pub fn set_temporary_session(&self, handle: Option<TemporarySessionHandle>) {
+        let mut guard = self
+            .temporary_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = handle;
+    }
+
+    pub fn take_temporary_session(&self) -> Option<TemporarySessionHandle> {
+        let mut guard = self
+            .temporary_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.take()
+    }
+
+    pub fn temporary_session_active(&self) -> bool {
+        let mut guard = self
+            .temporary_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(ref mut handle) = *guard {
+            if let Some(ref mut child) = handle.child {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    let _ = std::fs::remove_file(&handle.stop_file);
+                    *guard = None;
+                    return false;
+                }
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn temporary_session_engine(&self) -> Option<EngineMode> {
+        let guard = self
+            .temporary_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.as_ref().map(|h| h.engine)
     }
 
     /// Returns the next strictly increasing snapshot sequence number (starting at `1`).
@@ -888,6 +945,7 @@ mod tests {
             live_version_stale: false,
             pending_operation: None,
             running_from_readonly_dmg: false,
+            temporary_session: false,
         }
     }
 
@@ -1261,6 +1319,7 @@ mod tests {
             minimize_to_tray: true,
             start_minimized_to_tray: false,
             show_taskbar_icon_when_minimized: false,
+            onboarding_completed: true,
         };
         state.set_preferences(updated_prefs.clone());
         assert_eq!(state.preferences(), updated_prefs);

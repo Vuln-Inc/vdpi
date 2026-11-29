@@ -142,6 +142,7 @@ fn run_main() -> Result<()> {
         None
     };
     seed_i18n_language_pref(&file_cfg, user_lang_cfg.as_ref(), cli.config_path.is_some());
+    configure_session_shutdown_watchers(cli.stop_file.clone(), cli.parent_pid);
     let explicit_config_path = cli.config_path.clone();
     let explicit_engine = if cli.tun {
         Some(EngineMode::Tun)
@@ -5807,7 +5808,78 @@ fn init_tui_tracing() -> DashboardTracing {
     }
 }
 
-async fn wait_for_shutdown_signal() {
+#[derive(Debug, Clone, Default)]
+struct SessionShutdownWatchers {
+    stop_file: Option<PathBuf>,
+    parent_pid: Option<u32>,
+}
+
+static SESSION_SHUTDOWN_WATCHERS: std::sync::OnceLock<SessionShutdownWatchers> =
+    std::sync::OnceLock::new();
+
+fn configure_session_shutdown_watchers(stop_file: Option<PathBuf>, parent_pid: Option<u32>) {
+    let _ = SESSION_SHUTDOWN_WATCHERS.set(SessionShutdownWatchers {
+        stop_file,
+        parent_pid,
+    });
+}
+
+fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: Win32 OpenProcess + GetExitCodeProcess with validated handle cleanup.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut exit_code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut exit_code);
+            CloseHandle(handle);
+            ok != 0 && exit_code == STILL_ACTIVE as u32
+        }
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: `kill(pid, 0)` performs a non-destructive process liveness check.
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if rc == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        true
+    }
+}
+
+async fn wait_for_stop_file(path: PathBuf) {
+    loop {
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn wait_for_parent_exit(pid: u32) {
+    loop {
+        if !is_process_alive(pid) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+async fn wait_for_os_shutdown_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, Signal, SignalKind};
@@ -5888,6 +5960,27 @@ async fn wait_for_shutdown_signal() {
     #[cfg(not(any(unix, windows)))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+async fn wait_for_shutdown_signal() {
+    let watchers = SESSION_SHUTDOWN_WATCHERS.get().cloned().unwrap_or_default();
+    let stop_fut = async {
+        match watchers.stop_file {
+            Some(path) => wait_for_stop_file(path).await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    let parent_fut = async {
+        match watchers.parent_pid {
+            Some(pid) => wait_for_parent_exit(pid).await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::select! {
+        _ = wait_for_os_shutdown_signal() => {}
+        _ = stop_fut => {}
+        _ = parent_fut => {}
     }
 }
 

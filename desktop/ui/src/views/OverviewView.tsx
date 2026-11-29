@@ -42,6 +42,8 @@ export interface OverviewViewProps {
   onToggleProtection: (connect?: boolean) => void | Promise<void>;
   onSwitchEngine: (engine: EngineMode) => void | Promise<void>;
   onInstallService?: (engine?: EngineMode) => void | Promise<void>;
+  onStartTemporarySession?: (engine?: EngineMode) => void | Promise<void>;
+  onStopTemporarySession?: () => void | Promise<void>;
   onUpgradeService?: () => void | Promise<void>;
   onOpenAppFolder?: () => void | Promise<void>;
   onRefreshStatus?: () =>
@@ -113,6 +115,8 @@ export function OverviewView({
   onToggleProtection,
   onSwitchEngine,
   onInstallService,
+  onStartTemporarySession,
+  onStopTemporarySession,
   onUpgradeService,
   onOpenAppFolder,
   onRefreshStatus,
@@ -183,6 +187,9 @@ export function OverviewView({
     status !== null && serviceState === "running" && !live && !isYielded,
   );
   const isRunning = Boolean(live?.running);
+  const isTemporarySession = Boolean(
+    status?.temporarySession && isNotInstalled && isRunning,
+  );
   const isServiceActive = Boolean(live?.running || serviceState === "running");
   const canPause = isRunning || isStarting || isYielded;
 
@@ -209,13 +216,21 @@ export function OverviewView({
   const isPausing = normalizedBusy === "pausing" || pendingOp === "pausing";
   const isInstallingService =
     normalizedBusy === "install-service" || pendingOp === "installing";
+  const isStartingSession =
+    normalizedBusy === "start-session" || pendingOp === "starting_session";
+  const isStoppingSession =
+    normalizedBusy === "stop-session" || pendingOp === "stopping_session";
   const isUpgradingService =
     normalizedBusy === "upgrade-service" || pendingOp === "upgrading";
   const isRepairingService =
     normalizedBusy === "repair-service" || pendingOp === "repairing";
   const isUninstallingService =
     normalizedBusy === "uninstall-service" || pendingOp === "uninstalling";
-  const isPrimaryBusy = isAnyBusy && !isSwitchingEngine;
+  const showRunForNow = Boolean(
+    isNotInstalled && !isRunning && onStartTemporarySession,
+  );
+  const isPrimaryBusy =
+    isAnyBusy && !isSwitchingEngine && !(showRunForNow && isStartingSession);
 
   useEffect(() => {
     if (!isPrimaryBusy) {
@@ -298,6 +313,12 @@ export function OverviewView({
         statusTone: "muted",
       };
     }
+    if (isTemporarySession) {
+      return {
+        headline: tOverview(lang, "headlineSessionProtected"),
+        statusTone: "active",
+      };
+    }
     if (isNotInstalled) {
       return {
         headline: tOverview(lang, "headlineNotInstalled"),
@@ -326,7 +347,15 @@ export function OverviewView({
       headline: tOverview(lang, "headlinePaused"),
       statusTone: "idle",
     };
-  }, [isLoadingStatus, isNotInstalled, isRunning, isStarting, isYielded, lang]);
+  }, [
+    isLoadingStatus,
+    isNotInstalled,
+    isRunning,
+    isStarting,
+    isTemporarySession,
+    isYielded,
+    lang,
+  ]);
 
   const subtitle = useMemo(() => {
     if (!status) {
@@ -336,6 +365,30 @@ export function OverviewView({
     const versionTag = formatVersion(
       live?.version ?? status.installedVersion,
     );
+
+    if (isTemporarySession && live) {
+      const parts: string[] = [];
+      if (activeEngine === "tun") {
+        const iface =
+          live.tunInterface?.trim() || tOverview(lang, "subtitleTunAdapter");
+        parts.push(
+          live.physicalNic
+            ? tOverview(lang, "subtitleVia", {
+                iface,
+                nic: live.physicalNic,
+              })
+            : iface,
+        );
+      } else {
+        parts.push(`${live.addr}:${live.port}`);
+        if (live.socksPort !== null) {
+          parts.push(`SOCKS5 :${live.socksPort}`);
+        }
+      }
+      parts.push(tOverview(lang, "subtitleTemporarySession"));
+      if (versionTag) parts.push(versionTag);
+      return parts.join(" · ");
+    }
 
     if (isNotInstalled) {
       const elevationNote =
@@ -412,6 +465,7 @@ export function OverviewView({
     isNotInstalled,
     isRunning,
     isStarting,
+    isTemporarySession,
     isYielded,
     lang,
     live,
@@ -423,6 +477,12 @@ export function OverviewView({
   const primaryButtonLabel = useMemo(() => {
     if (isInstallingService) {
       return tOverview(lang, "btnSettingUp");
+    }
+    if (isStoppingSession) {
+      return tOverview(lang, "btnStoppingSession");
+    }
+    if (isStartingSession && !showRunForNow) {
+      return tOverview(lang, "btnStartingSession");
     }
     if (isRepairingService) {
       return tOverview(lang, "btnRepairing");
@@ -448,6 +508,9 @@ export function OverviewView({
     if (isLoadingStatus) {
       return tOverview(lang, "btnChecking");
     }
+    if (isTemporarySession) {
+      return tOverview(lang, "btnStopSession");
+    }
     if (isNotInstalled) {
       return tOverview(lang, "btnSetUpAndConnect");
     }
@@ -463,19 +526,26 @@ export function OverviewView({
     isPausing,
     isPrimaryBusy,
     isRepairingService,
+    isStartingSession,
+    isStoppingSession,
+    isTemporarySession,
     isUninstallingService,
     lang,
+    showRunForNow,
   ]);
 
   const primaryButtonVariant = useMemo(() => {
-    if (isPausing) return "btn-secondary";
-    if (isConnecting || isInstallingService) return "btn-primary";
+    if (isPausing || isStoppingSession) return "btn-secondary";
+    if (isConnecting || isInstallingService || isStartingSession) {
+      return "btn-primary";
+    }
     if (isPrimaryBusy && pendingToggleIntentRef.current === "pausing") {
       return "btn-secondary";
     }
     if (isPrimaryBusy && pendingToggleIntentRef.current === "connecting") {
       return "btn-primary";
     }
+    if (isTemporarySession) return "btn-secondary";
     return canPause ? "btn-secondary" : "btn-primary";
   }, [
     canPause,
@@ -483,13 +553,18 @@ export function OverviewView({
     isInstallingService,
     isPausing,
     isPrimaryBusy,
+    isStartingSession,
+    isStoppingSession,
+    isTemporarySession,
   ]);
 
   const primaryDisabled =
     !status ||
     isAnyBusy ||
     (wintunMissing && !canPause) ||
-    (isNotInstalled && bundleMissing);
+    (isNotInstalled && !isTemporarySession && bundleMissing);
+  const runForNowDisabled =
+    !status || isAnyBusy || wintunMissing || bundleMissing;
 
   const rxRateBps = live?.rxRateBps ?? 0;
   const txRateBps = live?.txRateBps ?? 0;
@@ -536,6 +611,15 @@ export function OverviewView({
 
   const handlePrimaryClick = () => {
     if (primaryDisabled) return;
+    if (isTemporarySession) {
+      pendingToggleIntentRef.current = "pausing";
+      if (onStopTemporarySession) {
+        void onStopTemporarySession();
+      } else {
+        void onToggleProtection(false);
+      }
+      return;
+    }
     if (isNotInstalled) {
       if (onInstallService) {
         void onInstallService(activeEngine);
@@ -547,6 +631,11 @@ export function OverviewView({
     const shouldConnect = !canPause;
     pendingToggleIntentRef.current = shouldConnect ? "connecting" : "pausing";
     void onToggleProtection(shouldConnect);
+  };
+
+  const handleStartTemporarySession = () => {
+    if (runForNowDisabled || !onStartTemporarySession) return;
+    void onStartTemporarySession(activeEngine);
   };
 
   const handleUpgradeService = () => {
@@ -789,16 +878,48 @@ export function OverviewView({
             </p>
           </div>
 
-          <button
-            type="button"
-            className={`btn ${primaryButtonVariant} control-primary-btn`}
-            disabled={primaryDisabled}
-            aria-busy={isPrimaryBusy}
-            onClick={handlePrimaryClick}
+          <div
+            className="control-actions"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "flex-end",
+              gap: "8px",
+              flexWrap: "wrap",
+              flexShrink: 0,
+              maxWidth: "100%",
+            }}
           >
-            {isPrimaryBusy && <span className="spinner" aria-hidden="true" />}
-            <span>{primaryButtonLabel}</span>
-          </button>
+            {showRunForNow && (
+              <button
+                type="button"
+                className="btn btn-secondary control-primary-btn"
+                disabled={runForNowDisabled}
+                aria-busy={isStartingSession || undefined}
+                onClick={handleStartTemporarySession}
+              >
+                {isStartingSession && (
+                  <span className="spinner" aria-hidden="true" />
+                )}
+                <span>
+                  {isStartingSession
+                    ? tOverview(lang, "btnStartingSession")
+                    : tOverview(lang, "btnRunForNow")}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              className={`btn ${primaryButtonVariant} control-primary-btn`}
+              disabled={primaryDisabled}
+              aria-busy={isPrimaryBusy}
+              onClick={handlePrimaryClick}
+            >
+              {isPrimaryBusy && <span className="spinner" aria-hidden="true" />}
+              <span>{primaryButtonLabel}</span>
+            </button>
+          </div>
         </div>
 
         <div className="control-engine-row">
@@ -822,6 +943,33 @@ export function OverviewView({
           ) : null}
         </div>
       </section>
+
+      {isTemporarySession && (
+        <InlineBanner
+          tone="info"
+          title={tOverview(lang, "tempSessionBannerTitle")}
+          description={tOverview(lang, "tempSessionBannerDesc")}
+          action={
+            !bundleMissing ? (
+              <button
+                type="button"
+                className="inline-banner__action"
+                disabled={isAnyBusy}
+                onClick={() => {
+                  if (isAnyBusy) return;
+                  if (onInstallService) {
+                    void onInstallService(activeEngine);
+                  } else {
+                    onNavigate("installation");
+                  }
+                }}
+              >
+                {tOverview(lang, "tempSessionBannerAction")}
+              </button>
+            ) : undefined
+          }
+        />
+      )}
 
       {vpnConflict &&
         !isNotInstalled &&
@@ -910,19 +1058,22 @@ export function OverviewView({
         />
       )}
 
-      {isNotInstalled && !wintunMissing && !bundleMissing && (
-        <InlineBanner
-          tone="info"
-          title={tOverview(lang, "setupRequiredTitle")}
-          description={
-            isUnixProxySetup
-              ? tOverview(lang, "setupRequiredDescNoAdmin")
-              : tOverview(lang, "setupRequiredDesc")
-          }
-          actionLabel={tOverview(lang, "btnOpenInstallation")}
-          onAction={() => onNavigate("installation")}
-        />
-      )}
+      {isNotInstalled &&
+        !isTemporarySession &&
+        !wintunMissing &&
+        !bundleMissing && (
+          <InlineBanner
+            tone="info"
+            title={tOverview(lang, "setupRequiredTitle")}
+            description={
+              isUnixProxySetup
+                ? tOverview(lang, "setupRequiredDescNoAdmin")
+                : tOverview(lang, "setupRequiredDesc")
+            }
+            actionLabel={tOverview(lang, "btnOpenInstallation")}
+            onAction={() => onNavigate("installation")}
+          />
+        )}
 
       {isRepairNeeded && (
         <InlineBanner

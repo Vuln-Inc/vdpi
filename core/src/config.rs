@@ -481,6 +481,14 @@ pub struct CliArgs {
         default_value_t = false
     )]
     pub internal_wininet_notify: bool,
+
+    /// Internal sentinel file path watched for graceful temporary-session shutdown (used by desktop GUI)
+    #[arg(long = "stop-file", hide = true, value_name = "PATH", global = true)]
+    pub stop_file: Option<PathBuf>,
+
+    /// Internal parent process ID watched so temporary GUI sessions exit cleanly if the GUI terminates
+    #[arg(long = "parent-pid", hide = true, value_name = "PID", global = true)]
+    pub parent_pid: Option<u32>,
 }
 
 #[derive(Debug, Default)]
@@ -595,7 +603,14 @@ impl ExplicitFlags {
                     "proxy" => flags.proxy = true,
                     "tun-ipv6" => flags.tun_ipv6 = true,
                     "no-tun-ipv6" => flags.no_tun_ipv6 = true,
-                    "config" | "vpn-coexistence" | "split-mode" | "app" | "query" | "filter" => {
+                    "config"
+                    | "vpn-coexistence"
+                    | "split-mode"
+                    | "app"
+                    | "query"
+                    | "filter"
+                    | "stop-file"
+                    | "parent-pid" => {
                         skip_next = !has_eq;
                     }
                     _ => {}

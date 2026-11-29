@@ -887,7 +887,7 @@ fn default_engine_for_service_mode(system_service_installed: bool) -> EngineMode
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     let _ = system_service_installed;
-    RuntimeConfig::default().engine
+    EngineMode::Tun
 }
 
 struct EffectiveFileConfigLoad {
@@ -2107,6 +2107,9 @@ where
         live_version,
     );
 
+    let temporary_session = state.temporary_session_active()
+        && static_entry.service_state == ServiceStateDto::NotInstalled;
+
     let snapshot = Arc::new(DesktopStatusSnapshotDto {
         snapshot_seq: state.next_snapshot_seq(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -2129,6 +2132,7 @@ where
         live_version_stale,
         pending_operation,
         running_from_readonly_dmg: static_entry.running_from_readonly_dmg,
+        temporary_session,
     });
 
     state.set_last_snapshot(Arc::clone(&snapshot));
@@ -2540,6 +2544,7 @@ mod tests {
             minimize_to_tray: false,
             start_minimized_to_tray: true,
             show_taskbar_icon_when_minimized: false,
+            onboarding_completed: false,
         };
 
         let payload = build_settings_payload_from_config(

@@ -944,7 +944,7 @@ function InstallationViewComponent({
   );
 
   const [selectedEngine, setSelectedEngine] = useState<EngineMode>(
-    () => status?.configuredEngine ?? settings?.engine ?? "proxy",
+    () => status?.configuredEngine ?? settings?.engine ?? "tun",
   );
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [confirmRepairOpen, setConfirmRepairOpen] = useState(false);

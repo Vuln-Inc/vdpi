@@ -15,6 +15,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { IconExternal } from "./components/Icons";
 import { InlineBanner } from "./components/InlineBanner";
+import { OnboardingModal } from "./components/OnboardingModal";
 import { Sidebar } from "./components/Sidebar";
 import {
   ToastStack,
@@ -46,6 +47,9 @@ import {
   openExternalUrl,
   repairService,
   resetNetworkSettings,
+  saveGuiPreferences,
+  startTemporarySession,
+  stopTemporarySession,
   switchEngine,
   toggleProtection,
   uninstallService,
@@ -372,7 +376,8 @@ function guiPrefsEqual(a: GuiPreferences, b: GuiPreferences): boolean {
     a.keepInTrayOnClose === b.keepInTrayOnClose &&
     a.minimizeToTray === b.minimizeToTray &&
     a.startMinimizedToTray === b.startMinimizedToTray &&
-    a.showTaskbarIconWhenMinimized === b.showTaskbarIconWhenMinimized
+    a.showTaskbarIconWhenMinimized === b.showTaskbarIconWhenMinimized &&
+    Boolean(a.onboardingCompleted) === Boolean(b.onboardingCompleted)
   );
 }
 
@@ -711,6 +716,7 @@ function formatActivityForClipboard(
 interface AppShellContentProps {
   desktop: ReturnType<typeof useDesktopStatus>;
   effectiveSettings: DesktopSettingsPayload | null;
+  languagePreference: LanguagePreference;
   keepInTrayOnClose: boolean;
   trayPrefsActive: boolean;
   onPreferencesPreview: (nextPrefs: GuiPreferences) => void;
@@ -721,6 +727,7 @@ interface AppShellContentProps {
 function AppShellContent({
   desktop,
   effectiveSettings,
+  languagePreference,
   keepInTrayOnClose,
   trayPrefsActive,
   onPreferencesPreview,
@@ -742,6 +749,9 @@ function AppShellContent({
   const [updatePromptFeedback, setUpdatePromptFeedback] =
     useState<UpdatePromptFeedback | null>(null);
   const [childModalOpen, setChildModalOpen] = useState(false);
+  const [onboardingManualOpen, setOnboardingManualOpen] = useState(false);
+  const [onboardingDismissedSession, setOnboardingDismissedSession] =
+    useState(false);
   const [dismissedUpgradeKey, setDismissedUpgradeKey] = useState<string | null>(
     null,
   );
@@ -790,6 +800,10 @@ function AppShellContent({
   activeTabRef.current = activeTab;
   splitDirtyRef.current = splitDirty;
   dnsDirtyRef.current = dnsDirty;
+  const effectiveSettingsRef = useRef<DesktopSettingsPayload | null>(
+    effectiveSettings,
+  );
+  effectiveSettingsRef.current = effectiveSettings;
 
   const ingestActionSnapshot = useCallback(
     (snapshot: DesktopStatusSnapshot | undefined): boolean => {
@@ -1000,6 +1014,16 @@ function AppShellContent({
         ? "app"
         : null;
 
+  const autoShowOnboarding = Boolean(
+    status !== null &&
+      effectiveSettings !== null &&
+      effectiveSettings.gui.onboardingCompleted === false &&
+      !onboardingDismissedSession,
+  );
+  const onboardingOpen = onboardingManualOpen || autoShowOnboarding;
+  const onboardingOpenRef = useRef(onboardingOpen);
+  onboardingOpenRef.current = onboardingOpen;
+
   const updatePromptOpen =
     updatePromptKind !== null &&
     !updatePromptDismissed &&
@@ -1009,6 +1033,7 @@ function AppShellContent({
     !confirmSwitchToTunOpen &&
     !confirmResetNetworkOpen &&
     !childModalOpen &&
+    !onboardingOpen &&
     (updatePromptUpgrading || effectiveBusyAction === null);
 
   useEffect(() => {
@@ -1168,14 +1193,17 @@ function AppShellContent({
     updatePromptUpgrading,
   ]);
 
+  const anyModalOpen =
+    pendingTab !== null ||
+    confirmSwitchToTunOpen ||
+    confirmResetNetworkOpen ||
+    childModalOpen ||
+    updatePromptOpen ||
+    onboardingOpen;
+
   useKeyboardShortcuts({
     onSelectTab: handleProgrammaticNavigate,
-    hasOpenModal:
-      pendingTab !== null ||
-      confirmSwitchToTunOpen ||
-      confirmResetNetworkOpen ||
-      childModalOpen ||
-      updatePromptOpen,
+    hasOpenModal: anyModalOpen,
     onCloseModal: handleCloseModal,
   });
 
@@ -1331,6 +1359,9 @@ function AppShellContent({
   }, []);
 
   const canAutoRouteToInstallation = useCallback((): boolean => {
+    if (onboardingOpenRef.current) {
+      return false;
+    }
     if (activeTabRef.current === "installation") {
       return false;
     }
@@ -1589,12 +1620,16 @@ function AppShellContent({
   }, [handleSwitchEngine]);
 
   const handleInstallService = useCallback(
-    async (engine?: EngineMode) => {
+    async (engine?: EngineMode): Promise<ActionResult | void> => {
       if (
         busyActionRef.current !== null ||
         effectiveBusyActionRef.current !== null
       ) {
-        return;
+        return {
+          ok: false,
+          code: "busy",
+          message: tShell(langRef.current, "actionBusy"),
+        };
       }
 
       const attemptedEngine = engine ?? activeEngine;
@@ -1603,13 +1638,13 @@ function AppShellContent({
       try {
         const result = await installService(engine);
         if (!mountedRef.current) {
-          return;
+          return result;
         }
 
         if (!result.cancelled && !isCalmTransientCode(result.code)) {
           await syncAfterServiceMutation(result.snapshot);
           if (!mountedRef.current) {
-            return;
+            return result;
           }
         } else if (result.snapshot) {
           ingestActionSnapshot(result.snapshot);
@@ -1681,13 +1716,14 @@ function AppShellContent({
             ),
           );
         }
+        return result;
       } catch (err) {
+        const message = getLocalizedErrorMessage(
+          langRef.current,
+          err,
+          tShell(langRef.current, "installFailed"),
+        );
         if (mountedRef.current) {
-          const message = getLocalizedErrorMessage(
-            langRef.current,
-            err,
-            tShell(langRef.current, "installFailed"),
-          );
           setInstallError(
             classifyInstallError(message, {
               attemptedEngine,
@@ -1699,6 +1735,7 @@ function AppShellContent({
             navigateToTab("installation", { focusMain: true });
           }
         }
+        return { ok: false, message };
       } finally {
         setBusy(null);
       }
@@ -1713,6 +1750,230 @@ function AppShellContent({
       syncAfterServiceMutation,
     ],
   );
+
+  const handleStartTemporarySession = useCallback(
+    async (engine?: EngineMode): Promise<ActionResult> => {
+      if (
+        busyActionRef.current !== null ||
+        effectiveBusyActionRef.current !== null
+      ) {
+        return {
+          ok: false,
+          code: "busy",
+          message: tShell(langRef.current, "actionBusy"),
+        };
+      }
+
+      const targetEngine: EngineMode = engine ?? "tun";
+      const engineLabel = targetEngine === "tun" ? "TUN" : "Proxy";
+      setInstallError(null);
+      setBusy("start-session");
+      try {
+        const result = await startTemporarySession(targetEngine);
+        if (!mountedRef.current) {
+          return result;
+        }
+
+        if (!result.cancelled && !isCalmTransientCode(result.code)) {
+          await syncAfterServiceMutation(result.snapshot);
+          if (!mountedRef.current) {
+            return result;
+          }
+        } else if (result.snapshot) {
+          ingestActionSnapshot(result.snapshot);
+        }
+
+        const currentLang = langRef.current;
+        if (result.cancelled) {
+          pushToast(
+            "info",
+            safeActionMessage(
+              currentLang,
+              result.message,
+              tShell(currentLang, "sessionStartCancelled"),
+            ),
+          );
+        } else if (!result.ok && isCalmTransientCode(result.code)) {
+          pushToast(
+            "info",
+            resolveActionResultMessage(
+              currentLang,
+              result,
+              tShell(currentLang, "actionBusy"),
+            ),
+          );
+        } else if (!result.ok) {
+          pushToast(
+            "error",
+            resolveActionResultMessage(
+              currentLang,
+              result,
+              tShell(currentLang, "sessionStartFailed"),
+            ),
+          );
+        } else {
+          pushToast(
+            "success",
+            tShell(currentLang, "sessionStarted", { engine: engineLabel }),
+          );
+        }
+        return result;
+      } catch (err) {
+        const message = getLocalizedErrorMessage(
+          langRef.current,
+          err,
+          tShell(langRef.current, "sessionStartFailed"),
+        );
+        if (mountedRef.current) {
+          pushToast("error", message);
+        }
+        return { ok: false, message };
+      } finally {
+        setBusy(null);
+      }
+    },
+    [ingestActionSnapshot, pushToast, setBusy, syncAfterServiceMutation],
+  );
+
+  const handleStopTemporarySession = useCallback(async (): Promise<ActionResult> => {
+    if (
+      busyActionRef.current !== null ||
+      effectiveBusyActionRef.current !== null
+    ) {
+      return {
+        ok: false,
+        code: "busy",
+        message: tShell(langRef.current, "actionBusy"),
+      };
+    }
+
+    setBusy("stop-session");
+    try {
+      const result = await stopTemporarySession();
+      if (!mountedRef.current) {
+        return result;
+      }
+
+      if (!result.cancelled && !isCalmTransientCode(result.code)) {
+        await syncAfterServiceMutation(result.snapshot);
+        if (!mountedRef.current) {
+          return result;
+        }
+      } else if (result.snapshot) {
+        ingestActionSnapshot(result.snapshot);
+      }
+
+      const currentLang = langRef.current;
+      if (!result.ok && isCalmTransientCode(result.code)) {
+        pushToast(
+          "info",
+          resolveActionResultMessage(
+            currentLang,
+            result,
+            tShell(currentLang, "actionBusy"),
+          ),
+        );
+      } else if (!result.ok) {
+        pushToast(
+          "error",
+          resolveActionResultMessage(
+            currentLang,
+            result,
+            tShell(currentLang, "sessionStopFailed"),
+          ),
+        );
+      } else {
+        pushToast("success", tShell(currentLang, "sessionStopped"));
+      }
+      return result;
+    } catch (err) {
+      const message = getLocalizedErrorMessage(
+        langRef.current,
+        err,
+        tShell(langRef.current, "sessionStopFailed"),
+      );
+      if (mountedRef.current) {
+        pushToast("error", message);
+      }
+      return { ok: false, message };
+    } finally {
+      setBusy(null);
+    }
+  }, [ingestActionSnapshot, pushToast, setBusy, syncAfterServiceMutation]);
+
+  const handleOnboardingSelectLanguage = useCallback(
+    async (nextLang: LanguagePreference) => {
+      const basePrefs: GuiPreferences = effectiveSettingsRef.current?.gui ?? {
+        theme: "system",
+        language: "system",
+        keepInTrayOnClose: false,
+        minimizeToTray: false,
+        startMinimizedToTray: false,
+        showTaskbarIconWhenMinimized: false,
+        onboardingCompleted: false,
+      };
+      const nextPrefs: GuiPreferences = {
+        ...basePrefs,
+        language: nextLang,
+      };
+      onPreferencesPreview(nextPrefs);
+      try {
+        const result = await saveGuiPreferences(nextPrefs);
+        if (!result.ok) {
+          return;
+        }
+        await onPreferencesChanged(nextPrefs);
+      } catch {
+        // Language preview remains active for the session.
+      }
+    },
+    [onPreferencesChanged, onPreferencesPreview],
+  );
+
+  const handleCompleteOnboarding = useCallback(async () => {
+    setOnboardingManualOpen(false);
+    setOnboardingDismissedSession(true);
+    const currentGui = effectiveSettingsRef.current?.gui;
+    if (!currentGui || currentGui.onboardingCompleted) {
+      return;
+    }
+    const nextPrefs: GuiPreferences = {
+      ...currentGui,
+      onboardingCompleted: true,
+    };
+    onPreferencesPreview(nextPrefs);
+    try {
+      const result = await saveGuiPreferences(nextPrefs);
+      if (!result.ok) {
+        return;
+      }
+      await onPreferencesChanged(nextPrefs);
+    } catch {
+      // Dismissed for this session; settings sync will reconcile.
+    }
+  }, [onPreferencesChanged, onPreferencesPreview]);
+
+  const handleOpenTutorial = useCallback(() => {
+    setOnboardingManualOpen(true);
+  }, []);
+
+  const handleInstallServiceVoid = useCallback(
+    async (engine?: EngineMode): Promise<void> => {
+      await handleInstallService(engine);
+    },
+    [handleInstallService],
+  );
+
+  const handleStartTemporarySessionVoid = useCallback(
+    async (engine?: EngineMode): Promise<void> => {
+      await handleStartTemporarySession(engine);
+    },
+    [handleStartTemporarySession],
+  );
+
+  const handleStopTemporarySessionVoid = useCallback(async (): Promise<void> => {
+    await handleStopTemporarySession();
+  }, [handleStopTemporarySession]);
 
   const runUpgradeService = useCallback(
     async (
@@ -2474,7 +2735,9 @@ function AppShellContent({
                 onDismissUpgrade={handleDismissUpgrade}
                 onToggleProtection={handleToggleProtection}
                 onSwitchEngine={handleSwitchEngine}
-                onInstallService={handleInstallService}
+                onInstallService={handleInstallServiceVoid}
+                onStartTemporarySession={handleStartTemporarySessionVoid}
+                onStopTemporarySession={handleStopTemporarySessionVoid}
                 onUpgradeService={handleUpgradeService}
                 onOpenAppFolder={handleOpenOverviewAppFolder}
                 onRefreshStatus={handleRefreshStatus}
@@ -2523,7 +2786,7 @@ function AppShellContent({
                 onNavigate={handleProgrammaticNavigate}
                 onSwitchEngine={handleSwitchEngine}
                 onStartProtection={handleStartProtection}
-                onInstallService={handleInstallService}
+                onInstallService={handleInstallServiceVoid}
                 onOpenAppFolder={handleOpenAppFolder}
                 onResetNetwork={handleRequestResetNetwork}
               />
@@ -2537,7 +2800,7 @@ function AppShellContent({
                 checkingUpdates={checkingUpdates}
                 busyAction={effectiveBusyAction}
                 installError={installError}
-                onInstallService={handleInstallService}
+                onInstallService={handleInstallServiceVoid}
                 onSwitchEngine={handleSwitchEngine}
                 onUpgradeService={handleUpgradeService}
                 onRepairService={handleRepairService}
@@ -2564,10 +2827,11 @@ function AppShellContent({
                 onPreferencesChanged={onPreferencesChanged}
                 onRefreshSettings={onRefreshSettings}
                 onServiceChanged={handleSyncAll}
-                onInstallService={handleInstallService}
+                onInstallService={handleInstallServiceVoid}
                 onUpgradeService={handleUpgradeService}
                 onUninstallService={handleUninstallService}
                 onResetNetwork={handleRequestResetNetwork}
+                onOpenTutorial={handleOpenTutorial}
                 onCheckUpdates={handleCheckUpdates}
                 onOpenReleaseUrl={handleOpenReleaseUrl}
                 onNavigate={handleProgrammaticNavigate}
@@ -2578,6 +2842,18 @@ function AppShellContent({
           </AppErrorBoundary>
         </div>
       </main>
+
+      <OnboardingModal
+        open={onboardingOpen}
+        status={status}
+        languagePreference={languagePreference}
+        busyAction={effectiveBusyAction}
+        isReplay={onboardingManualOpen && !autoShowOnboarding}
+        onSelectLanguage={handleOnboardingSelectLanguage}
+        onRunTemporary={handleStartTemporarySession}
+        onInstallService={handleInstallService}
+        onFinish={handleCompleteOnboarding}
+      />
 
       <UpdatePromptDialog
         open={updatePromptOpen}
@@ -2817,6 +3093,7 @@ function AppShell() {
       <AppShellContent
         desktop={desktop}
         effectiveSettings={effectiveSettings}
+        languagePreference={languagePreference}
         keepInTrayOnClose={keepInTrayOnClose}
         trayPrefsActive={trayPrefsActive}
         onPreferencesPreview={handlePreferencesPreview}

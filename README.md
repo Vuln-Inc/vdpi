@@ -7,7 +7,7 @@
 Open blocked websites and online games on your own device.  
 vdpi runs locally on desktop and mobile so your traffic goes straight to the internet instead of a remote VPN server.
 
-[![Release](https://img.shields.io/badge/Release-v0.6.4-38bdf8?style=for-the-badge&logo=github)](https://github.com/Vuln-Inc/vdpi/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v0.6.5-38bdf8?style=for-the-badge&logo=github)](https://github.com/Vuln-Inc/vdpi/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge)](./LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-818cf8?style=for-the-badge)](#install)
 

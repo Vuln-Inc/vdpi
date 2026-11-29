@@ -31,7 +31,9 @@ export type ServiceOperation =
   | "pausing"
   | "switching_engine"
   | "saving_config"
-  | "resetting_network";
+  | "resetting_network"
+  | "starting_session"
+  | "stopping_session";
 export type ActionErrorCode =
   | "busy"
   | "shutting_down"
@@ -100,6 +102,7 @@ export interface DesktopStatusSnapshot {
   liveVersionStale?: boolean;
   pendingOperation?: ServiceOperation | null;
   runningFromReadonlyDmg?: boolean;
+  temporarySession?: boolean;
 }
 
 export interface ThroughputPoint {
@@ -123,6 +126,7 @@ export interface GuiPreferences {
   minimizeToTray: boolean;
   startMinimizedToTray: boolean;
   showTaskbarIconWhenMinimized: boolean;
+  onboardingCompleted?: boolean;
 }
 
 export interface DesktopSettingsPayload {

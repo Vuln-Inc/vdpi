@@ -1756,6 +1756,7 @@ mod tests {
             live_version_stale: false,
             pending_operation: None,
             running_from_readonly_dmg: false,
+            temporary_session: false,
         }
     }
 
