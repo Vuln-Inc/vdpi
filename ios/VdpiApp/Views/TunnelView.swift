@@ -216,12 +216,14 @@ struct TunnelView: View {
                 .font(isCompactHeight ? .title.bold() : .largeTitle.bold())
                 .tracking(isCompactHeight ? -0.4 : -0.6)
                 .foregroundStyle(palette.inkPrimary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .accessibilityAddTraits(.isHeader)
 
             Spacer(minLength: 8)
 
-            HStack(spacing: 8) {
-                GlassCircleButton(
+            GlassPairedActionPill(
+                leading: .init(
                     systemImage: "stethoscope",
                     accessibilityLabel: l10n.diagnosticsTitle,
                     badgeColor: diagnosticsBadgeColor
@@ -230,17 +232,17 @@ struct TunnelView: View {
                     if manager.doctorState.report == nil && !manager.doctorState.running {
                         manager.runDiagnostics()
                     }
-                }
-
-                GlassCircleButton(
+                },
+                trailing: .init(
                     systemImage: "terminal",
                     accessibilityLabel: l10n.engineLogsTitle,
                     badgeColor: logsBadgeColor
                 ) {
                     showLogsSheet = true
                 }
-            }
+            )
         }
+        .frame(minHeight: 44)
     }
 
     // MARK: - Hero Card

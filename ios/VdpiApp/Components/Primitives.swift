@@ -408,6 +408,67 @@ struct GlassCircleButton: View {
     }
 }
 
+/// Unified monochrome Liquid Glass paired pill for two related top-bar actions
+/// (replaces loose side-by-side circles with one crisp symmetrical capsule).
+struct GlassPairedActionPill: View {
+    @Environment(\.vdpiPalette) private var palette
+    @Environment(\.displayScale) private var displayScale
+
+    struct Item {
+        let systemImage: String
+        let accessibilityLabel: String
+        let badgeColor: Color?
+        let action: () -> Void
+    }
+
+    let leading: Item
+    let trailing: Item
+
+    var body: some View {
+        let hairline = 1.0 / max(displayScale, 1.0)
+
+        HStack(spacing: 0) {
+            segmentButton(leading)
+
+            Rectangle()
+                .fill(palette.border.opacity(palette.isDark ? 0.85 : 0.7))
+                .frame(width: hairline, height: 18)
+                .accessibilityHidden(true)
+
+            segmentButton(trailing)
+        }
+        .frame(height: 38)
+        .vdpiGlass(in: Capsule(), tier: .subtle, interactive: true)
+        .frame(minHeight: 44)
+    }
+
+    private func segmentButton(_ item: Item) -> some View {
+        Button(action: item.action) {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: item.systemImage)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.inkPrimary)
+                    .frame(width: 44, height: 38)
+
+                if let badgeColor = item.badgeColor {
+                    Circle()
+                        .fill(badgeColor)
+                        .frame(width: 7, height: 7)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(palette.canvas, lineWidth: 1.25)
+                        )
+                        .offset(x: -9, y: 7)
+                }
+            }
+            .frame(width: 44, height: 38)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(VdpiPressButtonStyle(haptic: .light))
+        .accessibilityLabel(item.accessibilityLabel)
+    }
+}
+
 // MARK: - Grouped List Chrome & Scroll Edge Scrim
 
 /// Authentic 1-pixel (`1 / displayScale`) inset separator for Apple grouped list rows.

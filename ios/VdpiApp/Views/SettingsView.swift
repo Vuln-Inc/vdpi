@@ -136,7 +136,7 @@ struct SettingsView: View {
             .animation(reduceMotion ? nil : VdpiMotion.floatingHud, value: focusedField != nil)
             .frame(maxWidth: isWideLayout ? 680 : .infinity, alignment: .leading)
             .padding(.horizontal, 16)
-            .padding(.top, (isCompactHeight ? 4 : 12) + topInset)
+            .padding(.top, (isCompactHeight ? 6 : 12) + topInset)
             .padding(.bottom, bottomInset)
             .frame(maxWidth: .infinity)
         }
@@ -221,8 +221,10 @@ struct SettingsView: View {
     private var headerBar: some View {
         HStack(alignment: .center, spacing: 12) {
             Text(l10n.tabSettings)
-                .font(.largeTitle.bold())
+                .font(isCompactHeight ? .title.bold() : .largeTitle.bold())
+                .tracking(isCompactHeight ? -0.4 : -0.6)
                 .foregroundStyle(palette.inkPrimary)
+                .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
 
             Spacer(minLength: 8)
