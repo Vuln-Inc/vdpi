@@ -2819,7 +2819,7 @@ pub fn spawn_bundled_vdpi_session(args: &[&str], elevated: bool) -> SpawnSession
             && is_appimage_fuse_path(&bin, appdir.as_deref())
         {
             match stage_appimage_binary_for_pkexec(&bin, appdir.as_deref()) {
-                Ok(mut guard) => {
+                Ok(guard) => {
                     // Keep the staged executable alive for the temporary session; the
                     // parent session directory is cleaned on next startup sweep.
                     let staged = guard.path().to_path_buf();
