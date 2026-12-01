@@ -69,8 +69,12 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.vulninc.vdpi.data.ApkInstaller
+import com.vulninc.vdpi.data.InstallLaunchResult
 import com.vulninc.vdpi.data.SettingsRepository
 import com.vulninc.vdpi.ui.UpdateStatus
 import com.vulninc.vdpi.ui.VdpiViewModel
@@ -105,6 +109,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.Locale
 
 private class SettingsFileTooLargeException : Exception()
@@ -249,6 +254,14 @@ class MainActivity : ComponentActivity() {
             requestConnect()
         }
 
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.pendingInstallEvents.collect { apkFile ->
+                    launchApkInstall(apkFile)
+                }
+            }
+        }
+
         setContent {
             VdpiAppRoot(
                 viewModel = viewModel,
@@ -262,6 +275,34 @@ class MainActivity : ComponentActivity() {
                 onExportSettings = ::launchExportSettings,
                 onImportSettings = ::launchImportSettings,
             )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val pendingApk = viewModel.consumePendingInstallIfPermitted(
+            canInstall = ApkInstaller.canRequestPackageInstalls(this),
+        )
+        if (pendingApk != null) {
+            launchApkInstall(pendingApk)
+        }
+    }
+
+    private fun launchApkInstall(apkFile: File) {
+        when (ApkInstaller.installApk(this, apkFile)) {
+            InstallLaunchResult.LAUNCHED_INSTALLER -> {
+                viewModel.onInstallPermissionPromptState(awaiting = false)
+            }
+            InstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                viewModel.onInstallPermissionPromptState(awaiting = true)
+            }
+            InstallLaunchResult.APK_MISSING -> {
+                viewModel.onCachedApkMissing()
+            }
+            InstallLaunchResult.LAUNCH_FAILED -> {
+                viewModel.onInstallPermissionPromptState(awaiting = false)
+                uiFeedback.trySend(UiFeedbackEvent(message = localizedStrings().updateInstallLaunchFailed))
+            }
         }
     }
 
@@ -389,6 +430,7 @@ private fun VdpiAppRoot(
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
+    val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
     val updateStatus by viewModel.updateStatus.collectAsStateWithLifecycle()
     val updateStatusMessage by viewModel.updateStatusMessage.collectAsStateWithLifecycle()
@@ -609,6 +651,10 @@ private fun VdpiAppRoot(
                                             onReconnect = onTriggerReconnect,
                                             onRunDoctor = viewModel::runDiagnostics,
                                             availableUpdate = availableUpdateInfo,
+                                            updateDownloadState = updateDownloadState,
+                                            onDownloadUpdate = viewModel::startUpdateDownload,
+                                            onCancelUpdateDownload = viewModel::cancelUpdateDownload,
+                                            onInstallUpdate = viewModel::requestInstallReadyApk,
                                             onFormatDiagnosticsReport = viewModel::formatDiagnosticsReport,
                                             onDismissUpdate = viewModel::dismissAvailableUpdate,
                                         )
@@ -675,9 +721,13 @@ private fun VdpiAppRoot(
                                                 }
                                             },
                                             availableUpdate = availableUpdateInfo,
+                                            updateDownloadState = updateDownloadState,
                                             isCheckingUpdate = isCheckingUpdate,
                                             updateStatusMessage = localizedUpdateStatus,
                                             onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
+                                            onDownloadUpdate = viewModel::startUpdateDownload,
+                                            onCancelUpdateDownload = viewModel::cancelUpdateDownload,
+                                            onInstallUpdate = viewModel::requestInstallReadyApk,
                                             onExportSettings = onExportSettings,
                                             onImportSettings = onImportSettings,
                                         )

@@ -37,10 +37,11 @@ import {
   localizeActionMessage,
   tShell,
 } from "./i18n/shell";
-import { formatClockTime, scrubUrlsInText } from "./lib/format";
+import { formatBytes, formatClockTime, scrubUrlsInText } from "./lib/format";
 import { acquireModalLock } from "./lib/modalLock";
 import {
   checkUpdates,
+  installAppUpdate,
   installService,
   isTauriRuntime,
   openAppFolder,
@@ -50,6 +51,7 @@ import {
   saveGuiPreferences,
   startTemporarySession,
   stopTemporarySession,
+  subscribeAppUpdateProgress,
   switchEngine,
   toggleProtection,
   uninstallService,
@@ -60,6 +62,7 @@ import type {
   ActionErrorCode,
   ActionResult,
   ActivityEvent,
+  AppUpdateProgress,
   DesktopSettingsPayload,
   DesktopStatusSnapshot,
   EngineMode,
@@ -388,15 +391,62 @@ interface UpdatePromptFeedback {
   message: string;
 }
 
+function getAppUpdateStageLabel(
+  lang: ResolvedLanguage,
+  stage: AppUpdateProgress["stage"],
+): string {
+  switch (stage) {
+    case "checking":
+      return tShell(lang, "appUpdateStageChecking");
+    case "downloading":
+      return tShell(lang, "appUpdateStageDownloading");
+    case "verifying":
+      return tShell(lang, "appUpdateStageVerifying");
+    case "extracting":
+      return tShell(lang, "appUpdateStageExtracting");
+    case "installing":
+      return tShell(lang, "appUpdateStageInstalling");
+    case "restarting":
+      return tShell(lang, "appUpdateStageRestarting");
+    case "failed":
+      return tShell(lang, "appUpdateStageFailed");
+  }
+}
+
+function formatAppUpdateStats(progress: AppUpdateProgress): string | null {
+  if (progress.stage !== "downloading") {
+    return null;
+  }
+  if (progress.totalBytes !== null && progress.totalBytes > 0) {
+    const pct =
+      progress.percent !== null
+        ? Math.max(0, Math.min(100, progress.percent))
+        : Math.min(
+            100,
+            Math.floor((progress.downloadedBytes * 100) / progress.totalBytes),
+          );
+    return `${pct}% · ${formatBytes(progress.downloadedBytes)} / ${formatBytes(progress.totalBytes)}`;
+  }
+  if (progress.downloadedBytes > 0) {
+    return formatBytes(progress.downloadedBytes);
+  }
+  return null;
+}
+
 interface UpdatePromptDialogProps {
   open: boolean;
   kind: UpdatePromptKind;
   fromVersion: string | null;
   toVersion: string | null;
   releaseNotes: readonly string[];
+  selfUpdateSupported?: boolean;
+  selfUpdateReason?: string | null;
+  releaseUrl?: string | null;
+  updateProgress?: AppUpdateProgress | null;
   busy: boolean;
   feedback?: UpdatePromptFeedback | null;
   onUpdateNow: () => void;
+  onOpenReleasePage?: () => void;
   onViewInstallation: () => void;
   onDismiss: () => void;
 }
@@ -407,9 +457,14 @@ function UpdatePromptDialog({
   fromVersion,
   toVersion,
   releaseNotes,
+  selfUpdateSupported = false,
+  selfUpdateReason,
+  releaseUrl,
+  updateProgress,
   busy,
   feedback,
   onUpdateNow,
+  onOpenReleasePage,
   onViewInstallation,
   onDismiss,
 }: UpdatePromptDialogProps) {
@@ -520,6 +575,7 @@ function UpdatePromptDialog({
     }
   };
 
+  const canSelfUpdateApp = kind === "app" && selfUpdateSupported;
   const title =
     kind === "engine"
       ? tShell(lang, "updatePromptTitleEngine")
@@ -527,7 +583,9 @@ function UpdatePromptDialog({
   const description =
     kind === "engine"
       ? tShell(lang, "updatePromptDescEngine")
-      : tShell(lang, "updatePromptDescApp");
+      : canSelfUpdateApp
+        ? tShell(lang, "updatePromptDescAppAuto")
+        : tShell(lang, "updatePromptDescApp");
   const sanitizedNotes =
     kind === "app"
       ? releaseNotes
@@ -546,9 +604,24 @@ function UpdatePromptDialog({
 
   const primaryLabel = busy
     ? tShell(lang, "updatePromptUpdating")
-    : kind === "app"
+    : kind === "app" && !canSelfUpdateApp
       ? tShell(lang, "updatePromptDownloadLatest")
       : tShell(lang, "updatePromptUpdateNow");
+
+  const showAppProgress = kind === "app" && updateProgress != null;
+  const appProgressStats =
+    showAppProgress && updateProgress
+      ? formatAppUpdateStats(updateProgress)
+      : null;
+  const appProgressDeterminate =
+    showAppProgress &&
+    updateProgress != null &&
+    updateProgress.stage === "downloading" &&
+    updateProgress.percent !== null;
+  const fallbackReason =
+    kind === "app" && !canSelfUpdateApp && selfUpdateReason?.trim()
+      ? localizeActionMessage(lang, scrubUrlsInText(selfUpdateReason.trim()))
+      : null;
 
   const modal = (
     <div
@@ -596,6 +669,10 @@ function UpdatePromptDialog({
           {description}
         </p>
 
+        {fallbackReason ? (
+          <p className="update-prompt-fallback-hint">{fallbackReason}</p>
+        ) : null}
+
         {sanitizedNotes.length > 0 ? (
           <div className="update-prompt-notes">
             <span className="update-prompt-notes-title">
@@ -609,19 +686,78 @@ function UpdatePromptDialog({
           </div>
         ) : null}
 
+        {showAppProgress && updateProgress ? (
+          <div
+            className="app-update-progress"
+            role="status"
+            aria-live="polite"
+            data-testid="update-prompt-progress"
+          >
+            <div className="app-update-progress__meta">
+              <span className="app-update-progress__stage">
+                {getAppUpdateStageLabel(lang, updateProgress.stage)}
+              </span>
+              {appProgressStats ? (
+                <span className="app-update-progress__stats">
+                  {appProgressStats}
+                </span>
+              ) : null}
+            </div>
+            <div
+              className="app-update-progress__track"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={
+                appProgressDeterminate
+                  ? (updateProgress.percent ?? undefined)
+                  : undefined
+              }
+            >
+              <div
+                className={
+                  appProgressDeterminate
+                    ? "app-update-progress__fill"
+                    : "app-update-progress__fill app-update-progress__fill--indeterminate"
+                }
+                style={
+                  appProgressDeterminate
+                    ? {
+                        width: `${Math.max(0, Math.min(100, updateProgress.percent ?? 0))}%`,
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          </div>
+        ) : null}
+
         {feedback ? (
           <InlineBanner tone={feedback.tone} title={feedback.message} />
         ) : null}
 
         <div className="update-prompt-actions">
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={busy}
-            onClick={onViewInstallation}
-          >
-            {tShell(lang, "updatePromptViewInstallation")}
-          </button>
+          <div className="form-row">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy}
+              onClick={onViewInstallation}
+            >
+              {tShell(lang, "updatePromptViewInstallation")}
+            </button>
+            {canSelfUpdateApp && releaseUrl && onOpenReleasePage ? (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={busy}
+                onClick={onOpenReleasePage}
+              >
+                <span>{tShell(lang, "updatePromptReleasePage")}</span>
+                <IconExternal size={12} />
+              </button>
+            ) : null}
+          </div>
 
           <div className="update-prompt-actions-right">
             <button
@@ -641,7 +777,9 @@ function UpdatePromptDialog({
             >
               {busy ? <span className="spinner" aria-hidden="true" /> : null}
               <span>{primaryLabel}</span>
-              {!busy && kind === "app" ? <IconExternal size={14} /> : null}
+              {!busy && kind === "app" && !canSelfUpdateApp ? (
+                <IconExternal size={14} />
+              ) : null}
             </button>
           </div>
         </div>
@@ -745,7 +883,10 @@ function AppShellContent({
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckPayload | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updatePromptDismissed, setUpdatePromptDismissed] = useState(false);
-  const [updatePromptUpgrading, setUpdatePromptUpgrading] = useState(false);
+  const [updatePromptActiveKind, setUpdatePromptActiveKind] =
+    useState<UpdatePromptKind | null>(null);
+  const [appUpdateProgress, setAppUpdateProgress] =
+    useState<AppUpdateProgress | null>(null);
   const [updatePromptFeedback, setUpdatePromptFeedback] =
     useState<UpdatePromptFeedback | null>(null);
   const [childModalOpen, setChildModalOpen] = useState(false);
@@ -982,6 +1123,36 @@ function AppShellContent({
     };
   }, [ingestActionSnapshot, pushToast, refreshStatus]);
 
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    void subscribeAppUpdateProgress((progress) => {
+      if (disposed || !mountedRef.current) {
+        return;
+      }
+      setAppUpdateProgress(progress);
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // Ignore subscription errors outside native Tauri webview.
+      });
+
+    return () => {
+      disposed = true;
+      if (unlisten) {
+        unlisten();
+        unlisten = null;
+      }
+    };
+  }, []);
+
   const effectiveBusyAction = busyAction ?? status?.pendingOperation ?? null;
   const effectiveBusyActionRef = useRef<string | null>(effectiveBusyAction);
   effectiveBusyActionRef.current = effectiveBusyAction;
@@ -1006,13 +1177,17 @@ function AppShellContent({
   const hasAppUpdate = Boolean(updateInfo?.hasUpdate);
   const hasEngineUpgrade =
     status?.cliVersionRelation === "upgrade_available";
-  const updatePromptKind: UpdatePromptKind | null = updatePromptUpgrading
-    ? "engine"
+  const updatePromptUpgrading = updatePromptActiveKind !== null;
+  const updatePromptKind: UpdatePromptKind | null = updatePromptActiveKind
+    ? updatePromptActiveKind
     : hasEngineUpgrade
       ? "engine"
       : hasAppUpdate
         ? "app"
         : null;
+  const canSelfUpdateApp = Boolean(
+    updateInfo?.selfUpdateSupported && !status?.runningFromReadonlyDmg,
+  );
 
   const autoShowOnboarding = Boolean(
     status !== null &&
@@ -2428,6 +2603,121 @@ function AppShellContent({
     }
   }, [ingestActionSnapshot, pushToast, setBusy, syncAfterServiceMutation]);
 
+  const runInstallAppUpdate = useCallback(
+    async (
+      fromPrompt = false,
+    ): Promise<{
+      outcome: "restarting" | "already_up_to_date" | "busy" | "cancelled" | "failed";
+      message?: string;
+    }> => {
+      if (
+        busyActionRef.current !== null ||
+        effectiveBusyActionRef.current !== null
+      ) {
+        return { outcome: "busy" };
+      }
+
+      setUpdatePromptFeedback(null);
+      setBusy("install-app-update");
+      setAppUpdateProgress({
+        stage: "checking",
+        downloadedBytes: 0,
+        totalBytes: null,
+        percent: null,
+        message: "",
+      });
+
+      try {
+        const result = await installAppUpdate();
+        if (!mountedRef.current) {
+          return { outcome: "busy" };
+        }
+
+        const currentLang = langRef.current;
+        if (result.cancelled) {
+          setAppUpdateProgress(null);
+          const message = safeActionMessage(
+            currentLang,
+            result.message,
+            tShell(currentLang, "appUpdateCancelled"),
+          );
+          pushToast("info", message);
+          return { outcome: "cancelled", message };
+        }
+        if (!result.ok && isCalmTransientCode(result.code)) {
+          setAppUpdateProgress(null);
+          const message = resolveActionResultMessage(
+            currentLang,
+            result,
+            tShell(currentLang, "actionBusy"),
+          );
+          pushToast("info", message);
+          return { outcome: "busy", message };
+        }
+        if (!result.ok) {
+          setAppUpdateProgress(null);
+          const message = resolveActionResultMessage(
+            currentLang,
+            result,
+            tShell(currentLang, "appUpdateFailed"),
+          );
+          pushToast("error", message);
+          return { outcome: "failed", message };
+        }
+        if (result.code === "already_up_to_date") {
+          setAppUpdateProgress(null);
+          setUpdatePromptFeedback(null);
+          setUpdatePromptDismissed(true);
+          pushToast("info", tShell(currentLang, "appUpdateAlreadyUpToDate"));
+          void handleCheckUpdates(true);
+          return { outcome: "already_up_to_date" };
+        }
+
+        setAppUpdateProgress((prev) => ({
+          stage: "restarting",
+          downloadedBytes: prev?.downloadedBytes ?? 0,
+          totalBytes: prev?.totalBytes ?? null,
+          percent: 100,
+          message: "",
+        }));
+        pushToast("success", tShell(currentLang, "appUpdateRestartingToast"));
+        if (!fromPrompt) {
+          setUpdatePromptDismissed(true);
+        }
+        return { outcome: "restarting" };
+      } catch (err) {
+        if (mountedRef.current) {
+          setAppUpdateProgress(null);
+          const message = getLocalizedErrorMessage(
+            langRef.current,
+            err,
+            tShell(langRef.current, "appUpdateFailed"),
+          );
+          pushToast("error", message);
+          return { outcome: "failed", message };
+        }
+        return { outcome: "failed" };
+      } finally {
+        setBusy(null);
+      }
+    },
+    [handleCheckUpdates, pushToast, setBusy],
+  );
+
+  const handleInstallAppUpdate = useCallback(async () => {
+    await runInstallAppUpdate(false);
+  }, [runInstallAppUpdate]);
+
+  const handleOpenPromptReleasePage = useCallback(() => {
+    if (updatePromptUpgrading) {
+      return;
+    }
+    const releaseUrl = updateInfo?.releaseUrl?.trim();
+    if (releaseUrl) {
+      void handleOpenReleaseUrl(releaseUrl);
+    }
+  }, [handleOpenReleaseUrl, updateInfo?.releaseUrl, updatePromptUpgrading]);
+
   const handleUpdatePromptAction = useCallback(() => {
     if (updatePromptKind === "engine") {
       if (
@@ -2438,7 +2728,7 @@ function AppShellContent({
         return;
       }
       setUpdatePromptFeedback(null);
-      setUpdatePromptUpgrading(true);
+      setUpdatePromptActiveKind("engine");
       void runUpgradeService(true)
         .then((res) => {
           if (!mountedRef.current) {
@@ -2466,7 +2756,44 @@ function AppShellContent({
         })
         .finally(() => {
           if (mountedRef.current) {
-            setUpdatePromptUpgrading(false);
+            setUpdatePromptActiveKind(null);
+          }
+        });
+      return;
+    }
+
+    if (canSelfUpdateApp) {
+      if (
+        updatePromptUpgrading ||
+        busyActionRef.current !== null ||
+        effectiveBusyActionRef.current !== null
+      ) {
+        return;
+      }
+      setUpdatePromptFeedback(null);
+      setUpdatePromptActiveKind("app");
+      void runInstallAppUpdate(true)
+        .then((res) => {
+          if (!mountedRef.current) {
+            return;
+          }
+          if (res.outcome === "cancelled") {
+            setUpdatePromptFeedback({
+              tone: "info",
+              message:
+                res.message ?? tShell(langRef.current, "appUpdateCancelled"),
+            });
+          } else if (res.outcome === "failed") {
+            setUpdatePromptFeedback({
+              tone: "error",
+              message:
+                res.message ?? tShell(langRef.current, "appUpdateFailed"),
+            });
+          }
+        })
+        .finally(() => {
+          if (mountedRef.current) {
+            setUpdatePromptActiveKind(null);
           }
         });
       return;
@@ -2482,9 +2809,11 @@ function AppShellContent({
     handleProgrammaticNavigate("installation");
   }, [
     canAutoRouteToInstallation,
+    canSelfUpdateApp,
     handleOpenReleaseUrl,
     handleProgrammaticNavigate,
     navigateToTab,
+    runInstallAppUpdate,
     runUpgradeService,
     updateInfo?.releaseUrl,
     updatePromptKind,
@@ -2798,6 +3127,7 @@ function AppShellContent({
                 settings={effectiveSettings}
                 updateInfo={updateInfo}
                 checkingUpdates={checkingUpdates}
+                appUpdateProgress={appUpdateProgress}
                 busyAction={effectiveBusyAction}
                 installError={installError}
                 onInstallService={handleInstallServiceVoid}
@@ -2807,6 +3137,7 @@ function AppShellContent({
                 onUninstallService={handleUninstallService}
                 onResetNetwork={handleRequestResetNetwork}
                 onCheckUpdates={handleCheckUpdates}
+                onInstallAppUpdate={handleInstallAppUpdate}
                 onOpenReleaseUrl={handleOpenReleaseUrl}
                 onOpenAppFolder={handleOpenAppFolder}
                 onRefreshStatus={handleRefreshInstallationStatus}
@@ -2861,9 +3192,16 @@ function AppShellContent({
         fromVersion={updatePromptFromVersion}
         toVersion={updatePromptToVersion}
         releaseNotes={updateInfo?.releaseNotes ?? []}
+        selfUpdateSupported={canSelfUpdateApp}
+        selfUpdateReason={updateInfo?.selfUpdateReason ?? null}
+        releaseUrl={updateInfo?.releaseUrl ?? null}
+        updateProgress={
+          updatePromptKind === "app" ? appUpdateProgress : null
+        }
         busy={updatePromptUpgrading || effectiveBusyAction !== null}
         feedback={updatePromptFeedback}
         onUpdateNow={handleUpdatePromptAction}
+        onOpenReleasePage={handleOpenPromptReleasePage}
         onViewInstallation={handleViewUpdateInInstallation}
         onDismiss={handleDismissUpdatePrompt}
       />

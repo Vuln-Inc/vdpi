@@ -161,6 +161,8 @@ const en = {
   updatePromptTitleEngine: "Engine update ready",
   updatePromptDescApp:
     "A newer vdpi release is available on GitHub. Open the release page or review details in Installation.",
+  updatePromptDescAppAuto:
+    "A newer vdpi Desktop release is ready. vdpi verifies the SHA-256 checksum, installs the update in place, and restarts automatically.",
   updatePromptDescEngine:
     "This desktop app includes a newer vdpi background engine ready to install.",
   updatePromptEngineSummary:
@@ -168,10 +170,23 @@ const en = {
   updatePromptNotesHeading: "Release highlights",
   updatePromptUpdateNow: "Update Now",
   updatePromptDownloadLatest: "Download Latest",
+  updatePromptReleasePage: "Release Page",
   updatePromptUpdating: "Updating...",
   updatePromptViewInstallation: "View in Installation",
   updatePromptNotNow: "Not Now",
   updatePromptVersionAria: "Version update from {from} to {to}",
+  appUpdateStageChecking: "Checking latest release...",
+  appUpdateStageDownloading: "Downloading update...",
+  appUpdateStageVerifying: "Verifying SHA-256 checksum...",
+  appUpdateStageExtracting: "Extracting verified package...",
+  appUpdateStageInstalling: "Installing update...",
+  appUpdateStageRestarting: "Restarting vdpi Desktop...",
+  appUpdateStageFailed: "Update failed.",
+  appUpdateCancelled: "Desktop update cancelled.",
+  appUpdateFailed: "Failed to install desktop update.",
+  appUpdateAlreadyUpToDate: "vdpi Desktop is already up to date.",
+  appUpdateRestartingToast:
+    "Update verified and installed. Restarting vdpi Desktop...",
 
   // App confirm dialogs
   discardDnsTitle: "Discard unsaved DNS & Rules changes?",
@@ -359,6 +374,8 @@ const tr: ShellDict = {
   updatePromptTitleEngine: "Motor güncellemesi hazır",
   updatePromptDescApp:
     "GitHub üzerinde daha yeni bir vdpi sürümü mevcut. Sürüm sayfasını açabilir veya ayrıntıları Kurulum sekmesinde inceleyebilirsiniz.",
+  updatePromptDescAppAuto:
+    "Daha yeni bir vdpi Desktop sürümü hazır. vdpi SHA-256 doğrulamasını yapar, güncellemeyi yerinde kurar ve otomatik olarak yeniden başlar.",
   updatePromptDescEngine:
     "Bu masaüstü uygulaması, kuruluma hazır daha yeni bir vdpi arka plan motoru içeriyor.",
   updatePromptEngineSummary:
@@ -366,10 +383,23 @@ const tr: ShellDict = {
   updatePromptNotesHeading: "Sürüm öne çıkanları",
   updatePromptUpdateNow: "Şimdi Güncelle",
   updatePromptDownloadLatest: "Son Sürümü İndir",
+  updatePromptReleasePage: "Sürüm Sayfası",
   updatePromptUpdating: "Güncelleniyor...",
   updatePromptViewInstallation: "Kurulumda Gör",
   updatePromptNotNow: "Şimdi Değil",
   updatePromptVersionAria: "{from} sürümünden {to} sürümüne güncelleme",
+  appUpdateStageChecking: "Son sürüm denetleniyor...",
+  appUpdateStageDownloading: "Güncelleme indiriliyor...",
+  appUpdateStageVerifying: "SHA-256 doğrulaması yapılıyor...",
+  appUpdateStageExtracting: "Doğrulanmış paket çıkarılıyor...",
+  appUpdateStageInstalling: "Güncelleme kuruluyor...",
+  appUpdateStageRestarting: "vdpi Desktop yeniden başlatılıyor...",
+  appUpdateStageFailed: "Güncelleme başarısız oldu.",
+  appUpdateCancelled: "Masaüstü güncellemesi iptal edildi.",
+  appUpdateFailed: "Masaüstü güncellemesi kurulamadı.",
+  appUpdateAlreadyUpToDate: "vdpi Desktop zaten güncel.",
+  appUpdateRestartingToast:
+    "Güncelleme doğrulandı ve kuruldu. vdpi Desktop yeniden başlatılıyor...",
 
   // App confirm dialogs
   discardDnsTitle: "Kaydedilmemiş DNS ve Kurallar değişiklikleri silinsin mi?",
@@ -418,6 +448,20 @@ const KNOWN_ACTION_MESSAGES_TR: Record<string, string> = {
     "Servis kaldırma işlemi zaten devam ediyor.",
   "Network reset is already in progress.":
     "Ağ sıfırlama zaten devam ediyor.",
+  "Desktop application update is already in progress.":
+    "Masaüstü uygulaması güncellemesi zaten devam ediyor.",
+  "Administrator authorization was cancelled.":
+    "Yönetici onayı iptal edildi.",
+  "Polkit authentication was cancelled.":
+    "Polkit kimlik doğrulaması iptal edildi.",
+  "Move vdpi Desktop.app into your Applications folder before updating.":
+    "Güncellemeden önce vdpi Desktop.app uygulamasını Uygulamalar klasörüne taşıyın.",
+  "Automatic updates require running vdpi Desktop from its .app bundle.":
+    "Otomatik güncellemeler için vdpi Desktop uygulamasının .app paketinden çalışması gerekir.",
+  "Automatic desktop updates are supported for AppImage, .deb, and Flatpak packages on Linux x64.":
+    "Otomatik masaüstü güncellemeleri Linux x64 üzerinde AppImage, .deb ve Flatpak paketleri için desteklenir.",
+  "Release is missing SHA256SUMS.txt. Automatic update is disabled for safety.":
+    "Sürümde SHA256SUMS.txt eksik. Güvenlik için otomatik güncelleme devre dışı bırakıldı.",
   "Network settings reset to defaults.":
     "Ağ ayarları varsayılanlara sıfırlandı.",
   "Network reset was cancelled.": "Ağ sıfırlama iptal edildi.",

@@ -11,6 +11,7 @@ import App from "../App";
 import { getStatus, resetMockIpcState } from "../lib/ipc";
 import type {
   ActionResult,
+  AppUpdateProgress,
   DesktopStatusSnapshot,
   UpdateCheckPayload,
 } from "../types";
@@ -23,6 +24,9 @@ let statusSnapshotOverride: StatusSnapshotOverride | null = null;
 let checkUpdatesOverride:
   | ((force?: boolean) => Promise<UpdateCheckPayload>)
   | null = null;
+let installAppUpdateOverride: (() => Promise<ActionResult>) | null = null;
+let appUpdateProgressListener: ((progress: AppUpdateProgress) => void) | null =
+  null;
 let upgradeServiceOverride: (() => Promise<ActionResult>) | null = null;
 let resetNetworkSettingsOverride: (() => Promise<ActionResult>) | null = null;
 
@@ -44,10 +48,26 @@ vi.mock("../lib/ipc", async (importOriginal) => {
       applyOverride(await actual.getStatus(force)),
     subscribeStatus: async (cb: (snapshot: DesktopStatusSnapshot) => void) =>
       actual.subscribeStatus((snapshot) => cb(applyOverride(snapshot))),
+    subscribeAppUpdateProgress: async (
+      cb: (progress: AppUpdateProgress) => void,
+    ) => {
+      appUpdateProgressListener = cb;
+      const unlisten = await actual.subscribeAppUpdateProgress(cb);
+      return () => {
+        if (appUpdateProgressListener === cb) {
+          appUpdateProgressListener = null;
+        }
+        unlisten();
+      };
+    },
     checkUpdates: async (force?: boolean) =>
       checkUpdatesOverride
         ? checkUpdatesOverride(force)
         : actual.checkUpdates(force),
+    installAppUpdate: async () =>
+      installAppUpdateOverride
+        ? installAppUpdateOverride()
+        : actual.installAppUpdate(),
     upgradeService: async () =>
       upgradeServiceOverride
         ? upgradeServiceOverride()
@@ -91,6 +111,8 @@ describe("App", () => {
     document.body.style.overflow = "";
     statusSnapshotOverride = null;
     checkUpdatesOverride = null;
+    installAppUpdateOverride = null;
+    appUpdateProgressListener = null;
     upgradeServiceOverride = null;
     resetNetworkSettingsOverride = null;
     resetMockIpcState();
@@ -102,6 +124,8 @@ describe("App", () => {
     document.body.style.overflow = "";
     statusSnapshotOverride = null;
     checkUpdatesOverride = null;
+    installAppUpdateOverride = null;
+    appUpdateProgressListener = null;
     upgradeServiceOverride = null;
     resetNetworkSettingsOverride = null;
     resetMockIpcState();
@@ -1010,5 +1034,184 @@ describe("App", () => {
       name: "Reset network settings to defaults",
     });
     expect(confirmDialog).toBeInTheDocument();
+  });
+
+  it("downloads, displays live progress, and installs app update in place from UpdatePromptDialog", async () => {
+    checkUpdatesOverride = async () => ({
+      currentVersion: "0.6.6",
+      latestVersion: "v0.7.0",
+      hasUpdate: true,
+      releaseUrl: "https://github.com/Vuln-Inc/vdpi/releases/tag/v0.7.0",
+      releaseNotes: ["In-place SHA-256 self-updater"],
+      selfUpdateSupported: true,
+      selfUpdateReason: null,
+      assetName: "vdpi-desktop-windows-x86_64-portable.zip",
+    });
+
+    let resolveInstall: ((result: ActionResult) => void) | null = null;
+    const installSpy = vi.fn(
+      () =>
+        new Promise<ActionResult>((resolve) => {
+          resolveInstall = resolve;
+        }),
+    );
+    installAppUpdateOverride = installSpy;
+
+    render(<App />);
+    const updateDialog = await screen.findByRole("dialog", {
+      name: "Update available",
+    });
+
+    expect(
+      within(updateDialog).getByRole("button", { name: "Release Page" }),
+    ).toBeEnabled();
+    const updateNowBtn = within(updateDialog).getByRole("button", {
+      name: "Update Now",
+    });
+    expect(updateNowBtn).toBeEnabled();
+
+    fireEvent.click(updateNowBtn);
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      appUpdateProgressListener?.({
+        stage: "downloading",
+        downloadedBytes: 10 * 1024 * 1024,
+        totalBytes: 25 * 1024 * 1024,
+        percent: 40,
+        message: "Downloading...",
+      });
+    });
+
+    const progress = within(updateDialog).getByTestId("update-prompt-progress");
+    expect(progress).toHaveTextContent("Downloading update...");
+    expect(progress).toHaveTextContent("40%");
+    expect(progress).toHaveTextContent("10.0 MB / 25.0 MB");
+
+    await act(async () => {
+      resolveInstall?.({
+        ok: true,
+        needsRestart: true,
+        message: "Updated vdpi Desktop to v0.7.0. Restarting...",
+      });
+    });
+
+    expect(
+      await screen.findByText(
+        "Update verified and installed. Restarting vdpi Desktop...",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("falls back to Download Latest when selfUpdateSupported is false and supports self-update from InstallationView", async () => {
+    checkUpdatesOverride = async () => ({
+      currentVersion: "0.6.6",
+      latestVersion: "v0.7.0",
+      hasUpdate: true,
+      releaseUrl: "https://github.com/Vuln-Inc/vdpi/releases/tag/v0.7.0",
+      releaseNotes: ["Manual release fallback"],
+      selfUpdateSupported: false,
+      selfUpdateReason:
+        "Automatic desktop updates are supported for AppImage, .deb, and Flatpak packages on Linux x64.",
+      assetName: null,
+    });
+
+    render(<App />);
+    const updateDialog = await screen.findByRole("dialog", {
+      name: "Update available",
+    });
+    expect(
+      within(updateDialog).getByRole("button", { name: "Download Latest" }),
+    ).toBeEnabled();
+    expect(
+      within(updateDialog).getByText(
+        "Automatic desktop updates are supported for AppImage, .deb, and Flatpak packages on Linux x64.",
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      within(updateDialog).getByRole("button", {
+        name: "View in Installation",
+      }),
+    );
+    await screen.findByRole("heading", { name: "Installation" });
+    expect(
+      screen.getByRole("button", { name: "Download Latest Release" }),
+    ).toBeEnabled();
+  });
+
+  it("installs app update with progress bar directly from InstallationView when supported", async () => {
+    checkUpdatesOverride = async () => ({
+      currentVersion: "0.6.6",
+      latestVersion: "v0.7.0",
+      hasUpdate: true,
+      releaseUrl: "https://github.com/Vuln-Inc/vdpi/releases/tag/v0.7.0",
+      releaseNotes: ["Direct install card self-update"],
+      selfUpdateSupported: true,
+      selfUpdateReason: null,
+      assetName: "vdpi-desktop-windows-x86_64-portable.zip",
+    });
+
+    let resolveInstall: ((result: ActionResult) => void) | null = null;
+    const installSpy = vi.fn(
+      () =>
+        new Promise<ActionResult>((resolve) => {
+          resolveInstall = resolve;
+        }),
+    );
+    installAppUpdateOverride = installSpy;
+
+    render(<App />);
+    const updateDialog = await screen.findByRole("dialog", {
+      name: "Update available",
+    });
+    fireEvent.click(
+      within(updateDialog).getByRole("button", {
+        name: "View in Installation",
+      }),
+    );
+
+    await screen.findByRole("heading", { name: "Installation" });
+    const updateBtn = screen.getByRole("button", { name: "Update Now" });
+    expect(updateBtn).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Release Page" }),
+    ).toBeEnabled();
+
+    fireEvent.click(updateBtn);
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      appUpdateProgressListener?.({
+        stage: "downloading",
+        downloadedBytes: 15 * 1024 * 1024,
+        totalBytes: 30 * 1024 * 1024,
+        percent: 50,
+        message: "Downloading...",
+      });
+    });
+
+    const progress = screen.getByTestId("installation-app-update-progress");
+    expect(progress).toHaveTextContent("Downloading update...");
+    expect(progress).toHaveTextContent("50%");
+    expect(progress).toHaveTextContent("15.0 MB / 30.0 MB");
+
+    await act(async () => {
+      resolveInstall?.({
+        ok: true,
+        needsRestart: true,
+        message: "Updated vdpi Desktop to v0.7.0. Restarting...",
+      });
+    });
+
+    expect(
+      await screen.findByText(
+        "Update verified and installed. Restarting vdpi Desktop...",
+      ),
+    ).toBeInTheDocument();
   });
 });

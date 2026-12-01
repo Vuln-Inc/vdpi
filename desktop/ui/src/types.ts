@@ -33,7 +33,25 @@ export type ServiceOperation =
   | "saving_config"
   | "resetting_network"
   | "starting_session"
-  | "stopping_session";
+  | "stopping_session"
+  | "updating_app";
+
+export type AppUpdateStage =
+  | "checking"
+  | "downloading"
+  | "verifying"
+  | "extracting"
+  | "installing"
+  | "restarting"
+  | "failed";
+
+export interface AppUpdateProgress {
+  stage: AppUpdateStage;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  message: string;
+}
 export type ActionErrorCode =
   | "busy"
   | "shutting_down"
@@ -221,6 +239,9 @@ export interface UpdateCheckPayload {
   hasUpdate: boolean;
   releaseUrl: string;
   releaseNotes: string[];
+  selfUpdateSupported?: boolean;
+  selfUpdateReason?: string | null;
+  assetName?: string | null;
 }
 
 export interface ActionResult {

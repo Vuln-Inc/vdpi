@@ -399,6 +399,7 @@ pub const fn is_mutating_install_operation(op: Option<ServiceOperationDto>) -> b
                 | ServiceOperationDto::Pausing
                 | ServiceOperationDto::StartingSession
                 | ServiceOperationDto::StoppingSession
+                | ServiceOperationDto::UpdatingApp
         )
     )
 }
@@ -1517,6 +1518,7 @@ mod tests {
             ServiceOperationDto::Pausing,
             ServiceOperationDto::SwitchingEngine,
             ServiceOperationDto::SavingConfig,
+            ServiceOperationDto::UpdatingApp,
         ] {
             state.set_active_operation(Some(op));
             assert_eq!(state.active_operation(), Some(op));

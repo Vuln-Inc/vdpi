@@ -4103,6 +4103,64 @@ fn is_http2_only_doh_endpoint(endpoint: &str) -> bool {
     }
 }
 
+fn paired_filtered_doh_anycast_ip(ip: IpAddr) -> Option<IpAddr> {
+    match ip {
+        IpAddr::V4(v4) => match v4.octets() {
+            // Cloudflare Malware Blocking (1.1.1.2 <-> 1.0.0.2)
+            [1, 1, 1, 2] => Some(IpAddr::V4(Ipv4Addr::new(1, 0, 0, 2))),
+            [1, 0, 0, 2] => Some(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 2))),
+            // Cloudflare Family (1.1.1.3 <-> 1.0.0.3)
+            [1, 1, 1, 3] => Some(IpAddr::V4(Ipv4Addr::new(1, 0, 0, 3))),
+            [1, 0, 0, 3] => Some(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 3))),
+            // AdGuard Default Ad-Blocking (94.140.14.14 <-> 94.140.15.15)
+            [94, 140, 14, 14] => Some(IpAddr::V4(Ipv4Addr::new(94, 140, 15, 15))),
+            [94, 140, 15, 15] => Some(IpAddr::V4(Ipv4Addr::new(94, 140, 14, 14))),
+            // AdGuard Family (94.140.14.15 <-> 94.140.15.16)
+            [94, 140, 14, 15] => Some(IpAddr::V4(Ipv4Addr::new(94, 140, 15, 16))),
+            [94, 140, 15, 16] => Some(IpAddr::V4(Ipv4Addr::new(94, 140, 14, 15))),
+            _ => None,
+        },
+        IpAddr::V6(v6) => match v6.segments() {
+            // Cloudflare Security IPv6
+            [0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1112] => {
+                Some(IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1002)))
+            }
+            [0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1002] => {
+                Some(IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1112)))
+            }
+            // Cloudflare Family IPv6
+            [0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1113] => {
+                Some(IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1003)))
+            }
+            [0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1003] => {
+                Some(IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1113)))
+            }
+            // AdGuard Default IPv6
+            [0x2a10, 0x50c0, 0, 0, 0, 0, 0x0ad1, 0x00ff] => {
+                Some(IpAddr::V6(Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0ad2, 0x00ff)))
+            }
+            [0x2a10, 0x50c0, 0, 0, 0, 0, 0x0ad2, 0x00ff] => {
+                Some(IpAddr::V6(Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0ad1, 0x00ff)))
+            }
+            // AdGuard Family IPv6
+            [0x2a10, 0x50c0, 0, 0, 0, 0, 0xbad1, 0x00ff] => {
+                Some(IpAddr::V6(Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0xbad2, 0x00ff)))
+            }
+            [0x2a10, 0x50c0, 0, 0, 0, 0, 0xbad2, 0x00ff] => {
+                Some(IpAddr::V6(Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0xbad1, 0x00ff)))
+            }
+            _ => None,
+        },
+    }
+}
+
+fn format_ip_doh_url(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => format!("https://{v4}/dns-query"),
+        IpAddr::V6(v6) => format!("https://[{v6}]/dns-query"),
+    }
+}
+
 fn build_doh_endpoints(
     dns_addr: &str,
     bound_http1: bool,
@@ -4120,6 +4178,12 @@ fn build_doh_endpoints(
                 }
                 if !ipv4_only || ip.is_ipv4() {
                     list.push(parsed.request_url);
+                    if let Some(peer) = paired_filtered_doh_anycast_ip(ip) {
+                        let peer_url = format_ip_doh_url(peer);
+                        if !list.iter().any(|x| x == &peer_url) {
+                            list.push(peer_url);
+                        }
+                    }
                 }
             }
             DohHost::Domain(_) => {
@@ -4133,11 +4197,13 @@ fn build_doh_endpoints(
             explicit_ipv6 = true;
         }
         if is_known_public_doh_ip(ip) && (!ipv4_only || ip.is_ipv4()) {
-            let primary = match ip {
-                IpAddr::V4(v4) => format!("https://{v4}/dns-query"),
-                IpAddr::V6(v6) => format!("https://[{v6}]/dns-query"),
-            };
-            list.push(primary);
+            list.push(format_ip_doh_url(ip));
+            if let Some(peer) = paired_filtered_doh_anycast_ip(ip) {
+                let peer_url = format_ip_doh_url(peer);
+                if !list.iter().any(|x| x == &peer_url) {
+                    list.push(peer_url);
+                }
+            }
         }
     }
 
@@ -4240,8 +4306,10 @@ fn build_udp_dns_servers(dns_addr: &str, dns_port: u16, ipv4_only: bool) -> Vec<
     for (ip, port) in [
         (Ipv4Addr::new(77, 88, 8, 8), 1253),
         (Ipv4Addr::new(208, 67, 222, 222), 443),
+        (Ipv4Addr::new(94, 140, 14, 140), 5353),
         (Ipv4Addr::new(77, 88, 8, 1), 1253),
         (Ipv4Addr::new(208, 67, 220, 220), 443),
+        (Ipv4Addr::new(94, 140, 14, 141), 5353),
         (Ipv4Addr::new(208, 67, 222, 222), 5353),
     ] {
         push_unique(&mut servers, SocketAddr::new(IpAddr::V4(ip), port));
@@ -8871,5 +8939,20 @@ mod tests {
             "cached IPv4 must be served immediately during AAAA timeout cooldown"
         );
         assert_eq!(a_queries.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn filtered_doh_providers_promote_paired_anycast_peer_and_udp_includes_adguard_5353() {
+        let adguard = build_doh_endpoints("94.140.14.14", false, true, true);
+        assert_eq!(adguard[0], "https://94.140.14.14/dns-query");
+        assert_eq!(adguard[1], "https://94.140.15.15/dns-query");
+
+        let cf_sec = build_doh_endpoints("1.1.1.2", false, true, true);
+        assert_eq!(cf_sec[0], "https://1.1.1.2/dns-query");
+        assert_eq!(cf_sec[1], "https://1.0.0.2/dns-query");
+
+        let udp = build_udp_dns_servers("1.1.1.1", 53, true);
+        assert!(udp.contains(&"94.140.14.140:5353".parse().unwrap()));
+        assert!(udp.contains(&"94.140.14.141:5353".parse().unwrap()));
     }
 }

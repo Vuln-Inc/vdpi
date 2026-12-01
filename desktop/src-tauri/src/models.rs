@@ -95,6 +95,29 @@ pub enum ServiceOperationDto {
     SavingConfig,
     StartingSession,
     StoppingSession,
+    UpdatingApp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppUpdateStageDto {
+    Checking,
+    Downloading,
+    Verifying,
+    Extracting,
+    Installing,
+    Restarting,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateProgressDto {
+    pub stage: AppUpdateStageDto,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: Option<u8>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,6 +329,12 @@ pub struct UpdateCheckPayloadDto {
     pub has_update: bool,
     pub release_url: String,
     pub release_notes: Vec<String>,
+    #[serde(default)]
+    pub self_update_supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_update_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

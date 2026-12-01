@@ -971,6 +971,19 @@ async fn download_to_file(
     dest: &Path,
     max_bytes: u64,
 ) -> Result<()> {
+    download_to_file_with_progress(client, url, dest, max_bytes, |_, _| {}).await
+}
+
+async fn download_to_file_with_progress<F>(
+    client: &mut Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+    mut on_progress: F,
+) -> Result<()>
+where
+    F: FnMut(u64, Option<u64>),
+{
     validate_github_download_url(url, "release archive")?;
     let mut resp = send_get_with_no_proxy_fallback(
         client,
@@ -986,7 +999,8 @@ async fn download_to_file(
         bail!("failed to download {url} (HTTP {})", resp.status().as_u16());
     }
     validate_github_download_url(resp.url().as_str(), "release archive redirect")?;
-    if let Some(len) = resp.content_length().filter(|&len| len > max_bytes) {
+    let total_bytes = resp.content_length();
+    if let Some(len) = total_bytes.filter(|&len| len > max_bytes) {
         bail!(
             "refusing oversized download from {url} ({len} bytes exceeds {max_bytes}-byte limit)"
         );
@@ -995,6 +1009,7 @@ async fn download_to_file(
     let mut file =
         fs::File::create(dest).with_context(|| format!("failed to create {}", dest.display()))?;
     let mut written: u64 = 0;
+    on_progress(0, total_bytes);
 
     while let Some(chunk) = resp
         .chunk()
@@ -1009,11 +1024,65 @@ async fn download_to_file(
         }
         file.write_all(&chunk)
             .with_context(|| format!("failed writing to {}", dest.display()))?;
+        on_progress(written, total_bytes);
     }
     file.flush()
         .with_context(|| format!("failed flushing {}", dest.display()))?;
+    file.sync_all()
+        .with_context(|| format!("failed syncing {}", dest.display()))?;
 
     Ok(())
+}
+
+/// Downloads `SHA256SUMS.txt` and `asset_name` from GitHub Releases over pinned HTTPS
+/// hosts, streams `asset_name` to `dest_path` with progress callbacks, and verifies its
+/// exact SHA-256 digest before returning the downloaded `SHA256SUMS.txt` contents.
+pub async fn download_and_verify_release_asset<F>(
+    asset_url: &str,
+    sums_url: &str,
+    asset_name: &str,
+    dest_path: &Path,
+    max_bytes: u64,
+    on_progress: F,
+) -> Result<String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    validate_github_download_url(asset_url, asset_name)?;
+    validate_github_download_url(sums_url, "SHA256SUMS.txt")?;
+
+    let mut client = build_updater_client(RedirectTargetPolicy::GitHubDownload)?;
+    let sums_resp = send_get_with_no_proxy_fallback(
+        &mut client,
+        RedirectTargetPolicy::GitHubDownload,
+        sums_url,
+        None,
+        None,
+    )
+    .await
+    .context("failed to download SHA256SUMS.txt")?;
+    if !sums_resp.status().is_success() {
+        bail!(
+            "failed to download SHA256SUMS.txt (HTTP {})",
+            sums_resp.status().as_u16()
+        );
+    }
+    validate_github_download_url(sums_resp.url().as_str(), "SHA256SUMS.txt redirect")?;
+    let sums_text =
+        read_response_text_bounded(sums_resp, MAX_SUMS_BODY_BYTES, "SHA256SUMS.txt").await?;
+
+    download_to_file_with_progress(&mut client, asset_url, dest_path, max_bytes, on_progress)
+        .await?;
+    if let Err(err) = verify_archive_sha256(dest_path, &sums_text, asset_name) {
+        let _ = fs::remove_file(dest_path);
+        return Err(err);
+    }
+    Ok(sums_text)
+}
+
+#[cfg(target_os = "windows")]
+pub fn windows_system_tar_exe() -> Result<PathBuf> {
+    Ok(windows_system_directory()?.join("tar.exe"))
 }
 
 #[cfg(target_os = "windows")]
@@ -2859,10 +2928,9 @@ fn extract_release_notes(body: Option<&str>) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// Queries GitHub Releases for the latest `vdpi` release and compares it strictly
-/// against `current_version` without invoking blocking service/binary detection.
-pub async fn check_latest_release_for_version(
+async fn check_latest_release_with_asset(
     current_version: &str,
+    asset_name_override: Option<&str>,
 ) -> Result<ReleaseCheckResult> {
     let mut client = build_updater_client(RedirectTargetPolicy::GitHubApi)?;
 
@@ -2897,7 +2965,9 @@ pub async fn check_latest_release_for_version(
     let relation = compare_versions(&release.tag_name, current_version);
     let release_notes = extract_release_notes(release.body.as_deref());
 
-    let asset_name = platform_asset_name().map(str::to_string);
+    let asset_name = asset_name_override
+        .map(str::to_string)
+        .or_else(|| platform_asset_name().map(str::to_string));
     let asset_url = asset_name.as_deref().and_then(|name| {
         release
             .assets
@@ -2922,6 +2992,23 @@ pub async fn check_latest_release_for_version(
         sums_url,
         installed_service_path: None,
     })
+}
+
+/// Queries GitHub Releases for the latest `vdpi` release and compares it strictly
+/// against `current_version` without invoking blocking service/binary detection.
+pub async fn check_latest_release_for_version(
+    current_version: &str,
+) -> Result<ReleaseCheckResult> {
+    check_latest_release_with_asset(current_version, None).await
+}
+
+/// Queries GitHub Releases for the latest `vdpi` release and resolves a specific
+/// release asset name (such as a Desktop GUI archive or installer).
+pub async fn check_latest_release_for_asset(
+    current_version: &str,
+    asset_name: &str,
+) -> Result<ReleaseCheckResult> {
+    check_latest_release_with_asset(current_version, Some(asset_name)).await
 }
 
 /// Queries GitHub Releases for the latest `vdpi` release and compares it against

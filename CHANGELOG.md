@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-01
+
+### Added
+- Added SHA-256-verified in-app self-updater for Desktop (Windows, macOS, and Linux AppImage/deb/Flatpak) and Android (in-app APK download and install prompt).
+
+### Fixed
+- Fixed Android 13+ (API 33+) VPN startup failing on loopback route exclusion and improved interface error reporting.
+
+### Changed
+- Expanded default direct-bypass list for game launchers and backend services.
+- Improved DNS failover reliability for filtered DoH presets and alternate UDP fallback ports.
+- Added separate TCP and TLS timing details to Diagnostics checks.
+
 ## [0.6.5] - 2026-11-29
 
 ### Added
@@ -286,7 +299,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Configured `CODE_SIGN_ENTITLEMENTS` in iOS `project.yml` so XcodeGen preserves `.entitlements` files.
 - Fixed release workflow entitlement verification and restricted automatic release runs to version tags and manual dispatch.
 
-[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.5...HEAD
+[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.6...HEAD
+[0.6.6]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.2...v0.6.3

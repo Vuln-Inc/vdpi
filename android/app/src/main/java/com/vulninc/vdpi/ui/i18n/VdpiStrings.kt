@@ -6,9 +6,35 @@ import com.vulninc.vdpi.data.AppLanguage
 import com.vulninc.vdpi.data.SettingsImportException
 import com.vulninc.vdpi.data.SplitTunnelMode
 import com.vulninc.vdpi.data.ThemePreference
+import com.vulninc.vdpi.data.UpdateDownloadFailureReason
 import com.vulninc.vdpi.engine.DesyncMode
 import com.vulninc.vdpi.vpn.TunnelPhase
 import java.util.Locale
+
+@Immutable
+data class UpdateDownloadStrings(
+    val actionCancel: String,
+    val actionRetry: String,
+    val actionInstall: String,
+    val actionAllowInstall: String,
+    val actionOpenReleases: String,
+    val subtitleDownloadVerifyApk: String,
+    val subtitleOpenReleasesManual: String,
+    val updateDownloading: String,
+    val updateVerifying: String,
+    val updateReadyTitle: String,
+    val updatePermissionTitle: String,
+    val updatePermissionSubtitle: String,
+    val updateFailedTitle: String,
+    val updateInstallLaunchFailed: String,
+    val updateErrorMissingAssets: String,
+    val updateErrorUntrustedUrl: String,
+    val updateErrorNetwork: String,
+    val updateErrorChecksumMissing: String,
+    val updateErrorChecksumMismatch: String,
+    val updateErrorFileTooLarge: String,
+    val updateErrorStorage: String,
+)
 
 @Immutable
 data class VdpiStrings(
@@ -219,6 +245,7 @@ data class VdpiStrings(
     val updateUpToDate: String,
     val updateCheckFailed: String,
     val cdDismissUpdate: String,
+    val updateDownload: UpdateDownloadStrings,
 
     val sectionAbout: String,
     val labelGitHubRepo: String,
@@ -278,6 +305,28 @@ data class VdpiStrings(
 ) {
     val isTurkish: Boolean
         get() = languageCode == "tr"
+
+    val actionCancel: String get() = updateDownload.actionCancel
+    val actionRetry: String get() = updateDownload.actionRetry
+    val actionInstall: String get() = updateDownload.actionInstall
+    val actionAllowInstall: String get() = updateDownload.actionAllowInstall
+    val actionOpenReleases: String get() = updateDownload.actionOpenReleases
+    val subtitleDownloadVerifyApk: String get() = updateDownload.subtitleDownloadVerifyApk
+    val subtitleOpenReleasesManual: String get() = updateDownload.subtitleOpenReleasesManual
+    val updateDownloading: String get() = updateDownload.updateDownloading
+    val updateVerifying: String get() = updateDownload.updateVerifying
+    val updateReadyTitle: String get() = updateDownload.updateReadyTitle
+    val updatePermissionTitle: String get() = updateDownload.updatePermissionTitle
+    val updatePermissionSubtitle: String get() = updateDownload.updatePermissionSubtitle
+    val updateFailedTitle: String get() = updateDownload.updateFailedTitle
+    val updateInstallLaunchFailed: String get() = updateDownload.updateInstallLaunchFailed
+    val updateErrorMissingAssets: String get() = updateDownload.updateErrorMissingAssets
+    val updateErrorUntrustedUrl: String get() = updateDownload.updateErrorUntrustedUrl
+    val updateErrorNetwork: String get() = updateDownload.updateErrorNetwork
+    val updateErrorChecksumMissing: String get() = updateDownload.updateErrorChecksumMissing
+    val updateErrorChecksumMismatch: String get() = updateDownload.updateErrorChecksumMismatch
+    val updateErrorFileTooLarge: String get() = updateDownload.updateErrorFileTooLarge
+    val updateErrorStorage: String get() = updateDownload.updateErrorStorage
 
     fun desyncModeLabel(mode: DesyncMode): String = when (mode) {
         DesyncMode.COMBO -> desyncComboLabel
@@ -376,6 +425,25 @@ data class VdpiStrings(
     fun updateVersionAvailable(version: String): String {
         val tag = if (version.startsWith("v", ignoreCase = true)) version else "v$version"
         return if (isTurkish) "$tag sürümü mevcut" else "Update $tag available"
+    }
+
+    fun updateDownloadingPercent(percent: Int): String =
+        if (isTurkish) "İndiriliyor %$percent" else "Downloading $percent%"
+
+    fun updateVerifyingSubtitle(versionTag: String): String =
+        if (isTurkish) "SHA-256 doğrulanıyor \u00B7 $versionTag" else "Checking SHA-256 \u00B7 $versionTag"
+
+    fun updateVerifiedSubtitle(versionTag: String): String =
+        if (isTurkish) "Doğrulandı \u00B7 $versionTag" else "Verified \u00B7 $versionTag"
+
+    fun updateDownloadFailureReason(reason: UpdateDownloadFailureReason): String = when (reason) {
+        UpdateDownloadFailureReason.MISSING_ASSETS -> updateErrorMissingAssets
+        UpdateDownloadFailureReason.UNTRUSTED_URL -> updateErrorUntrustedUrl
+        UpdateDownloadFailureReason.NETWORK_ERROR -> updateErrorNetwork
+        UpdateDownloadFailureReason.CHECKSUM_MISSING -> updateErrorChecksumMissing
+        UpdateDownloadFailureReason.CHECKSUM_MISMATCH -> updateErrorChecksumMismatch
+        UpdateDownloadFailureReason.FILE_TOO_LARGE -> updateErrorFileTooLarge
+        UpdateDownloadFailureReason.STORAGE_ERROR -> updateErrorStorage
     }
 
     fun cdLiveThroughput(rateLabel: String): String = "$cdLiveThroughputPrefix $rateLabel"
@@ -708,6 +776,29 @@ val EnglishStrings = VdpiStrings(
     updateUpToDate = "Up to date",
     updateCheckFailed = "Unable to check for updates",
     cdDismissUpdate = "Dismiss update notice",
+    updateDownload = UpdateDownloadStrings(
+        actionCancel = "Cancel",
+        actionRetry = "Retry",
+        actionInstall = "Install",
+        actionAllowInstall = "Allow install",
+        actionOpenReleases = "Open Releases",
+        subtitleDownloadVerifyApk = "Download and verify APK",
+        subtitleOpenReleasesManual = "Download manually from GitHub",
+        updateDownloading = "Downloading...",
+        updateVerifying = "Verifying...",
+        updateReadyTitle = "Update ready",
+        updatePermissionTitle = "Install permission needed",
+        updatePermissionSubtitle = "Allow vdpi to install updates",
+        updateFailedTitle = "Update failed",
+        updateInstallLaunchFailed = "Could not open Android package installer",
+        updateErrorMissingAssets = "Release files unavailable for in-app update",
+        updateErrorUntrustedUrl = "Blocked untrusted download address",
+        updateErrorNetwork = "Download interrupted - check connection",
+        updateErrorChecksumMissing = "SHA-256 checksum missing for this APK",
+        updateErrorChecksumMismatch = "SHA-256 verification failed",
+        updateErrorFileTooLarge = "Update file exceeds size limit",
+        updateErrorStorage = "Could not save update file",
+    ),
 
     sectionAbout = "About",
     labelGitHubRepo = "GitHub Repository",
@@ -962,6 +1053,29 @@ val TurkishStrings = VdpiStrings(
     updateUpToDate = "Güncel",
     updateCheckFailed = "Güncellemeler denetlenemedi",
     cdDismissUpdate = "Güncelleme bildirimini kapat",
+    updateDownload = UpdateDownloadStrings(
+        actionCancel = "İptal",
+        actionRetry = "Tekrar Dene",
+        actionInstall = "Yükle",
+        actionAllowInstall = "İzin ver",
+        actionOpenReleases = "Sürümleri Aç",
+        subtitleDownloadVerifyApk = "APK dosyasını indir ve doğrula",
+        subtitleOpenReleasesManual = "GitHub üzerinden manuel indir",
+        updateDownloading = "İndiriliyor...",
+        updateVerifying = "Doğrulanıyor...",
+        updateReadyTitle = "Güncelleme hazır",
+        updatePermissionTitle = "Yükleme izni gerekli",
+        updatePermissionSubtitle = "vdpi uygulamasının güncelleme yüklemesine izin verin",
+        updateFailedTitle = "Güncelleme başarısız",
+        updateInstallLaunchFailed = "Android paket yükleyici açılamadı",
+        updateErrorMissingAssets = "Uygulama içi güncelleme dosyaları bulunamadı",
+        updateErrorUntrustedUrl = "Güvenilmeyen indirme adresi engellendi",
+        updateErrorNetwork = "İndirme kesildi - bağlantıyı kontrol edin",
+        updateErrorChecksumMissing = "Bu APK için SHA-256 doğrulama kodu eksik",
+        updateErrorChecksumMismatch = "SHA-256 doğrulaması başarısız",
+        updateErrorFileTooLarge = "Güncelleme dosyası boyut sınırını aşıyor",
+        updateErrorStorage = "Güncelleme dosyası kaydedilemedi",
+    ),
 
     sectionAbout = "Hakkında",
     labelGitHubRepo = "GitHub Deposu",

@@ -20,8 +20,10 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.service.quicksettings.TileService
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.vulninc.vdpi.MainActivity
@@ -359,14 +361,31 @@ class VdpiVpnService : VpnService() {
                 ensureActive()
                 if (!serviceActive.get() || sessionGeneration.get() != gen) return@withLock
 
-                val vpnInterface = establishVpnInterface(settings, effectiveIpv4Only, activeNetwork)
-                if (vpnInterface == null) {
-                    failAndStop(
-                        localizedStrings().errorVpnInterfaceFailed,
-                        startId,
-                        gen,
-                    )
-                    return@withLock
+                val vpnInterface = when (
+                    val establishResult = establishVpnInterface(settings, effectiveIpv4Only, activeNetwork)
+                ) {
+                    is VpnEstablishResult.Established -> establishResult.pfd
+                    VpnEstablishResult.PermissionRevoked -> {
+                        failAndStop(
+                            localizedStrings().errorVpnInterfaceFailed,
+                            startId,
+                            gen,
+                        )
+                        return@withLock
+                    }
+                    is VpnEstablishResult.Failed -> {
+                        val detail = establishResult.detail
+                        failAndStop(
+                            if (detail.isNotBlank()) {
+                                "${localizedStrings().errorVpnInterfaceFailed} ($detail)"
+                            } else {
+                                localizedStrings().errorVpnInterfaceFailed
+                            },
+                            startId,
+                            gen,
+                        )
+                        return@withLock
+                    }
                 }
 
                 if (!isActive || !serviceActive.get() || sessionGeneration.get() != gen) {
@@ -570,75 +589,94 @@ class VdpiVpnService : VpnService() {
         return hasGlobalIpv6OnLinkProperties(cm.getLinkProperties(active))
     }
 
+    private sealed class VpnEstablishResult {
+        data class Established(val pfd: ParcelFileDescriptor) : VpnEstablishResult()
+        data object PermissionRevoked : VpnEstablishResult()
+        data class Failed(val detail: String) : VpnEstablishResult()
+    }
+
     private fun establishVpnInterface(
         settings: VdpiSettings,
         effectiveIpv4Only: Boolean,
         activeNetwork: Network?,
-    ) = runCatching {
-        val builder = Builder()
-            .setSession("vdpi")
-            .setMtu(TUN_MTU)
-            .addAddress(TUN_IPV4_ADDR, 30)
-            .addDnsServer(TUN_IPV4_DNS)
-            .setBlocking(false)
+    ): VpnEstablishResult {
+        return try {
+            val builder = Builder()
+                .setSession("vdpi")
+                .setMtu(TUN_MTU)
+                .addAddress(TUN_IPV4_ADDR, 30)
+                .addDnsServer(TUN_IPV4_DNS)
+                .setBlocking(false)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            builder.addRoute("0.0.0.0", 0)
-            EXCLUDED_IPV4_ROUTES.forEach { (addr, prefixLen) ->
-                builder.excludeRoute(IpPrefix(InetAddress.getByName(addr), prefixLen))
-            }
-        } else {
-            PUBLIC_IPV4_ROUTES.forEach { (addr, prefixLen) ->
-                builder.addRoute(addr, prefixLen)
-            }
-        }
-
-        if (!effectiveIpv4Only) {
-            builder
-                .addAddress(TUN_IPV6_ADDR, 126)
-                // Route only Global Unicast IPv6 (2000::/3) plus our virtual TUN DNS so
-                // loopback (::1), ULA LANs (fc00::/7), link-local (fe80::/10), and
-                // multicast (ff00::/8) remain local.
-                .addRoute("2000::", 3)
-                .addRoute(TUN_IPV6_DNS, 128)
-                .addDnsServer(TUN_IPV6_DNS)
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Always set metered=false so Android dynamically inherits meteredness from
-            // underlying networks instead of hard-locking metered=true across 5G -> Wi-Fi handoffs.
-            builder.setMetered(false)
-        }
-        builder.setUnderlyingNetworks(activeNetwork?.let { arrayOf(it) })
-
-        when (settings.splitTunnelMode) {
-            SplitTunnelMode.BYPASS_SELECTED -> {
-                // Always exclude vdpi itself so outbound desync/DoH sockets never loop into TUN.
-                safeDisallow(builder, packageName)
-                settings.splitPackages.forEach { pkg ->
-                    if (pkg != packageName) safeDisallow(builder, pkg)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                builder.addRoute("0.0.0.0", 0)
+                EXCLUDED_IPV4_ROUTES.forEach { (addr, prefixLen) ->
+                    builder.excludeRoute(IpPrefix(InetAddress.getByName(addr), prefixLen))
+                }
+            } else {
+                PUBLIC_IPV4_ROUTES.forEach { (addr, prefixLen) ->
+                    builder.addRoute(addr, prefixLen)
                 }
             }
-            SplitTunnelMode.ONLY_SELECTED -> {
-                var addedCount = 0
-                settings.splitPackages.forEach { pkg ->
-                    if (pkg != packageName && safeAllow(builder, pkg)) {
-                        addedCount += 1
+
+            if (!effectiveIpv4Only) {
+                builder
+                    .addAddress(TUN_IPV6_ADDR, 126)
+                    // Route only Global Unicast IPv6 (2000::/3) plus our virtual TUN DNS so
+                    // loopback (::1), ULA LANs (fc00::/7), link-local (fe80::/10), and
+                    // multicast (ff00::/8) remain local.
+                    .addRoute("2000::", 3)
+                    .addRoute(TUN_IPV6_DNS, 128)
+                    .addDnsServer(TUN_IPV6_DNS)
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // Always set metered=false so Android dynamically inherits meteredness from
+                // underlying networks instead of hard-locking metered=true across 5G -> Wi-Fi handoffs.
+                builder.setMetered(false)
+            }
+            builder.setUnderlyingNetworks(activeNetwork?.let { arrayOf(it) })
+
+            when (settings.splitTunnelMode) {
+                SplitTunnelMode.BYPASS_SELECTED -> {
+                    // Always exclude vdpi itself so outbound desync/DoH sockets never loop into TUN.
+                    safeDisallow(builder, packageName)
+                    settings.splitPackages.forEach { pkg ->
+                        if (pkg != packageName) safeDisallow(builder, pkg)
                     }
                 }
-                if (addedCount == 0) {
-                    // Fail closed for unselected apps: allow only vdpi itself (whose outbound
-                    // engine sockets are protected via VpnService.protect) so zero unselected
-                    // apps are tunneled. Abort if self-allow fails.
-                    if (!safeAllow(builder, packageName)) {
-                        return@runCatching null
+                SplitTunnelMode.ONLY_SELECTED -> {
+                    var addedCount = 0
+                    settings.splitPackages.forEach { pkg ->
+                        if (pkg != packageName && safeAllow(builder, pkg)) {
+                            addedCount += 1
+                        }
+                    }
+                    if (addedCount == 0) {
+                        // Fail closed for unselected apps: allow only vdpi itself (whose outbound
+                        // engine sockets are protected via VpnService.protect) so zero unselected
+                        // apps are tunneled. Abort if self-allow fails.
+                        if (!safeAllow(builder, packageName)) {
+                            return VpnEstablishResult.Failed("self-allow failed")
+                        }
                     }
                 }
             }
-        }
 
-        builder.establish()
-    }.getOrNull()
+            val established = builder.establish()
+            if (established != null) {
+                VpnEstablishResult.Established(established)
+            } else {
+                Log.w(TAG, "VpnService.Builder.establish() returned null (VPN consent missing or revoked)")
+                VpnEstablishResult.PermissionRevoked
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "VpnService.Builder failed while establishing VPN interface", t)
+            VpnEstablishResult.Failed(
+                t.message?.take(120) ?: t.javaClass.simpleName,
+            )
+        }
+    }
 
     private fun safeDisallow(builder: Builder, pkg: String): Boolean {
         return try {
@@ -1212,21 +1250,24 @@ class VdpiVpnService : VpnService() {
         private const val REQ_ACTION_STOP = 1
         private const val REQ_ACTION_RECONNECT = 2
         private const val REQ_NOTIFICATION_DISMISSED = 3
+        private const val TAG = "VdpiVpnService"
         private const val TUN_MTU = 1400
-        private const val TUN_IPV4_ADDR = "198.18.0.2"
-        private const val TUN_IPV4_DNS = "198.18.0.1"
+        internal const val TUN_IPV4_ADDR = "198.18.0.2"
+        internal const val TUN_IPV4_DNS = "198.18.0.1"
         private const val TUN_IPV6_ADDR = "fd00:7664:7069::1"
         private const val TUN_IPV6_DNS = "fd00:7664:7069::2"
         private const val TELEMETRY_POLL_INTERACTIVE_MS = 1_000L
         private const val TELEMETRY_POLL_IDLE_MS = 15_000L
         private const val NETWORK_CHANGE_DEBOUNCE_MS = 400L
 
-        // LAN, loopback, link-local, CGNAT, DS-Lite/464XLAT, multicast, and reserved IPv4 ranges excluded on API 33+.
-        private val EXCLUDED_IPV4_ROUTES: List<Pair<String, Int>> = listOf(
+        // LAN, link-local, CGNAT, DS-Lite/464XLAT, multicast, and reserved IPv4 ranges excluded on API 33+.
+        // Loopback (127.0.0.0/8) is intentionally omitted: Android's VpnService.Builder.excludeRoute()
+        // throws IllegalArgumentException("Bad address") for loopback prefixes, and the kernel local
+        // routing table (priority 0) already keeps 127.0.0.0/8 outside every VPN table.
+        internal val EXCLUDED_IPV4_ROUTES: List<Pair<String, Int>> = listOf(
             "0.0.0.0" to 8,
             "10.0.0.0" to 8,
             "100.64.0.0" to 10,
-            "127.0.0.0" to 8,
             "169.254.0.0" to 16,
             "172.16.0.0" to 12,
             "192.0.0.0" to 24,
@@ -1235,8 +1276,8 @@ class VdpiVpnService : VpnService() {
             "240.0.0.0" to 4,
         )
 
-        // Exact public IPv4 complement of EXCLUDED_IPV4_ROUTES for API 26-32 (includes 198.18.0.0/30).
-        private val PUBLIC_IPV4_ROUTES: List<Pair<String, Int>> = listOf(
+        // Exact public IPv4 complement of EXCLUDED_IPV4_ROUTES + loopback for API 26-32 (includes 198.18.0.0/30).
+        internal val PUBLIC_IPV4_ROUTES: List<Pair<String, Int>> = listOf(
             "1.0.0.0" to 8,
             "2.0.0.0" to 7,
             "4.0.0.0" to 6,

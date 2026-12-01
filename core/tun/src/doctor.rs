@@ -313,7 +313,7 @@ async fn probe_tls_target(ctx: &EngineContext, name: &str, host: &str, port: u16
                     target,
                     passed: false,
                     latency_ms: start.elapsed().as_millis() as u64,
-                    detail: redact_urls_in_detail(&format!("connect failed: {e}")),
+                    detail: redact_urls_in_detail(&format!("TCP connect failed: {e}")),
                 };
             }
             Err(_) => {
@@ -322,14 +322,26 @@ async fn probe_tls_target(ctx: &EngineContext, name: &str, host: &str, port: u16
                     target,
                     passed: false,
                     latency_ms: start.elapsed().as_millis() as u64,
-                    detail: "TCP connect timed out (10s)".into(),
+                    detail: "TCP connect timed out (10s, possible direct IP block)".into(),
                 };
             }
         };
 
-    probe_connected_tls_target(ctx, name, host, target, remote, remote_addr, start).await
+    let tcp_ms = start.elapsed().as_millis() as u64;
+    probe_connected_tls_target_with_tcp_ms(
+        ctx,
+        name,
+        host,
+        target,
+        remote,
+        remote_addr,
+        start,
+        Some(tcp_ms),
+    )
+    .await
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn probe_connected_tls_target(
     ctx: &EngineContext,
     name: &str,
@@ -339,6 +351,31 @@ async fn probe_connected_tls_target(
     remote_addr: SocketAddr,
     start: Instant,
 ) -> DoctorCheck {
+    probe_connected_tls_target_with_tcp_ms(
+        ctx,
+        name,
+        host,
+        target,
+        remote,
+        remote_addr,
+        start,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn probe_connected_tls_target_with_tcp_ms(
+    ctx: &EngineContext,
+    name: &str,
+    host: &str,
+    target: String,
+    remote: tokio::net::TcpStream,
+    remote_addr: SocketAddr,
+    start: Instant,
+    tcp_ms: Option<u64>,
+) -> DoctorCheck {
+    let tls_start = Instant::now();
     let ch = match build_real_tls_client_hello(host) {
         Ok(bytes) => bytes,
         Err(e) => {
@@ -394,12 +431,21 @@ async fn probe_connected_tls_target(
     let _ = relay_task.await;
 
     let latency_ms = start.elapsed().as_millis() as u64;
+    let tls_ms = tls_start.elapsed().as_millis() as u64;
+    let timing_suffix = match tcp_ms {
+        Some(t_ms) => format!(" (tcp {t_ms}ms, tls {tls_ms}ms)"),
+        None => String::new(),
+    };
+    let tcp_ok_prefix = match tcp_ms {
+        Some(t_ms) => format!("TCP ok ({t_ms}ms), "),
+        None => String::new(),
+    };
     match read_res {
         Ok(Ok((head, filled)))
             if filled >= 6 && head[0] == 0x16 && head[1] == 0x03 && head[5] == 0x02 =>
         {
             let detail = if ctx.bypass.is_bypassed(Some(host), Some(remote_addr.ip())) {
-                "TLS ServerHello via bypassed (direct)".to_string()
+                format!("TLS ServerHello via bypassed (direct){timing_suffix}")
             } else {
                 let learned = ctx
                     .adaptive_cache
@@ -409,7 +455,7 @@ async fn probe_connected_tls_target(
                     .copied()
                     .unwrap_or_else(|| ctx.preferred_stage());
                 format!(
-                    "TLS ServerHello via Stage {} ({})",
+                    "TLS ServerHello via Stage {} ({}){timing_suffix}",
                     learned.stage_number(),
                     learned.label()
                 )
@@ -428,7 +474,7 @@ async fn probe_connected_tls_target(
             passed: false,
             latency_ms,
             detail: format!(
-                "unexpected TLS reply (type=0x{:02x}, len={filled})",
+                "{tcp_ok_prefix}unexpected TLS reply (type=0x{:02x}, len={filled})",
                 head[0]
             ),
         },
@@ -437,21 +483,21 @@ async fn probe_connected_tls_target(
             target,
             passed: false,
             latency_ms,
-            detail: "connection closed before ServerHello".into(),
+            detail: format!("{tcp_ok_prefix}connection closed before ServerHello (likely DPI reset)"),
         },
         Ok(Err(e)) => DoctorCheck {
             name: name.into(),
             target,
             passed: false,
             latency_ms,
-            detail: format!("read error: {e}"),
+            detail: format!("{tcp_ok_prefix}TLS read error: {e}"),
         },
         Err(_) => DoctorCheck {
             name: name.into(),
             target,
             passed: false,
             latency_ms,
-            detail: "TLS handshake timed out".into(),
+            detail: format!("{tcp_ok_prefix}TLS handshake timed out (likely DPI drop)"),
         },
     }
 }

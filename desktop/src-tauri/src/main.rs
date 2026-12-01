@@ -38,6 +38,8 @@ fn main() {
         std::process::exit(code);
     }
 
+    vdpi_desktop_lib::app_update::handle_startup_wait_pid_and_cleanup();
+
     #[cfg(target_os = "linux")]
     apply_linux_webkit_workarounds();
 

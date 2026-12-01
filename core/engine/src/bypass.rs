@@ -103,7 +103,7 @@ pub const DEFAULT_BYPASS_PATTERNS: &[&str] = &[
     "*.turksat.com.tr",
     "*.ttnet.com.tr",
     "*.pttavm.com",
-    // Riot / Valorant (strict TLS & anti-cheat)
+    // Riot / Valorant & gaming anti-cheat / content backends (strict TLS & latency-sensitive)
     "*.riotgames.com",
     "*.riotgames.net",
     "*.riotcdn.net",
@@ -113,6 +113,17 @@ pub const DEFAULT_BYPASS_PATTERNS: &[&str] = &[
     "*.rgpub.io",
     "*.rdatasrv.net",
     "*.leagueoflegends.com",
+    "*.easyanticheat.net",
+    "*.battleye.com",
+    "*.battle.net",
+    "*.blizzard.com",
+    "*.steamcontent.com",
+    "*.steamserver.net",
+    "*.valvesoftware.com",
+    "*.epicgames.com",
+    "*.xboxlive.com",
+    "*.playstation.net",
+    "*.nintendo.net",
     // Unblocked mesh/VPN control-plane & bootstrap APIs (consumer VPN & Proton web domains
     // are intentionally omitted so BTK/ISP-blocked Proton Mail/Drive/VPN sites remain
     // reachable through vdpi)
@@ -1754,6 +1765,27 @@ mod tests {
                 policy.classify(Some(unmatched), None),
                 BypassClass::DesyncEligible,
                 "expected DesyncEligible for non-matching host {unmatched}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_bypass_exempts_gaming_and_anticheat_backends() {
+        let policy = BypassPolicy::new(&[], &[]).unwrap();
+        for host in [
+            "client.easyanticheat.net",
+            "api.battleye.com",
+            "eu.actual.battle.net",
+            "cache1-ist1.steamcontent.com",
+            "api.epicgames.com",
+            "xsts.auth.xboxlive.com",
+            "auth.playstation.net",
+            "accounts.nintendo.net",
+        ] {
+            assert_eq!(
+                policy.classify(Some(host), None),
+                BypassClass::SensitiveDirect,
+                "expected SensitiveDirect for gaming/anti-cheat host {host}"
             );
         }
     }

@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type {
   ActionResult,
   AppIconRequest,
+  AppUpdateProgress,
   CliVersionRelation,
   DesktopSettingsPayload,
   DesktopStatusSnapshot,
@@ -34,13 +35,15 @@ import {
 } from "./format";
 
 export const STATUS_EVENT = "vdpi://status";
+export const APP_UPDATE_PROGRESS_EVENT = "vdpi://app-update-progress";
 
 export type AppFolderTarget = "config" | "logs" | "app";
 
-const APP_VERSION = "0.6.5";
+const APP_VERSION = "0.6.6";
 const READ_IPC_TIMEOUT_MS = 15_000;
 const APP_ICONS_TIMEOUT_MS = 10_000;
 const UPDATE_IPC_TIMEOUT_MS = 25_000;
+const APP_UPDATE_IPC_TIMEOUT_MS = 180_000;
 const DIAGNOSTICS_IPC_TIMEOUT_MS = 30_000;
 const SERVICE_ACTION_TIMEOUT_MS = 180_000;
 const MAX_DOMAIN_ENTRIES = 512;
@@ -566,6 +569,9 @@ function createInitialMockStore(): MockStore {
 
 let mockStore: MockStore = createInitialMockStore();
 const mockSubscribers = new Set<(snapshot: DesktopStatusSnapshot) => void>();
+const mockAppUpdateSubscribers = new Set<
+  (progress: AppUpdateProgress) => void
+>();
 let mockTickerId: ReturnType<typeof setInterval> | null = null;
 let mockVisibilityListening = false;
 
@@ -1022,6 +1028,7 @@ export function resetMockIpcState(): void {
   stopMockTicker();
   removeMockVisibilityListener();
   mockSubscribers.clear();
+  mockAppUpdateSubscribers.clear();
   mockStore = createInitialMockStore();
 }
 
@@ -1901,6 +1908,80 @@ export async function checkUpdates(
       "Visual split tunneling with curated one-click app presets.",
       "Encrypted DNS (DoH) editor with VPN coexistence controls.",
     ],
+    selfUpdateSupported: true,
+    selfUpdateReason: null,
+    assetName: "vdpi-desktop-windows-x86_64-portable.zip",
+  };
+}
+
+export async function installAppUpdate(): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invokeWithTimeout<ActionResult>(
+      "install_app_update",
+      APP_UPDATE_IPC_TIMEOUT_MS,
+    );
+  }
+
+  const emitMock = (progress: AppUpdateProgress) => {
+    for (const subscriber of Array.from(mockAppUpdateSubscribers)) {
+      subscriber(progress);
+    }
+  };
+
+  emitMock({
+    stage: "checking",
+    downloadedBytes: 0,
+    totalBytes: null,
+    percent: null,
+    message: "Checking latest vdpi Desktop release...",
+  });
+  emitMock({
+    stage: "downloading",
+    downloadedBytes: 12_000_000,
+    totalBytes: 24_000_000,
+    percent: 50,
+    message: "Downloading vdpi-desktop-windows-x86_64-portable.zip...",
+  });
+  emitMock({
+    stage: "verifying",
+    downloadedBytes: 24_000_000,
+    totalBytes: 24_000_000,
+    percent: 100,
+    message: "Verifying SHA-256 checksum...",
+  });
+  emitMock({
+    stage: "restarting",
+    downloadedBytes: 24_000_000,
+    totalBytes: 24_000_000,
+    percent: 100,
+    message: "Restarting vdpi Desktop...",
+  });
+
+  return {
+    ok: true,
+    needsRestart: true,
+    message: "Preview mode: desktop update verified and ready to restart.",
+  };
+}
+
+export async function subscribeAppUpdateProgress(
+  cb: (progress: AppUpdateProgress) => void,
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    const unlisten: UnlistenFn = await listen<AppUpdateProgress>(
+      APP_UPDATE_PROGRESS_EVENT,
+      (event) => {
+        cb(event.payload);
+      },
+    );
+    return () => {
+      unlisten();
+    };
+  }
+
+  mockAppUpdateSubscribers.add(cb);
+  return () => {
+    mockAppUpdateSubscribers.delete(cb);
   };
 }
 

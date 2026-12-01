@@ -22,6 +22,8 @@ import com.vulninc.vdpi.data.SettingsRepository
 import com.vulninc.vdpi.data.SplitTunnelMode
 import com.vulninc.vdpi.data.ThemePreference
 import com.vulninc.vdpi.data.UpdateChecker
+import com.vulninc.vdpi.data.UpdateDownloadException
+import com.vulninc.vdpi.data.UpdateDownloadFailureReason
 import com.vulninc.vdpi.data.VdpiSettings
 import com.vulninc.vdpi.engine.DesyncMode
 import com.vulninc.vdpi.engine.DoctorReport
@@ -40,6 +42,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -50,6 +54,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -77,6 +82,39 @@ sealed interface UpdateStatus {
     data object UpToDate : UpdateStatus
     data class Available(val version: String) : UpdateStatus
     data object CheckFailed : UpdateStatus
+}
+
+sealed interface UpdateDownloadState {
+    data object Idle : UpdateDownloadState
+
+    data class Downloading(
+        val version: String,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+    ) : UpdateDownloadState {
+        val progressFraction: Float?
+            get() = if (totalBytes > 0L) {
+                (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+            } else {
+                null
+            }
+
+        val progressPercent: Int?
+            get() = progressFraction?.let { (it * 100f).toInt().coerceIn(0, 100) }
+    }
+
+    data class Verifying(val version: String) : UpdateDownloadState
+
+    data class ReadyToInstall(
+        val version: String,
+        val apkFile: File,
+        val awaitingInstallPermission: Boolean = false,
+    ) : UpdateDownloadState
+
+    data class Failed(
+        val version: String,
+        val reason: UpdateDownloadFailureReason,
+    ) : UpdateDownloadState
 }
 
 data class VdpiUiState(
@@ -274,6 +312,7 @@ class VdpiViewModel(application: Application) : AndroidViewModel(application) {
     private val mutationMutex = Mutex()
     private var appliedSettings: VdpiSettings? = null
     private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
     @Volatile private var activeManualUpdateCheck: Boolean = false
 
     val settings: StateFlow<VdpiSettings> = repo.settingsFlow.stateIn(
@@ -346,6 +385,12 @@ class VdpiViewModel(application: Application) : AndroidViewModel(application) {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    private val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
+    val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState.asStateFlow()
+
+    private val _pendingInstallEvents = Channel<File>(Channel.BUFFERED)
+    val pendingInstallEvents: Flow<File> = _pendingInstallEvents.receiveAsFlow()
+
     private val _userMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val userMessages: SharedFlow<String> = _userMessages.asSharedFlow()
 
@@ -353,6 +398,11 @@ class VdpiViewModel(application: Application) : AndroidViewModel(application) {
         val initialLanguage = SettingsRepository.readLanguageSync(application)
         if (initialLanguage != AppLanguage.SYSTEM) {
             syncApplicationLocales(initialLanguage)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (_updateDownloadState.value is UpdateDownloadState.Idle) {
+                UpdateChecker.sweepUpdateCache(application.cacheDir)
+            }
         }
         loadInstalledApps()
         observeThroughput()
@@ -488,6 +538,7 @@ class VdpiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun checkForUpdates(manual: Boolean = false) {
+        if (updateDownloadJob?.isActive == true) return
         if (!manual && updateCheckJob?.isActive == true) return
         if (manual && activeManualUpdateCheck && updateCheckJob?.isActive == true) return
 
@@ -529,6 +580,9 @@ class VdpiViewModel(application: Application) : AndroidViewModel(application) {
                 result.onSuccess { release ->
                     repo.recordUpdateCheckResult(System.currentTimeMillis(), release)
                     if (release == null) {
+                        if (updateDownloadJob?.isActive != true) {
+                            _updateDownloadState.value = UpdateDownloadState.Idle
+                        }
                         _uiState.update { state ->
                             state.copy(
                                 availableUpdate = null,
@@ -547,6 +601,17 @@ class VdpiViewModel(application: Application) : AndroidViewModel(application) {
                             repo.setDismissedUpdateVersion("")
                         }
                         val visible = if (!manual && dismissedMatch) null else release
+                        if (updateDownloadJob?.isActive != true) {
+                            val currentDownload = _updateDownloadState.value
+                            val currentDownloadVersion = when (currentDownload) {
+                                is UpdateDownloadState.ReadyToInstall -> currentDownload.version
+                                is UpdateDownloadState.Failed -> currentDownload.version
+                                else -> null
+                            }
+                            if (currentDownloadVersion != null && !isSameVersion(currentDownloadVersion, release.latestVersion)) {
+                                _updateDownloadState.value = UpdateDownloadState.Idle
+                            }
+                        }
                         _uiState.update { state ->
                             state.copy(
                                 availableUpdate = visible,
@@ -590,8 +655,154 @@ class VdpiViewModel(application: Application) : AndroidViewModel(application) {
         job.start()
     }
 
+    fun startUpdateDownload() {
+        if (updateDownloadJob?.isActive == true) return
+        val currentUpdate = _uiState.value.availableUpdate ?: return
+        val existingState = _updateDownloadState.value
+        if (
+            existingState is UpdateDownloadState.ReadyToInstall &&
+            isSameVersion(existingState.version, currentUpdate.latestVersion) &&
+            existingState.apkFile.isFile &&
+            existingState.apkFile.length() > 0L
+        ) {
+            _pendingInstallEvents.trySend(existingState.apkFile)
+            return
+        }
+
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val thisJob = coroutineContext[Job]
+            var targetUpdate = currentUpdate
+            try {
+                _updateDownloadState.value = UpdateDownloadState.Downloading(
+                    version = targetUpdate.latestVersion,
+                    downloadedBytes = 0L,
+                    totalBytes = -1L,
+                )
+
+                // Refresh legacy cached release metadata that predates SHA256SUMS.txt fields.
+                if (
+                    targetUpdate.sha256SumsUrl.isNullOrBlank() ||
+                    targetUpdate.apkAssetName.isNullOrBlank() ||
+                    targetUpdate.apkDownloadUrl.isNullOrBlank()
+                ) {
+                    val refreshed = UpdateChecker.fetchLatestReleaseResult(appVersion).getOrNull()
+                    if (refreshed != null) {
+                        repo.recordUpdateCheckResult(System.currentTimeMillis(), refreshed)
+                        _uiState.update { it.copy(availableUpdate = refreshed) }
+                        targetUpdate = refreshed
+                        _updateDownloadState.value = UpdateDownloadState.Downloading(
+                            version = targetUpdate.latestVersion,
+                            downloadedBytes = 0L,
+                            totalBytes = -1L,
+                        )
+                    }
+                }
+
+                val result = UpdateChecker.downloadAndVerifyApk(
+                    cacheDir = getApplication<Application>().cacheDir,
+                    update = targetUpdate,
+                    currentVersion = appVersion,
+                    onVerifying = {
+                        _updateDownloadState.value = UpdateDownloadState.Verifying(
+                            version = targetUpdate.latestVersion,
+                        )
+                    },
+                    onProgress = { downloaded, total ->
+                        _updateDownloadState.value = UpdateDownloadState.Downloading(
+                            version = targetUpdate.latestVersion,
+                            downloadedBytes = downloaded,
+                            totalBytes = total,
+                        )
+                    },
+                )
+
+                result.onSuccess { apkFile ->
+                    _updateDownloadState.value = UpdateDownloadState.ReadyToInstall(
+                        version = targetUpdate.latestVersion,
+                        apkFile = apkFile,
+                        awaitingInstallPermission = false,
+                    )
+                    _pendingInstallEvents.trySend(apkFile)
+                }.onFailure { err ->
+                    val reason = (err as? UpdateDownloadException)?.reason
+                        ?: UpdateDownloadFailureReason.NETWORK_ERROR
+                    _updateDownloadState.value = UpdateDownloadState.Failed(
+                        version = targetUpdate.latestVersion,
+                        reason = reason,
+                    )
+                }
+            } catch (e: CancellationException) {
+                if (updateDownloadJob === thisJob) {
+                    _updateDownloadState.value = UpdateDownloadState.Idle
+                }
+                throw e
+            } finally {
+                if (updateDownloadJob === thisJob) {
+                    updateDownloadJob = null
+                }
+            }
+        }
+        updateDownloadJob = job
+        job.start()
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _updateDownloadState.value = UpdateDownloadState.Idle
+    }
+
+    fun requestInstallReadyApk() {
+        val ready = _updateDownloadState.value as? UpdateDownloadState.ReadyToInstall ?: return
+        if (ready.apkFile.isFile && ready.apkFile.length() > 0L) {
+            _pendingInstallEvents.trySend(ready.apkFile)
+        } else {
+            _updateDownloadState.value = UpdateDownloadState.Idle
+            startUpdateDownload()
+        }
+    }
+
+    fun onInstallPermissionPromptState(awaiting: Boolean) {
+        _updateDownloadState.update { state ->
+            if (state is UpdateDownloadState.ReadyToInstall) {
+                state.copy(awaitingInstallPermission = awaiting)
+            } else {
+                state
+            }
+        }
+    }
+
+    fun onCachedApkMissing() {
+        val version = (_updateDownloadState.value as? UpdateDownloadState.ReadyToInstall)?.version
+            ?: _uiState.value.availableUpdate?.latestVersion
+        _updateDownloadState.value = if (version != null) {
+            UpdateDownloadState.Failed(
+                version = version,
+                reason = UpdateDownloadFailureReason.STORAGE_ERROR,
+            )
+        } else {
+            UpdateDownloadState.Idle
+        }
+    }
+
+    fun consumePendingInstallIfPermitted(canInstall: Boolean): File? {
+        val state = _updateDownloadState.value as? UpdateDownloadState.ReadyToInstall ?: return null
+        if (!state.awaitingInstallPermission || !canInstall) return null
+        if (!state.apkFile.isFile || state.apkFile.length() <= 0L) {
+            onCachedApkMissing()
+            return null
+        }
+        _updateDownloadState.value = state.copy(awaitingInstallPermission = false)
+        return state.apkFile
+    }
+
     fun dismissAvailableUpdate() {
         val current = _uiState.value.availableUpdate ?: return
+        if (updateDownloadJob?.isActive == true) {
+            cancelUpdateDownload()
+        } else {
+            _updateDownloadState.value = UpdateDownloadState.Idle
+        }
         _uiState.update { it.copy(availableUpdate = null) }
         viewModelScope.launch {
             repo.setDismissedUpdateVersion(current.latestVersion)

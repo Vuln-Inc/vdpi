@@ -157,6 +157,9 @@ pub(crate) fn busy_result_for_operation(active_op: Option<ServiceOperationDto>) 
         Some(ServiceOperationDto::StoppingSession) => {
             "Stopping temporary protection session.".to_string()
         }
+        Some(ServiceOperationDto::UpdatingApp) => {
+            "Desktop application update is already in progress.".to_string()
+        }
         None => "Another service action is already in progress.".to_string(),
     };
     ActionResultDto {
@@ -1088,6 +1091,67 @@ pub async fn check_updates(force: Option<bool>) -> Result<UpdateCheckPayloadDto,
 }
 
 #[tauri::command]
+pub async fn install_app_update(app: AppHandle) -> Result<ActionResultDto, String> {
+    let state = app.state::<DesktopAppState>();
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+    let Ok(_guard) = state.action_lock.try_lock() else {
+        return Ok(busy_result_for_operation(state.active_operation()));
+    };
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+
+    let mut op_guard = ServiceOperationGuard::acquire(&app, ServiceOperationDto::UpdatingApp).await;
+    let outcome = crate::app_update::perform_app_self_update(&app).await;
+
+    match outcome {
+        crate::app_update::AppUpdateOutcome::InstalledAndRelaunched { latest_version } => {
+            op_guard.disarm();
+            state.set_quitting(true);
+            crate::wake_status_poller(&app);
+
+            let app_for_exit = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                sidecar::sweep_stale_temp_files();
+                tray::remove_tray_cleanly(&app_for_exit);
+                app_for_exit.exit(0);
+            });
+
+            Ok(ActionResultDto {
+                ok: true,
+                message: format!("Updated vdpi Desktop to {latest_version}. Restarting..."),
+                needs_restart: Some(true),
+                cancelled: None,
+                code: None,
+                snapshot: None,
+            })
+        }
+        crate::app_update::AppUpdateOutcome::AlreadyUpToDate { current_version } => {
+            drop(op_guard);
+            Ok(ActionResultDto {
+                ok: true,
+                message: format!("vdpi Desktop is already up to date (v{current_version})."),
+                needs_restart: Some(false),
+                cancelled: None,
+                code: Some(ActionErrorCodeDto::AlreadyUpToDate),
+                snapshot: None,
+            })
+        }
+        crate::app_update::AppUpdateOutcome::Cancelled(message) => {
+            drop(op_guard);
+            Ok(ActionResultDto::cancelled(message))
+        }
+        crate::app_update::AppUpdateOutcome::Failed(message) => {
+            drop(op_guard);
+            Ok(ActionResultDto::error(message))
+        }
+    }
+}
+
+#[tauri::command]
 pub async fn open_app_folder(
     kind: Option<String>,
     target: Option<String>,
@@ -1596,6 +1660,7 @@ mod tests {
             Some(ServiceOperationDto::Pausing),
             Some(ServiceOperationDto::SwitchingEngine),
             Some(ServiceOperationDto::SavingConfig),
+            Some(ServiceOperationDto::UpdatingApp),
         ] {
             let res = busy_result_for_operation(op);
             assert!(!res.ok);

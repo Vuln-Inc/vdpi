@@ -1401,47 +1401,29 @@ jobs:
 
           BASE_URL="https://github.com/${GH_REPO}/releases/download/${TAG}"
           {
-            printf '### Changes\n\n'
+            printf '## Changes\n\n'
             cat release-changes.md
             printf '\n'
             sed "s|__BASE_URL__|${BASE_URL}|g" <<'EOF'
-          ### Which Download Should I Pick?
+          ## Downloads
 
-          Most users only need **one** download:
-          - **Want a normal app with a window and tray icon?** Pick **Desktop App (GUI)** below - it already includes the `vdpi` engine and `wintun.dll` (you do not need the TUI/CLI archive separately).
-          - **Prefer the terminal Control Center TUI or headless CLI?** Pick **Terminal / TUI (CLI)** below.
-          - **On a phone or tablet?** Pick **Mobile** below.
+          Desktop GUI packages already include the `vdpi` engine and `wintun.dll`. Most desktop users only need one file.
 
-          #### Desktop App (GUI) - Recommended for most users
-          Full native app window, visual Split Tunneling, DNS & Rules, Diagnostics, system tray, and 1-click setup.
-
-          | Platform | Download | Notes |
+          | Platform | File | Notes |
           | :--- | :--- | :--- |
-          | **Windows** (`x86_64`) | [vdpi-desktop-windows-x86_64-portable.zip](__BASE_URL__/vdpi-desktop-windows-x86_64-portable.zip) | Unzip and run `vdpi-desktop.exe` (includes `vdpi.exe` + `wintun.dll`) |
-          | **macOS** (Apple Silicon & Intel) | [vdpi-desktop-macos-universal.dmg](__BASE_URL__/vdpi-desktop-macos-universal.dmg) | Open DMG and drag `vdpi Desktop` to Applications |
-          | **Linux** (Debian / Ubuntu `x86_64`) | [vdpi-desktop-linux-x86_64.deb](__BASE_URL__/vdpi-desktop-linux-x86_64.deb) | Install via `sudo apt install ./vdpi-desktop-linux-x86_64.deb` |
-          | **Linux** (Any distro `x86_64`) | [vdpi-desktop-linux-x86_64.AppImage](__BASE_URL__/vdpi-desktop-linux-x86_64.AppImage) | `chmod +x` and run directly |
-          | **Linux** (Flatpak `x86_64`) | [vdpi-desktop-linux-x86_64.flatpak](__BASE_URL__/vdpi-desktop-linux-x86_64.flatpak) | Self-hosted bundle: `flatpak install --user -y vdpi-desktop-linux-x86_64.flatpak` (uses Flathub GNOME 48 runtime) |
+          | Windows x64 (GUI) | [vdpi-desktop-windows-x86_64-portable.zip](__BASE_URL__/vdpi-desktop-windows-x86_64-portable.zip) | Unzip and run `vdpi-desktop.exe` |
+          | macOS Universal (GUI) | [vdpi-desktop-macos-universal.dmg](__BASE_URL__/vdpi-desktop-macos-universal.dmg) | Drag `vdpi Desktop` to Applications |
+          | Linux x64 (DEB) | [vdpi-desktop-linux-x86_64.deb](__BASE_URL__/vdpi-desktop-linux-x86_64.deb) | `sudo apt install ./vdpi-desktop-linux-x86_64.deb` |
+          | Linux x64 (AppImage) | [vdpi-desktop-linux-x86_64.AppImage](__BASE_URL__/vdpi-desktop-linux-x86_64.AppImage) | `chmod +x` and run |
+          | Linux x64 (Flatpak) | [vdpi-desktop-linux-x86_64.flatpak](__BASE_URL__/vdpi-desktop-linux-x86_64.flatpak) | `flatpak install --user -y vdpi-desktop-linux-x86_64.flatpak` |
+          | Windows x64 (CLI/TUI) | [vdpi-windows-x86_64.zip](__BASE_URL__/vdpi-windows-x86_64.zip) | `vdpi.exe` + `wintun.dll` |
+          | macOS Universal (CLI/TUI) | [vdpi-macos-universal.tar.gz](__BASE_URL__/vdpi-macos-universal.tar.gz) | Apple Silicon + Intel binary |
+          | Linux x64 (CLI/TUI) | [vdpi-linux-x86_64.tar.gz](__BASE_URL__/vdpi-linux-x86_64.tar.gz) | Static musl binary |
+          | Linux arm64 (CLI/TUI) | [vdpi-linux-arm64.tar.gz](__BASE_URL__/vdpi-linux-arm64.tar.gz) | Static musl binary |
+          | Android 8.0+ | [vdpi-android-universal.apk](__BASE_URL__/vdpi-android-universal.apk) | Signed universal APK |
+          | iOS / iPadOS 16+ | [vdpi-ios-unsigned.ipa](__BASE_URL__/vdpi-ios-unsigned.ipa) | Unsigned IPA (TrollStore or Apple Developer signing) |
 
-          #### Terminal / TUI (CLI) - Lightweight, no GUI window
-          Interactive terminal Control Center TUI + background service CLI (`vdpi`). Ideal for terminal users, scripts, or headless/ARM64 Linux.
-
-          | Platform | Download | Notes |
-          | :--- | :--- | :--- |
-          | **Windows** (`x86_64`) | [vdpi-windows-x86_64.zip](__BASE_URL__/vdpi-windows-x86_64.zip) | `vdpi.exe` + `wintun.dll` |
-          | **macOS** (Apple Silicon & Intel) | [vdpi-macos-universal.tar.gz](__BASE_URL__/vdpi-macos-universal.tar.gz) | Universal binary (`arm64` + `x86_64`) |
-          | **Linux** (`x86_64`) | [vdpi-linux-x86_64.tar.gz](__BASE_URL__/vdpi-linux-x86_64.tar.gz) | Static `musl` binary |
-          | **Linux** (`arm64`) | [vdpi-linux-arm64.tar.gz](__BASE_URL__/vdpi-linux-arm64.tar.gz) | Static `musl` binary (Raspberry Pi / ARM servers) |
-
-          #### Mobile
-          Zero-root local VPN apps sharing the same Rust core.
-
-          | Platform | Download | Notes |
-          | :--- | :--- | :--- |
-          | **Android** (`8.0+`, universal) | [vdpi-android-universal.apk](__BASE_URL__/vdpi-android-universal.apk) | Signed APK (`arm64-v8a` / `armeabi-v7a` / `x86_64`) |
-          | **iOS / iPadOS** (`16+`, unsigned) | [vdpi-ios-unsigned.ipa](__BASE_URL__/vdpi-ios-unsigned.ipa) | For TrollStore or paid Apple Developer signing (`NetworkExtension`) |
-
-          Verify downloads with [SHA256SUMS.txt](__BASE_URL__/SHA256SUMS.txt).
+          Checksums: [SHA256SUMS.txt](__BASE_URL__/SHA256SUMS.txt)
           EOF
           } > release-notes.md
 

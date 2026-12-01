@@ -2028,16 +2028,36 @@ fn validate_external_url(raw: &str) -> Result<String, String> {
     Ok(format!("{REPO_RELEASES_URL}/tag/{tag}"))
 }
 
-fn release_check_to_dto(res: ReleaseCheckResult) -> UpdateCheckPayloadDto {
+fn release_check_to_dto_with_support(
+    res: ReleaseCheckResult,
+    support: &crate::app_update::SelfUpdateSupport,
+) -> UpdateCheckPayloadDto {
     let release_url =
         validate_external_url(&res.release_url).unwrap_or_else(|_| REPO_RELEASES_URL.to_string());
+    let has_update = res.relation == VersionRelation::Newer;
+    let (self_update_supported, self_update_reason, asset_name) =
+        crate::app_update::resolve_self_update_metadata(
+            support,
+            has_update,
+            res.asset_url.as_deref(),
+            res.sums_url.as_deref(),
+        );
     UpdateCheckPayloadDto {
         current_version: res.current_version,
         latest_version: res.latest_version,
-        has_update: res.relation == VersionRelation::Newer,
+        has_update,
         release_url,
         release_notes: res.release_notes,
+        self_update_supported,
+        self_update_reason,
+        asset_name,
     }
+}
+
+#[cfg(test)]
+fn release_check_to_dto(res: ReleaseCheckResult) -> UpdateCheckPayloadDto {
+    let support = crate::app_update::detect_self_update_support();
+    release_check_to_dto_with_support(res, &support)
 }
 
 async fn check_for_updates_cached_with<F, Fut>(
@@ -2072,9 +2092,18 @@ where
 /// 30-second deduplicated cache unless `force` is `true`.
 pub async fn check_for_updates_with_force(force: bool) -> Result<UpdateCheckPayloadDto, String> {
     check_for_updates_cached_with(update_check_cache(), force, Instant::now(), || async {
-        check_latest_release_for_version(env!("CARGO_PKG_VERSION"))
-            .await
-            .map(release_check_to_dto)
+        let support = crate::app_update::detect_self_update_support();
+        let release_res = match &support {
+            crate::app_update::SelfUpdateSupport::Supported { asset_name, .. } => {
+                vdpi::update::check_latest_release_for_asset(env!("CARGO_PKG_VERSION"), asset_name)
+                    .await
+            }
+            crate::app_update::SelfUpdateSupport::Unsupported { .. } => {
+                check_latest_release_for_version(env!("CARGO_PKG_VERSION")).await
+            }
+        };
+        release_res
+            .map(|res| release_check_to_dto_with_support(res, &support))
             .map_err(|err| redact_error(&err))
     })
     .await
@@ -5100,6 +5129,9 @@ mod tests {
             has_update: true,
             release_url: REPO_RELEASES_URL.to_string(),
             release_notes: vec![],
+            self_update_supported: true,
+            self_update_reason: None,
+            asset_name: Some("vdpi-desktop-windows-x86_64-portable.zip".to_string()),
         };
 
         // First call populates cache.

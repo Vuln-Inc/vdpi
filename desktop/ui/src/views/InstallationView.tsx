@@ -27,8 +27,10 @@ import {
 } from "../components/SegmentedControl";
 import { useLang } from "../i18n/context";
 import { tInstallation } from "../i18n/installation";
-import { compareSemver, scrubUrlsInText } from "../lib/format";
+import { localizeActionMessage } from "../i18n/shell";
+import { compareSemver, formatBytes, scrubUrlsInText } from "../lib/format";
 import type {
+  AppUpdateProgress,
   CliVersionRelation,
   DesktopSettingsPayload,
   DesktopStatusSnapshot,
@@ -43,6 +45,7 @@ export interface InstallationViewProps {
   settings: DesktopSettingsPayload | null;
   updateInfo: UpdateCheckPayload | null;
   checkingUpdates: boolean;
+  appUpdateProgress?: AppUpdateProgress | null;
   busyAction: string | null;
   installError: {
     message: string;
@@ -57,6 +60,7 @@ export interface InstallationViewProps {
   onUninstallService: () => void | Promise<void>;
   onResetNetwork?: () => void | Promise<void>;
   onCheckUpdates: (manual?: boolean) => void | Promise<void>;
+  onInstallAppUpdate?: () => void | Promise<void>;
   onOpenReleaseUrl: (url: string) => void | Promise<void>;
   onOpenAppFolder: (target: "config" | "logs" | "app") => void | Promise<void>;
   onRefreshStatus: () => void | Promise<void>;
@@ -816,6 +820,25 @@ function stringArraysEqual(
   return true;
 }
 
+function areAppUpdateProgressEqual(
+  a: AppUpdateProgress | null | undefined,
+  b: AppUpdateProgress | null | undefined,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  return (
+    a.stage === b.stage &&
+    a.downloadedBytes === b.downloadedBytes &&
+    a.totalBytes === b.totalBytes &&
+    a.percent === b.percent &&
+    a.message === b.message
+  );
+}
+
 function areInstallationPropsEqual(
   prev: Readonly<InstallationViewProps>,
   next: Readonly<InstallationViewProps>,
@@ -823,6 +846,10 @@ function areInstallationPropsEqual(
   if (
     prev.checkingUpdates !== next.checkingUpdates ||
     prev.busyAction !== next.busyAction ||
+    !areAppUpdateProgressEqual(
+      prev.appUpdateProgress,
+      next.appUpdateProgress,
+    ) ||
     prev.onInstallService !== next.onInstallService ||
     prev.onSwitchEngine !== next.onSwitchEngine ||
     prev.onUpgradeService !== next.onUpgradeService ||
@@ -830,6 +857,7 @@ function areInstallationPropsEqual(
     prev.onUninstallService !== next.onUninstallService ||
     prev.onResetNetwork !== next.onResetNetwork ||
     prev.onCheckUpdates !== next.onCheckUpdates ||
+    prev.onInstallAppUpdate !== next.onInstallAppUpdate ||
     prev.onOpenReleaseUrl !== next.onOpenReleaseUrl ||
     prev.onOpenAppFolder !== next.onOpenAppFolder ||
     prev.onRefreshStatus !== next.onRefreshStatus ||
@@ -869,6 +897,9 @@ function areInstallationPropsEqual(
       prevUpd.currentVersion !== nextUpd.currentVersion ||
       prevUpd.latestVersion !== nextUpd.latestVersion ||
       prevUpd.releaseUrl !== nextUpd.releaseUrl ||
+      prevUpd.selfUpdateSupported !== nextUpd.selfUpdateSupported ||
+      prevUpd.selfUpdateReason !== nextUpd.selfUpdateReason ||
+      prevUpd.assetName !== nextUpd.assetName ||
       !stringArraysEqual(prevUpd.releaseNotes, nextUpd.releaseNotes)
     ) {
       return false;
@@ -911,6 +942,7 @@ function InstallationViewComponent({
   settings,
   updateInfo,
   checkingUpdates,
+  appUpdateProgress,
   busyAction,
   installError,
   onInstallService,
@@ -920,6 +952,7 @@ function InstallationViewComponent({
   onUninstallService,
   onResetNetwork,
   onCheckUpdates,
+  onInstallAppUpdate,
   onOpenReleaseUrl,
   onOpenAppFolder,
   onRefreshStatus,
@@ -1834,11 +1867,159 @@ function InstallationViewComponent({
                 ))}
               </ul>
             ) : null}
+
+            {appUpdateProgress &&
+            (busyAction === "install-app-update" ||
+              busyAction === "updating_app" ||
+              appUpdateProgress.stage === "restarting") ? (
+              <div
+                className="app-update-progress"
+                role="status"
+                aria-live="polite"
+                data-testid="installation-app-update-progress"
+              >
+                <div className="app-update-progress__meta">
+                  <span className="app-update-progress__stage">
+                    {appUpdateProgress.stage === "checking"
+                      ? tInstallation(lang, "appUpdateStageChecking")
+                      : appUpdateProgress.stage === "downloading"
+                        ? tInstallation(lang, "appUpdateStageDownloading")
+                        : appUpdateProgress.stage === "verifying"
+                          ? tInstallation(lang, "appUpdateStageVerifying")
+                          : appUpdateProgress.stage === "extracting"
+                            ? tInstallation(lang, "appUpdateStageExtracting")
+                            : appUpdateProgress.stage === "installing"
+                              ? tInstallation(lang, "appUpdateStageInstalling")
+                              : appUpdateProgress.stage === "restarting"
+                                ? tInstallation(
+                                    lang,
+                                    "appUpdateStageRestarting",
+                                  )
+                                : tInstallation(lang, "appUpdateStageFailed")}
+                  </span>
+                  {appUpdateProgress.stage === "downloading" &&
+                  appUpdateProgress.totalBytes !== null &&
+                  appUpdateProgress.totalBytes > 0 ? (
+                    <span className="app-update-progress__stats">
+                      {`${
+                        appUpdateProgress.percent !== null
+                          ? Math.max(0, Math.min(100, appUpdateProgress.percent))
+                          : Math.min(
+                              100,
+                              Math.floor(
+                                (appUpdateProgress.downloadedBytes * 100) /
+                                  appUpdateProgress.totalBytes,
+                              ),
+                            )
+                      }% · ${formatBytes(appUpdateProgress.downloadedBytes)} / ${formatBytes(appUpdateProgress.totalBytes)}`}
+                    </span>
+                  ) : appUpdateProgress.stage === "downloading" &&
+                    appUpdateProgress.downloadedBytes > 0 ? (
+                    <span className="app-update-progress__stats">
+                      {formatBytes(appUpdateProgress.downloadedBytes)}
+                    </span>
+                  ) : null}
+                </div>
+                <div
+                  className="app-update-progress__track"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={
+                    appUpdateProgress.stage === "downloading" &&
+                    appUpdateProgress.percent !== null
+                      ? appUpdateProgress.percent
+                      : undefined
+                  }
+                >
+                  <div
+                    className={
+                      appUpdateProgress.stage === "downloading" &&
+                      appUpdateProgress.percent !== null
+                        ? "app-update-progress__fill"
+                        : "app-update-progress__fill app-update-progress__fill--indeterminate"
+                    }
+                    style={
+                      appUpdateProgress.stage === "downloading" &&
+                      appUpdateProgress.percent !== null
+                        ? {
+                            width: `${Math.max(0, Math.min(100, appUpdateProgress.percent))}%`,
+                          }
+                        : undefined
+                    }
+                  />
+                </div>
+              </div>
+            ) : updateInfo.selfUpdateSupported &&
+              !runningFromReadonlyDmg &&
+              onInstallAppUpdate ? (
+              <p className="update-prompt-fallback-hint">
+                {tInstallation(lang, "appUpdateVerifiedHint")}
+              </p>
+            ) : updateInfo.selfUpdateReason?.trim() &&
+              !runningFromReadonlyDmg ? (
+              <p className="update-prompt-fallback-hint">
+                {localizeActionMessage(
+                  lang,
+                  scrubUrlsInText(updateInfo.selfUpdateReason.trim()),
+                )}
+              </p>
+            ) : null}
           </div>
 
           <div className="install-card__footer">
             <div className="install-actions-group">
-              {safeReleaseUrl ? (
+              {updateInfo.selfUpdateSupported &&
+              !runningFromReadonlyDmg &&
+              onInstallAppUpdate ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={busyAction !== null}
+                    aria-busy={
+                      busyAction === "install-app-update" ||
+                      busyAction === "updating_app"
+                    }
+                    onClick={() => {
+                      void onInstallAppUpdate();
+                    }}
+                  >
+                    {busyAction === "install-app-update" ||
+                    busyAction === "updating_app" ? (
+                      <span className="spinner" aria-hidden="true" />
+                    ) : null}
+                    <span>
+                      {busyAction === "install-app-update" ||
+                      busyAction === "updating_app"
+                        ? tInstallation(lang, "btnUpdatingApp")
+                        : tInstallation(lang, "btnUpdateAppNow")}
+                    </span>
+                  </button>
+
+                  {safeReleaseUrl ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={
+                        openingRelease ||
+                        busyAction === "install-app-update" ||
+                        busyAction === "updating_app"
+                      }
+                      aria-busy={openingRelease}
+                      onClick={() => {
+                        void handleOpenRelease(safeReleaseUrl);
+                      }}
+                    >
+                      {openingRelease ? (
+                        <span className="spinner" aria-hidden="true" />
+                      ) : null}
+                      <span>{tInstallation(lang, "btnReleasePage")}</span>
+                      {!openingRelease ? <IconExternal size={13} /> : null}
+                    </button>
+                  ) : null}
+                </>
+              ) : safeReleaseUrl ? (
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -1859,7 +2040,11 @@ function InstallationViewComponent({
               <button
                 type="button"
                 className="btn btn-secondary"
-                disabled={checkingUpdates}
+                disabled={
+                  checkingUpdates ||
+                  busyAction === "install-app-update" ||
+                  busyAction === "updating_app"
+                }
                 aria-busy={checkingUpdates}
                 onClick={() => {
                   void onCheckUpdates(true);

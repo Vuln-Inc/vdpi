@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod app_icons;
+pub mod app_update;
 pub mod commands;
 pub mod diagnostics;
 pub mod models;
@@ -27,6 +28,9 @@ pub const STATUS_EVENT_NAME: &str = "vdpi://status";
 
 /// Event channel carrying [`models::ActionResultDto`] updates from native tray actions.
 pub const TRAY_ACTION_RESULT_EVENT: &str = "vdpi://tray-action-result";
+
+/// Event channel carrying live [`models::AppUpdateProgressDto`] updates during desktop self-update.
+pub const APP_UPDATE_PROGRESS_EVENT: &str = "vdpi://app-update-progress";
 
 const VISIBLE_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const HIDDEN_TRAY_POLL_INTERVAL: Duration = Duration::from_secs(15);
@@ -638,6 +642,7 @@ pub fn run() {
             commands::uninstall_service,
             commands::reset_network_settings,
             commands::check_updates,
+            commands::install_app_update,
             commands::open_app_folder,
             commands::open_external_url,
             commands::quit_app,

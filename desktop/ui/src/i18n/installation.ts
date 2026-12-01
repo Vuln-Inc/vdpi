@@ -14,9 +14,21 @@ const en = {
   releaseCardBadge: "Update",
   releaseVersionSummary: "{current} -> {latest}",
   releaseNotesLabel: "What's new",
+  btnUpdateAppNow: "Update Now",
+  btnUpdatingApp: "Updating...",
+  btnReleasePage: "Release Page",
   btnDownloadRelease: "Download Latest Release",
   btnCheckAgain: "Check Again",
   btnChecking: "Checking...",
+  appUpdateVerifiedHint:
+    "Downloads directly from GitHub Releases, verifies SHA-256, and restarts automatically.",
+  appUpdateStageChecking: "Checking latest release...",
+  appUpdateStageDownloading: "Downloading update...",
+  appUpdateStageVerifying: "Verifying SHA-256 checksum...",
+  appUpdateStageExtracting: "Extracting verified package...",
+  appUpdateStageInstalling: "Installing update...",
+  appUpdateStageRestarting: "Restarting vdpi Desktop...",
+  appUpdateStageFailed: "Update failed.",
 
   // macOS Read-only DMG Notice
   dmgNoticeTitle: "Running from a read-only disk image",
@@ -268,9 +280,21 @@ const tr: InstallationDict = {
   releaseCardBadge: "Güncelleme",
   releaseVersionSummary: "{current} -> {latest}",
   releaseNotesLabel: "Yenilikler",
+  btnUpdateAppNow: "Şimdi Güncelle",
+  btnUpdatingApp: "Güncelleniyor...",
+  btnReleasePage: "Sürüm Sayfası",
   btnDownloadRelease: "Son Sürümü İndir",
   btnCheckAgain: "Tekrar Kontrol Et",
   btnChecking: "Kontrol ediliyor...",
+  appUpdateVerifiedHint:
+    "Doğrudan GitHub Sürümleri üzerinden indirir, SHA-256 doğrular ve otomatik yeniden başlar.",
+  appUpdateStageChecking: "Son sürüm denetleniyor...",
+  appUpdateStageDownloading: "Güncelleme indiriliyor...",
+  appUpdateStageVerifying: "SHA-256 doğrulaması yapılıyor...",
+  appUpdateStageExtracting: "Doğrulanmış paket çıkarılıyor...",
+  appUpdateStageInstalling: "Güncelleme kuruluyor...",
+  appUpdateStageRestarting: "vdpi Desktop yeniden başlatılıyor...",
+  appUpdateStageFailed: "Güncelleme başarısız oldu.",
 
   // macOS Read-only DMG Notice
   dmgNoticeTitle: "Salt okunur disk görüntüsünden çalışıyor",
