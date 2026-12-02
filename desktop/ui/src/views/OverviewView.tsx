@@ -206,7 +206,9 @@ export function OverviewView({
       ? "tun"
       : normalizedBusy === "switch-engine:proxy"
         ? "proxy"
-        : null;
+        : normalizedBusy === "switch-engine:packet"
+          ? "packet"
+          : null;
   const isSwitchingEngine =
     switchTargetEngine !== null ||
     (normalizedBusy !== null && normalizedBusy.startsWith("switch-engine")) ||
@@ -274,9 +276,14 @@ export function OverviewView({
   const tunSwitchBlockedByWintun = Boolean(
     wintunNotReady && activeEngine !== "tun",
   );
+  const packetModeSupported =
+    status?.packetDriver?.supported !== false && status?.platform !== "macos";
+  const showPacketAnticheatBanner = Boolean(
+    activeEngine === "packet" && status?.packetDriver?.anticheatWarning,
+  );
 
-  const engineOptions = useMemo<readonly SegmentedOption<EngineMode>[]>(
-    () => [
+  const engineOptions = useMemo<readonly SegmentedOption<EngineMode>[]>(() => {
+    const options: SegmentedOption<EngineMode>[] = [
       {
         value: "tun",
         label: tOverview(lang, "engineTun"),
@@ -286,9 +293,15 @@ export function OverviewView({
           : undefined,
       },
       { value: "proxy", label: tOverview(lang, "engineProxy") },
-    ],
-    [lang, tunSwitchBlockedByWintun],
-  );
+    ];
+    if (packetModeSupported) {
+      options.push({
+        value: "packet",
+        label: tOverview(lang, "enginePacket"),
+      });
+    }
+    return options;
+  }, [lang, packetModeSupported, tunSwitchBlockedByWintun]);
 
   const effectiveDismissedUpgradeKey =
     dismissedUpgradeKey !== undefined
@@ -366,6 +379,13 @@ export function OverviewView({
       live?.version ?? status.installedVersion,
     );
 
+    const packetSubtitleLabel =
+      status.packetDriver?.backend === "nfqueue"
+        ? tOverview(lang, "subtitlePacketNfqueue")
+        : status.platform === "windows"
+          ? tOverview(lang, "subtitlePacketWinDivert")
+          : tOverview(lang, "subtitlePacketEngine");
+
     if (isTemporarySession && live) {
       const parts: string[] = [];
       if (activeEngine === "tun") {
@@ -379,6 +399,8 @@ export function OverviewView({
               })
             : iface,
         );
+      } else if (activeEngine === "packet") {
+        parts.push(packetSubtitleLabel);
       } else {
         parts.push(`${live.addr}:${live.port}`);
         if (live.socksPort !== null) {
@@ -420,7 +442,9 @@ export function OverviewView({
       const parts = [
         activeEngine === "tun"
           ? tOverview(lang, "subtitleTunAdapter")
-          : tOverview(lang, "subtitleLocalProxy"),
+          : activeEngine === "packet"
+            ? packetSubtitleLabel
+            : tOverview(lang, "subtitleLocalProxy"),
         tOverview(lang, "subtitleWaitingTelemetry"),
       ];
       if (versionTag) parts.push(versionTag);
@@ -440,6 +464,8 @@ export function OverviewView({
               })
             : iface,
         );
+      } else if (activeEngine === "packet") {
+        parts.push(packetSubtitleLabel);
       } else {
         parts.push(`${live.addr}:${live.port}`);
         if (live.socksPort !== null) {
@@ -453,7 +479,9 @@ export function OverviewView({
     const parts = [
       activeEngine === "tun"
         ? tOverview(lang, "subtitleTunAdapter")
-        : tOverview(lang, "subtitleLocalProxy"),
+        : activeEngine === "packet"
+          ? packetSubtitleLabel
+          : tOverview(lang, "subtitleLocalProxy"),
       serviceState === "running"
         ? tOverview(lang, "subtitleProtectionPaused")
         : tOverview(lang, "subtitleServiceStopped"),
@@ -650,6 +678,11 @@ export function OverviewView({
   const handleEngineChange = (next: EngineMode) => {
     if (isEngineEffective(next) || isAnyBusy) return;
     if (next === "tun" && tunSwitchBlockedByWintun) return;
+    if (next === "packet") {
+      // Packet Mode always routes directly to App's mandatory PacketModeWarningModal.
+      void onSwitchEngine(next);
+      return;
+    }
     if (isServiceActive) {
       setPendingEngine(next);
       return;
@@ -844,14 +877,18 @@ export function OverviewView({
           engine:
             switchTargetEngine === "tun"
               ? tOverview(lang, "engineTun")
-              : tOverview(lang, "engineProxy"),
+              : switchTargetEngine === "packet"
+                ? tOverview(lang, "enginePacket")
+                : tOverview(lang, "engineProxy"),
         })
       : tOverview(lang, "engineSwitching")
     : activeEngine === "tun"
       ? tOverview(lang, "engineDescTun")
-      : tunSwitchBlockedByWintun
-        ? tOverview(lang, "engineDescProxyWintunMissing")
-        : tOverview(lang, "engineDescProxy");
+      : activeEngine === "packet"
+        ? tOverview(lang, "engineDescPacket")
+        : tunSwitchBlockedByWintun
+          ? tOverview(lang, "engineDescProxyWintunMissing")
+          : tOverview(lang, "engineDescProxy");
 
   const showProxyGamesHint = Boolean(
     status !== null &&
@@ -943,6 +980,32 @@ export function OverviewView({
           ) : null}
         </div>
       </section>
+
+      {showPacketAnticheatBanner && (
+        <InlineBanner
+          tone="warn"
+          title={tOverview(lang, "packetAnticheatBannerTitle")}
+          description={tOverview(lang, "packetAnticheatNotice")}
+          action={
+            <button
+              type="button"
+              className="inline-banner__action"
+              disabled={isAnyBusy || tunSwitchBlockedByWintun}
+              title={
+                tunSwitchBlockedByWintun
+                  ? tOverview(lang, "engineTunDisabledWintun")
+                  : undefined
+              }
+              onClick={() => {
+                if (isAnyBusy || tunSwitchBlockedByWintun) return;
+                void onSwitchEngine("tun");
+              }}
+            >
+              {tOverview(lang, "btnSwitchToTunSafe")}
+            </button>
+          }
+        />
+      )}
 
       {isTemporarySession && (
         <InlineBanner
@@ -1310,21 +1373,29 @@ export function OverviewView({
         title={
           pendingEngine === "proxy"
             ? tOverview(lang, "confirmProxyTitle")
-            : tOverview(lang, "confirmTunTitle")
+            : pendingEngine === "packet"
+              ? tOverview(lang, "confirmPacketTitle")
+              : tOverview(lang, "confirmTunTitle")
         }
         description={
           pendingEngine === "proxy"
             ? tOverview(lang, "confirmProxyDesc", {
                 adminNote: engineSwitchAdminNote,
               })
-            : tOverview(lang, "confirmTunDesc", {
-                adminNote: engineSwitchAdminNote,
-              })
+            : pendingEngine === "packet"
+              ? tOverview(lang, "confirmPacketDesc", {
+                  adminNote: engineSwitchAdminNote,
+                })
+              : tOverview(lang, "confirmTunDesc", {
+                  adminNote: engineSwitchAdminNote,
+                })
         }
         confirmLabel={
           pendingEngine === "proxy"
             ? tOverview(lang, "confirmProxyBtn")
-            : tOverview(lang, "confirmTunBtn")
+            : pendingEngine === "packet"
+              ? tOverview(lang, "confirmPacketBtn")
+              : tOverview(lang, "confirmTunBtn")
         }
         cancelLabel={tOverview(lang, "cancel")}
         onConfirm={handleConfirmEngineSwitch}

@@ -5300,7 +5300,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vdpi"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -5319,6 +5319,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vdpi-core",
+ "vdpi-packet",
  "vdpi-tun",
  "windows-sys 0.61.2",
  "winresource",
@@ -5326,7 +5327,7 @@ dependencies = [
 
 [[package]]
 name = "vdpi-core"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -5346,7 +5347,7 @@ dependencies = [
 
 [[package]]
 name = "vdpi-desktop"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -5362,12 +5363,30 @@ dependencies = [
  "tracing-subscriber",
  "vdpi",
  "vdpi-core",
+ "vdpi-packet",
  "windows-sys 0.52.0",
 ]
 
 [[package]]
+name = "vdpi-packet"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "etherparse",
+ "libc",
+ "reqwest 0.12.28",
+ "ring",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "vdpi-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "vdpi-tun"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "etherparse",

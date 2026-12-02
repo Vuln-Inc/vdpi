@@ -317,7 +317,7 @@ fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Strategy learned per-hostname (and globally per ISP network) by the 7-Stage Adaptive
+/// Strategy learned per-hostname (and globally per ISP network) by the 11-Stage Adaptive
 /// Auto-Heal TLS Engine.
 ///
 /// Enum `u8` discriminants are kept stable for backward compatibility with persisted
@@ -346,6 +346,18 @@ pub enum LearnedStrategy {
     SlowSniSlice = 5,
     /// Unmodified single-write passthrough (for unblocked strict WAFs/CDNs).
     DirectPassthrough = 6,
+    /// Stage 8: 1-byte ClientHello lead split + `TCP_NODELAY` + micro-paced 1-byte SNI slices
+    /// with best-effort low `TCP_MAXSEG` on Unix during the handshake flight.
+    MicroPacedSniLead = 7,
+    /// Stage 9: 16+ RFC-compliant TLS record flood split before, across, and after SNI with a
+    /// `MSG_OOB` urgent decoy injected right at the SNI midpoint record boundary.
+    TlsRecordFloodOob = 8,
+    /// Stage 10: Single intact outer TLS record split inside the 5-byte TLS record header
+    /// (`[0x16, 0x03]` / `[ver_minor, len_hi, len_lo]`) + SNI midpoint split + jittered tail.
+    ReverseTlsHeaderSplit = 9,
+    /// Stage 11: Hybrid maximum desync combining 5-byte TLS header splitting, deep multi-record
+    /// fragmentation, `MSG_OOB` urgent decoy at SNI midpoint, and asymmetric pacing delays.
+    HybridMaxDesync = 10,
 }
 
 impl LearnedStrategy {
@@ -358,6 +370,10 @@ impl LearnedStrategy {
             4 => Self::DeepRecordStorm,
             5 => Self::SlowSniSlice,
             6 => Self::DirectPassthrough,
+            7 => Self::MicroPacedSniLead,
+            8 => Self::TlsRecordFloodOob,
+            9 => Self::ReverseTlsHeaderSplit,
+            10 => Self::HybridMaxDesync,
             _ => Self::Primary,
         }
     }
@@ -375,17 +391,32 @@ impl LearnedStrategy {
             Self::DeepRecordStorm => "DeepRecordStorm",
             Self::SlowSniSlice => "SlowSniSlice",
             Self::DirectPassthrough => "DirectPassthrough",
+            Self::MicroPacedSniLead => "MicroPacedSniLead",
+            Self::TlsRecordFloodOob => "TlsRecordFloodOob",
+            Self::ReverseTlsHeaderSplit => "ReverseTlsHeaderSplit",
+            Self::HybridMaxDesync => "HybridMaxDesync",
         }
     }
 
     fn is_oob(self) -> bool {
-        matches!(self, Self::OobSniDesync | Self::MultiRecordOob)
+        matches!(
+            self,
+            Self::OobSniDesync
+                | Self::MultiRecordOob
+                | Self::TlsRecordFloodOob
+                | Self::HybridMaxDesync
+        )
     }
 
     fn is_clean_non_oob(self) -> bool {
         matches!(
             self,
-            Self::Primary | Self::FineFragment | Self::DeepRecordStorm | Self::SlowSniSlice
+            Self::Primary
+                | Self::FineFragment
+                | Self::DeepRecordStorm
+                | Self::SlowSniSlice
+                | Self::MicroPacedSniLead
+                | Self::ReverseTlsHeaderSplit
         )
     }
 
@@ -404,12 +435,21 @@ impl LearnedStrategy {
         }
     }
 
+    fn is_valid_persisted_global_stage(raw: u8) -> bool {
+        matches!(raw, 1..=5 | 7..=10)
+    }
+
     fn promotion_quorum(self) -> Option<usize> {
         match self {
             Self::Primary | Self::OobSniDesync | Self::MultiRecordOob => {
                 Some(FAST_PROMOTION_QUORUM)
             }
-            Self::DeepRecordStorm | Self::SlowSniSlice => Some(SLOW_PROMOTION_QUORUM),
+            Self::DeepRecordStorm
+            | Self::SlowSniSlice
+            | Self::MicroPacedSniLead
+            | Self::TlsRecordFloodOob
+            | Self::ReverseTlsHeaderSplit
+            | Self::HybridMaxDesync => Some(SLOW_PROMOTION_QUORUM),
             // FineFragment is a single intact TLS record (strictly weaker against DPI than
             // multi-record Primary): cache it per-host and allow it only when demoting FROM
             // an OOB stage via `oob_alert_demotion`, never promote to it from Primary.
@@ -422,7 +462,7 @@ impl LearnedStrategy {
 struct PromotionVoteTracker {
     /// The `preferred_isp_stage` value these votes are voting to move away from.
     base_stage: u8,
-    /// Maps candidate stage (0..=5) -> (normalized_host -> last vote timestamp in unix secs).
+    /// Maps candidate stage (0..=10) -> (normalized_host -> last vote timestamp in unix secs).
     votes: HashMap<u8, HashMap<String, u64>>,
 }
 
@@ -587,7 +627,7 @@ pub struct EngineTelemetrySnapshot {
 }
 
 /// Wraps an upstream stream to track `bytes_tx` / `bytes_rx` with batched `Relaxed` atomic
-/// updates (flushed on batch threshold, EOF, error, shutdown, and drop — never on
+/// updates (flushed on batch threshold, EOF, error, shutdown, and drop - never on
 /// `Poll::Pending` or `poll_flush` below threshold) and a zero-syscall activity flag so idle
 /// connections can be reaped without per-chunk `Instant::now()` calls or cross-core cache-line
 /// contention at Gigabit speeds.
@@ -726,7 +766,7 @@ impl Drop for ActiveConnGuard {
     }
 }
 
-const ALL_STAGES: [LearnedStrategy; 7] = [
+const ALL_STAGES: [LearnedStrategy; 11] = [
     LearnedStrategy::Primary,
     LearnedStrategy::FineFragment,
     LearnedStrategy::DeepRecordStorm,
@@ -734,6 +774,10 @@ const ALL_STAGES: [LearnedStrategy; 7] = [
     LearnedStrategy::OobSniDesync,
     LearnedStrategy::MultiRecordOob,
     LearnedStrategy::DirectPassthrough,
+    LearnedStrategy::MicroPacedSniLead,
+    LearnedStrategy::TlsRecordFloodOob,
+    LearnedStrategy::ReverseTlsHeaderSplit,
+    LearnedStrategy::HybridMaxDesync,
 ];
 
 /// RFC 8446 Section 4.1.3 SHA-256("HelloRetryRequest") random sentinel embedded at bytes
@@ -956,13 +1000,14 @@ impl EngineContext {
         }
 
         let now = unix_now_secs();
-        let max_stage = LearnedStrategy::DirectPassthrough as u8;
+        let max_stage = LearnedStrategy::HybridMaxDesync as u8;
 
-        // Restore ISP-wide promoted desync stage only for escalated desync stages (1..=5)
+        // Restore ISP-wide promoted desync stage only for escalated desync stages (1..=5, 7..=10)
         // within the 24h TTL. Legacy v1 files missing `global_isp_stage_updated_at` (0) or
         // expired promotions safely fall back to Primary.
-        let restored_global = if (1..=5).contains(&parsed.global_isp_stage)
-            && parsed.global_isp_stage_updated_at > 0
+        let restored_global = if LearnedStrategy::is_valid_persisted_global_stage(
+            parsed.global_isp_stage,
+        ) && parsed.global_isp_stage_updated_at > 0
             && now.saturating_sub(parsed.global_isp_stage_updated_at) <= GLOBAL_ISP_STAGE_TTL_SECS
         {
             self.preferred_isp_stage_updated_at
@@ -1082,7 +1127,7 @@ impl EngineContext {
         entries.truncate(MAX_PERSISTED_HOSTS);
 
         let raw_global = self.preferred_stage() as u8;
-        let global_isp_stage = if (1..=5).contains(&raw_global) {
+        let global_isp_stage = if LearnedStrategy::is_valid_persisted_global_stage(raw_global) {
             raw_global
         } else {
             LearnedStrategy::Primary as u8
@@ -1602,7 +1647,7 @@ impl EngineContext {
         }
     }
 
-    /// Delivers an already-buffered initial client flight (`payload`) to `remote` with 7-stage
+    /// Delivers an already-buffered initial client flight (`payload`) to `remote` with 11-stage
     /// adaptive TLS auto-healing, stale-cache eviction, and strict ServerHello validation,
     /// then enters full-speed bidirectional streaming.
     pub async fn establish_and_relay(
@@ -1639,7 +1684,7 @@ impl EngineContext {
         Ok(())
     }
 
-    /// Sends the initial client flight to `remote` (running the 7-stage adaptive TLS auto-heal
+    /// Sends the initial client flight to `remote` (running the 11-stage adaptive TLS auto-heal
     /// loop when applicable) and returns the ready upstream `TcpStream` so callers can drop
     /// handshake buffers before entering the bidirectional relay loop.
     async fn establish_initial_flight<C>(
@@ -1944,7 +1989,12 @@ impl EngineContext {
 
                 let wait_ms = match stage {
                     _ if idx == 0 => 2200,
-                    LearnedStrategy::DeepRecordStorm | LearnedStrategy::SlowSniSlice => 2000,
+                    LearnedStrategy::DeepRecordStorm
+                    | LearnedStrategy::SlowSniSlice
+                    | LearnedStrategy::MicroPacedSniLead
+                    | LearnedStrategy::TlsRecordFloodOob
+                    | LearnedStrategy::ReverseTlsHeaderSplit
+                    | LearnedStrategy::HybridMaxDesync => 2000,
                     _ => 1800,
                 };
                 let read_timeout = Duration::from_millis(wait_ms).min(read_remaining);
@@ -2372,8 +2422,9 @@ impl EngineContext {
     /// - Exception-only `adaptive_cache`: only hosts whose stage differs from `preferred_isp_stage`
     ///   are inserted; hosts matching `preferred_isp_stage` remove any stale override entry.
     /// - Quorum-gated `HardBlock`-only promotion of `preferred_isp_stage` (>= 3 distinct hosts for
-    ///   `Primary`/`OobSniDesync`/`MultiRecordOob`, >= 5 distinct hosts for slow stages
-    ///   `DeepRecordStorm`/`SlowSniSlice`; `FineFragment` never promotes from `Primary`).
+    ///   `Primary`/`OobSniDesync`/`MultiRecordOob`, >= 5 distinct hosts for escalated slow stages
+    ///   `DeepRecordStorm`/`SlowSniSlice`/`MicroPacedSniLead`/`TlsRecordFloodOob`/
+    ///   `ReverseTlsHeaderSplit`/`HybridMaxDesync`; `FineFragment` never promotes from `Primary`).
     #[cfg(test)]
     pub(crate) async fn record_host_stage(
         &self,
@@ -2839,6 +2890,26 @@ impl EngineContext {
             LearnedStrategy::DirectPassthrough => {
                 remote.write_all(payload).await?;
             }
+            LearnedStrategy::MicroPacedSniLead => {
+                // Stage 8: 1-byte ClientHello lead split + TCP_NODELAY + micro-paced 1-byte SNI
+                // slices + best-effort low TCP_MAXSEG on Unix during the handshake flight.
+                write_micro_paced_sni_lead(remote, payload, ch_info).await?;
+            }
+            LearnedStrategy::TlsRecordFloodOob => {
+                // Stage 9: 16+ RFC-compliant TLS records split before, across, and after SNI with
+                // a MSG_OOB urgent decoy byte right at the SNI midpoint record boundary.
+                write_tls_record_flood_oob(remote, payload, ch_info, chunk_len).await?;
+            }
+            LearnedStrategy::ReverseTlsHeaderSplit => {
+                // Stage 10: Split inside the 5-byte TLS record header ([0x16, 0x03] /
+                // [ver_minor, len_hi, len_lo]) + SNI midpoint split with jittered tail.
+                write_reverse_tls_header_split(remote, payload, ch_info).await?;
+            }
+            LearnedStrategy::HybridMaxDesync => {
+                // Stage 11: 5-byte TLS header split + deep multi-record + MSG_OOB urgent decoy +
+                // asymmetric delay cadence combo.
+                write_hybrid_max_desync(remote, payload, ch_info, chunk_len).await?;
+            }
         }
         Ok(())
     }
@@ -3230,6 +3301,502 @@ async fn write_multi_record_oob(
             tokio::time::sleep(Duration::from_millis(4)).await;
         } else if idx + 1 < records.len() {
             tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+type SocketOptInt = libc::c_int;
+#[cfg(not(unix))]
+type SocketOptInt = i32;
+
+/// Small best-effort `TCP_MAXSEG` (88 bytes, Linux `TCP_MIN_MSS`) applied temporarily on Unix
+/// sockets during Stage 8 (`MicroPacedSniLead`) and restored immediately after the handshake write.
+const MICRO_PACED_TCP_MAXSEG: SocketOptInt = 88;
+
+#[cfg(unix)]
+fn try_set_tcp_maxseg(stream: &TcpStream, mss: SocketOptInt) -> Option<SocketOptInt> {
+    use std::os::unix::io::AsRawFd;
+
+    let fd = stream.as_raw_fd();
+    let mut prev_mss: SocketOptInt = 0;
+    let mut prev_len = std::mem::size_of::<SocketOptInt>() as libc::socklen_t;
+    let got_prev = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            libc::TCP_MAXSEG,
+            (&mut prev_mss as *mut SocketOptInt).cast::<libc::c_void>(),
+            &mut prev_len,
+        ) == 0
+    };
+
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            libc::TCP_MAXSEG,
+            (&mss as *const SocketOptInt).cast::<libc::c_void>(),
+            std::mem::size_of::<SocketOptInt>() as libc::socklen_t,
+        )
+    };
+
+    if rc == 0 && got_prev && prev_mss > mss {
+        Some(prev_mss)
+    } else {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn try_restore_tcp_maxseg(stream: &TcpStream, mss: SocketOptInt) {
+    use std::os::unix::io::AsRawFd;
+
+    unsafe {
+        let _ = libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_MAXSEG,
+            (&mss as *const SocketOptInt).cast::<libc::c_void>(),
+            std::mem::size_of::<SocketOptInt>() as libc::socklen_t,
+        );
+    }
+}
+
+#[cfg(not(unix))]
+fn try_set_tcp_maxseg(_stream: &TcpStream, _mss: SocketOptInt) -> Option<SocketOptInt> {
+    None
+}
+
+#[cfg(not(unix))]
+fn try_restore_tcp_maxseg(_stream: &TcpStream, _mss: SocketOptInt) {}
+
+/// Plans contiguous byte-range writes and inter-segment delays for Stage 8 (`MicroPacedSniLead`):
+/// 1-byte ClientHello lead split (`[0..1]`), TLS header completion (`[1..5]`), 1-byte handshake
+/// type lead (`[5..6]`), pre-SNI body, micro-paced 1-byte SNI slices with a midpoint pause, and
+/// final tail remainder.
+fn plan_micro_paced_sni_lead_slices(
+    payload: &[u8],
+    ch_info: &ClientHelloInfo,
+) -> Vec<(usize, usize, Duration)> {
+    if payload.len() <= 6 {
+        return vec![(0, payload.len(), Duration::ZERO)];
+    }
+
+    let (sni_start, sni_end) = match (ch_info.sni_payload_offset, ch_info.sni_len) {
+        (Some(off), Some(len)) if len >= 1 => {
+            let start = 5usize.saturating_add(off).clamp(6, payload.len());
+            let end = start.saturating_add(len).clamp(start, payload.len());
+            (start, end)
+        }
+        _ => (6usize.min(payload.len()), payload.len().min(22)),
+    };
+
+    let mut plan = Vec::with_capacity(6 + sni_end.saturating_sub(sni_start));
+    // 1-byte ClientHello lead split (TLS content type 0x16 alone on segment 1)
+    plan.push((0, 1, Duration::from_millis(2)));
+    // Remaining 4 bytes of the 5-byte TLS record header
+    plan.push((1, 5, Duration::from_millis(2)));
+    // 1-byte ClientHello handshake type lead (0x01)
+    plan.push((5, 6, Duration::from_millis(3)));
+
+    if sni_start > 6 {
+        plan.push((6, sni_start, Duration::from_millis(2)));
+    }
+
+    let sni_total = sni_end.saturating_sub(sni_start);
+    let mid_idx = sni_total / 2;
+    for i in 0..sni_total {
+        let pos = sni_start + i;
+        let has_more = pos + 1 < payload.len();
+        let delay = if !has_more {
+            Duration::ZERO
+        } else if i == mid_idx {
+            Duration::from_millis(5)
+        } else {
+            Duration::from_millis(1)
+        };
+        plan.push((pos, pos + 1, delay));
+    }
+
+    if sni_end < payload.len() {
+        plan.push((sni_end, payload.len(), Duration::ZERO));
+    }
+
+    plan
+}
+
+/// Stage 8 (`MicroPacedSniLead`): single intact outer TLS record transmitted with a 1-byte
+/// ClientHello lead split, `TCP_NODELAY`, micro-paced 1-byte SNI slices, and best-effort low
+/// `TCP_MAXSEG` on Unix (restored immediately after the ClientHello flight completes).
+async fn write_micro_paced_sni_lead(
+    stream: &mut TcpStream,
+    payload: &[u8],
+    ch_info: &ClientHelloInfo,
+) -> Result<()> {
+    let _ = stream.set_nodelay(true);
+    let prev_mss = try_set_tcp_maxseg(stream, MICRO_PACED_TCP_MAXSEG);
+
+    let plan = plan_micro_paced_sni_lead_slices(payload, ch_info);
+    let write_res: Result<()> = async {
+        for (start, end, delay) in plan {
+            if start < end {
+                stream.write_all(&payload[start..end]).await?;
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+
+    if let Some(orig_mss) = prev_mss {
+        try_restore_tcp_maxseg(stream, orig_mss);
+    }
+    write_res
+}
+
+/// Splits a TLS ClientHello into 16+ RFC-compliant TLS Handshake (`0x16`) records distributed
+/// before, across, and after the SNI hostname, returning `(records, oob_after_record_idx)` where
+/// `oob_after_record_idx` is the record ending right at the SNI midpoint.
+fn split_tls_records_flood(
+    buf: &[u8],
+    info: &ClientHelloInfo,
+    fallback_split: usize,
+) -> Option<(Vec<Vec<u8>>, usize)> {
+    if buf.len() < info.record_total_len || info.record_total_len <= 22 {
+        return None;
+    }
+
+    let payload = &buf[5..info.record_total_len];
+    let max_cut = payload.len() - 1;
+    let mut cuts = Vec::with_capacity(28);
+
+    // 1. Pre-SNI flood: 4 single-byte handshake-header records + up to 10 tiny 2-byte lead
+    // records before SNI arrives so packet-capped DPI engines stop inspecting early.
+    let lead_limit = info
+        .sni_payload_offset
+        .unwrap_or(fallback_split.max(24))
+        .min(24)
+        .min(max_cut);
+    for pos in 1..=4usize {
+        if pos <= lead_limit {
+            cuts.push(pos);
+        }
+    }
+    let mut pos = 6usize;
+    while pos <= lead_limit {
+        cuts.push(pos);
+        pos += 2;
+    }
+
+    // 2. Across-SNI record splits, tracking the exact SNI midpoint cut for MSG_OOB injection.
+    let sni_mid = match (info.sni_payload_offset, info.sni_len) {
+        (Some(off), Some(len)) if len >= 4 => {
+            let mid = off.saturating_add(len / 2).clamp(1, max_cut);
+            cuts.push(off.clamp(1, max_cut));
+            cuts.push(off.saturating_add(1).clamp(1, max_cut));
+            cuts.push(off.saturating_add((len / 4).max(1)).clamp(1, max_cut));
+            cuts.push(mid);
+            cuts.push(
+                off.saturating_add((len * 3 / 4).max((len / 2) + 1))
+                    .clamp(1, max_cut),
+            );
+            cuts.push(off.saturating_add(len).clamp(1, max_cut));
+            mid
+        }
+        (Some(off), Some(len)) if len >= 2 => {
+            let mid = off.saturating_add(len / 2).clamp(1, max_cut);
+            cuts.push(off.clamp(1, max_cut));
+            cuts.push(mid);
+            cuts.push(off.saturating_add(len).clamp(1, max_cut));
+            mid
+        }
+        (Some(off), Some(len)) if len >= 1 => {
+            let mid = off.saturating_add(1).clamp(1, max_cut);
+            cuts.push(off.clamp(1, max_cut));
+            cuts.push(mid);
+            mid
+        }
+        _ => {
+            let mid = (payload.len() / 2).clamp(1, max_cut);
+            cuts.push(mid);
+            mid
+        }
+    };
+
+    // 3. Post-SNI record splits so trailing extensions and key shares are also fragmented.
+    let after_start = match (info.sni_payload_offset, info.sni_len) {
+        (Some(off), Some(len)) if len >= 1 => off.saturating_add(len).min(max_cut),
+        _ => (payload.len() / 2).min(max_cut),
+    };
+    if after_start < max_cut {
+        let rem = max_cut - after_start;
+        if rem >= 6 {
+            cuts.push(after_start.saturating_add(rem / 4).clamp(1, max_cut));
+            cuts.push(after_start.saturating_add(rem / 2).clamp(1, max_cut));
+            cuts.push(after_start.saturating_add((rem * 3) / 4).clamp(1, max_cut));
+        } else if rem >= 2 {
+            cuts.push(after_start.saturating_add(rem / 2).clamp(1, max_cut));
+        }
+    }
+
+    cuts.sort_unstable();
+    cuts.dedup();
+
+    // Guarantee at least 15 cuts (>= 16 TLS records) whenever payload length permits.
+    if cuts.len() < 15 {
+        let mut extra = Vec::new();
+        for candidate in 1..=max_cut {
+            if cuts.len() + extra.len() >= 15 {
+                break;
+            }
+            if cuts.binary_search(&candidate).is_err() {
+                extra.push(candidate);
+            }
+        }
+        cuts.extend(extra);
+        cuts.sort_unstable();
+    }
+
+    let trailing = &buf[info.record_total_len..];
+    let mut records = Vec::with_capacity(cuts.len() + 1);
+    let mut prev = 0usize;
+    let mut oob_rec_idx = None;
+
+    for cut in cuts.into_iter().chain(std::iter::once(payload.len())) {
+        if cut <= prev {
+            continue;
+        }
+        let slice = &payload[prev..cut];
+        let is_last = cut == payload.len();
+        let mut rec =
+            Vec::with_capacity(5 + slice.len() + if is_last { trailing.len() } else { 0 });
+        rec.extend_from_slice(&[
+            buf[0],
+            buf[1],
+            buf[2],
+            ((slice.len() >> 8) & 0xff) as u8,
+            (slice.len() & 0xff) as u8,
+        ]);
+        rec.extend_from_slice(slice);
+        if is_last && !trailing.is_empty() {
+            rec.extend_from_slice(trailing);
+        }
+        if cut == sni_mid {
+            oob_rec_idx = Some(records.len());
+        }
+        records.push(rec);
+        prev = cut;
+    }
+
+    if records.len() < 16 {
+        return None;
+    }
+    let mid_idx = oob_rec_idx
+        .filter(|&idx| idx + 1 < records.len())
+        .unwrap_or_else(|| records.len().saturating_sub(2));
+    Some((records, mid_idx))
+}
+
+/// Stage 9 (`TlsRecordFloodOob`): emits 16+ RFC-compliant TLS Handshake records split before,
+/// across, and after the SNI hostname and injects a 1-byte `MSG_OOB` urgent decoy right at the
+/// SNI midpoint record boundary.
+async fn write_tls_record_flood_oob(
+    stream: &mut TcpStream,
+    payload: &[u8],
+    ch_info: &ClientHelloInfo,
+    fallback_split: usize,
+) -> Result<()> {
+    let Some((records, oob_rec_idx)) = split_tls_records_flood(payload, ch_info, fallback_split)
+    else {
+        return write_multi_record_oob(stream, payload, ch_info, fallback_split).await;
+    };
+
+    let _ = stream.set_nodelay(true);
+    for (idx, rec) in records.iter().enumerate() {
+        stream.write_all(rec).await?;
+        if idx == oob_rec_idx {
+            send_with_oob(stream, b"a").await?;
+            tokio::time::sleep(Duration::from_millis(8)).await;
+        } else if idx + 1 < records.len() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+    Ok(())
+}
+
+/// Plans contiguous byte-range writes and delays for Stage 10 (`ReverseTlsHeaderSplit`):
+/// splits inside the 5-byte TLS record header (`[0x16, 0x03]` / `[ver_minor, len_hi, len_lo]`),
+/// splits at the SNI midpoint, and fragments the post-SNI tail with jittered segment sizes and
+/// delays seeded from the ClientHello Random bytes.
+fn plan_reverse_tls_header_split(
+    payload: &[u8],
+    ch_info: &ClientHelloInfo,
+) -> Vec<(usize, usize, Duration)> {
+    if payload.len() <= 6 {
+        return vec![(0, payload.len(), Duration::ZERO)];
+    }
+
+    let sni_mid = match (ch_info.sni_payload_offset, ch_info.sni_len) {
+        (Some(off), Some(len)) if len >= 2 => 5usize
+            .saturating_add(off)
+            .saturating_add(len / 2)
+            .clamp(6, payload.len() - 1),
+        (Some(off), Some(_)) => 5usize.saturating_add(off).clamp(6, payload.len() - 1),
+        _ => (5 + (payload.len().saturating_sub(5) / 2)).clamp(6, payload.len() - 1),
+    };
+    let sni_end = match (ch_info.sni_payload_offset, ch_info.sni_len) {
+        (Some(off), Some(len)) if len >= 1 => 5usize
+            .saturating_add(off)
+            .saturating_add(len)
+            .clamp(sni_mid, payload.len()),
+        _ => sni_mid.saturating_add(8).min(payload.len()),
+    };
+
+    let mut plan = Vec::with_capacity(9);
+    // Split inside the 5-byte TLS record header: [0x16, 0x03] then [ver_minor, len_hi, len_lo].
+    plan.push((0, 2, Duration::from_millis(5)));
+    plan.push((2, 5, Duration::from_millis(4)));
+    // Handshake body up through the first half of SNI, followed by a sharp midpoint pause.
+    plan.push((5, sni_mid, Duration::from_millis(12)));
+
+    if sni_end > sni_mid {
+        let sni_tail_delay = if sni_end < payload.len() {
+            Duration::from_millis(3)
+        } else {
+            Duration::ZERO
+        };
+        plan.push((sni_mid, sni_end, sni_tail_delay));
+    }
+
+    let tail_len = payload.len().saturating_sub(sni_end);
+    if tail_len == 0 {
+        return plan;
+    }
+
+    // Derive lightweight per-connection jitter from ClientHello Random (bytes 11..15) + length.
+    let mut seed: u32 = (payload.len() as u32).wrapping_mul(0x9E37_79B1);
+    if let Some(rnd) = payload.get(11..15) {
+        seed ^= u32::from_be_bytes([rnd[0], rnd[1], rnd[2], rnd[3]]);
+    }
+
+    if tail_len >= 24 {
+        let base_step = (tail_len / 4).max(1);
+        let jitter_span = (base_step / 2).max(1);
+        let mut cursor = sni_end;
+        for idx in 0..3usize {
+            let mix = seed.rotate_left((idx as u32) * 7) ^ (idx as u32).wrapping_mul(0x045d_9f3b);
+            let jitter_delta = (mix as usize) % jitter_span;
+            let mut next = cursor
+                .saturating_add(jitter_span)
+                .saturating_add(jitter_delta);
+            let max_next = payload.len().saturating_sub(3 - idx);
+            if next > max_next {
+                next = max_next;
+            }
+            if next > cursor {
+                let delay_ms = 1 + u64::from(mix % 6);
+                plan.push((cursor, next, Duration::from_millis(delay_ms)));
+                cursor = next;
+            }
+        }
+        if cursor < payload.len() {
+            plan.push((cursor, payload.len(), Duration::ZERO));
+        }
+    } else if tail_len >= 2 {
+        let mid = sni_end + (tail_len / 2);
+        let delay_ms = 2 + u64::from(seed % 5);
+        plan.push((sni_end, mid, Duration::from_millis(delay_ms)));
+        plan.push((mid, payload.len(), Duration::ZERO));
+    } else {
+        plan.push((sni_end, payload.len(), Duration::ZERO));
+    }
+
+    plan
+}
+
+/// Stage 10 (`ReverseTlsHeaderSplit`): sends a single intact outer TLS record split inside the
+/// 5-byte TLS record header (`[0x16, 0x03]` / `[ver_minor, len_hi, len_lo]`), followed by an
+/// SNI midpoint split and a jittered multi-segment tail.
+async fn write_reverse_tls_header_split(
+    stream: &mut TcpStream,
+    payload: &[u8],
+    ch_info: &ClientHelloInfo,
+) -> Result<()> {
+    let _ = stream.set_nodelay(true);
+    let plan = plan_reverse_tls_header_split(payload, ch_info);
+    for (start, end, delay) in plan {
+        if start < end {
+            stream.write_all(&payload[start..end]).await?;
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Stage 11 (`HybridMaxDesync`): combines 5-byte TLS record header splitting, deep multi-record
+/// fragmentation, `MSG_OOB` urgent decoy injection at the SNI midpoint boundary, and asymmetric
+/// inter-record delay cadence.
+async fn write_hybrid_max_desync(
+    stream: &mut TcpStream,
+    payload: &[u8],
+    ch_info: &ClientHelloInfo,
+    fallback_split: usize,
+) -> Result<()> {
+    let records = split_tls_records_deep(payload, ch_info, fallback_split)
+        .or_else(|| split_tls_records_multi(payload, ch_info, fallback_split));
+    let Some(records) = records else {
+        return write_oob_sni_split(stream, payload, ch_info).await;
+    };
+
+    let payload_len = ch_info.record_total_len.saturating_sub(5);
+    let sni_mid = match (ch_info.sni_payload_offset, ch_info.sni_len) {
+        (Some(off), Some(len)) if len >= 2 => off.saturating_add(len / 2),
+        (Some(off), Some(_)) => off,
+        _ => payload_len / 2,
+    };
+    let mut cum = 0usize;
+    let mut oob_rec_idx = records.len().saturating_sub(2);
+    for (idx, rec) in records.iter().enumerate() {
+        cum = cum.saturating_add(rec.len().saturating_sub(5));
+        if cum >= sni_mid && idx + 1 < records.len() {
+            oob_rec_idx = idx;
+            break;
+        }
+    }
+
+    let _ = stream.set_nodelay(true);
+    for (idx, rec) in records.iter().enumerate() {
+        if rec.is_empty() {
+            continue;
+        }
+        // Split the 5-byte TLS record header on the leading record and on the record immediately
+        // following the MSG_OOB decoy so stateful DPI engines lose framing twice.
+        if (idx == 0 || idx == oob_rec_idx + 1) && rec.len() > 5 {
+            stream.write_all(&rec[..2]).await?;
+            tokio::time::sleep(Duration::from_millis(if idx == 0 { 2 } else { 3 })).await;
+            stream.write_all(&rec[2..5]).await?;
+            tokio::time::sleep(Duration::from_millis(if idx == 0 { 5 } else { 3 })).await;
+            stream.write_all(&rec[5..]).await?;
+        } else {
+            stream.write_all(rec).await?;
+        }
+
+        if idx == oob_rec_idx {
+            send_with_oob(stream, b"a").await?;
+            tokio::time::sleep(Duration::from_millis(18)).await;
+        } else if idx + 1 < records.len() {
+            let pause_ms = match idx % 3 {
+                0 => 1,
+                1 => 4,
+                _ => 2,
+            };
+            tokio::time::sleep(Duration::from_millis(pause_ms)).await;
         }
     }
     Ok(())
@@ -4359,7 +4926,7 @@ mod tests {
         // Simulate Superonline/middlebox behavior per host with clean non-OOB stage order:
         // - Attempt 0 (Primary): hard-blocked via fake HTTP 302 block page
         // - Attempt 1 (FineFragment): succeeds with valid TLS ServerHello (0x16 0x03)
-        // Wait — to test intermediate TLS Alert 0x15 before a fast-quorum stage, verify
+        // Wait - to test intermediate TLS Alert 0x15 before a fast-quorum stage, verify
         // Attempt 0 (Primary) -> HTTP 302, Attempt 1 (FineFragment) -> TLS Alert,
         // Attempt 2 (DeepRecordStorm) -> TLS Alert, Attempt 3 (SlowSniSlice) -> TLS Alert,
         // Attempt 4 (OobSniDesync, fast quorum = 3) -> ServerHello!
@@ -6644,5 +7211,740 @@ mod tests {
             ]
         );
         dns_task.abort();
+    }
+
+    #[test]
+    fn stage_discriminants_labels_numbers_and_classification_cover_all_eleven_stages() {
+        let expected = [
+            (0u8, 1u8, LearnedStrategy::Primary, "ComboMultiRecord"),
+            (1, 2, LearnedStrategy::OobSniDesync, "OobSniDesync"),
+            (2, 3, LearnedStrategy::MultiRecordOob, "MultiRecordOob"),
+            (3, 4, LearnedStrategy::FineFragment, "FineFragment"),
+            (4, 5, LearnedStrategy::DeepRecordStorm, "DeepRecordStorm"),
+            (5, 6, LearnedStrategy::SlowSniSlice, "SlowSniSlice"),
+            (
+                6,
+                7,
+                LearnedStrategy::DirectPassthrough,
+                "DirectPassthrough",
+            ),
+            (
+                7,
+                8,
+                LearnedStrategy::MicroPacedSniLead,
+                "MicroPacedSniLead",
+            ),
+            (
+                8,
+                9,
+                LearnedStrategy::TlsRecordFloodOob,
+                "TlsRecordFloodOob",
+            ),
+            (
+                9,
+                10,
+                LearnedStrategy::ReverseTlsHeaderSplit,
+                "ReverseTlsHeaderSplit",
+            ),
+            (10, 11, LearnedStrategy::HybridMaxDesync, "HybridMaxDesync"),
+        ];
+
+        for (disc, num, variant, label) in expected {
+            assert_eq!(variant as u8, disc);
+            assert_eq!(LearnedStrategy::from_u8(disc), variant);
+            assert_eq!(variant.stage_number(), num);
+            assert_eq!(variant.label(), label);
+        }
+        assert_eq!(LearnedStrategy::from_u8(11), LearnedStrategy::Primary);
+        assert_eq!(LearnedStrategy::from_u8(255), LearnedStrategy::Primary);
+
+        assert_eq!(ALL_STAGES.len(), 11);
+        assert_eq!(
+            &ALL_STAGES[..7],
+            &[
+                LearnedStrategy::Primary,
+                LearnedStrategy::FineFragment,
+                LearnedStrategy::DeepRecordStorm,
+                LearnedStrategy::SlowSniSlice,
+                LearnedStrategy::OobSniDesync,
+                LearnedStrategy::MultiRecordOob,
+                LearnedStrategy::DirectPassthrough,
+            ]
+        );
+        assert_eq!(
+            &ALL_STAGES[7..],
+            &[
+                LearnedStrategy::MicroPacedSniLead,
+                LearnedStrategy::TlsRecordFloodOob,
+                LearnedStrategy::ReverseTlsHeaderSplit,
+                LearnedStrategy::HybridMaxDesync,
+            ]
+        );
+
+        assert!(!LearnedStrategy::MicroPacedSniLead.is_oob());
+        assert!(LearnedStrategy::TlsRecordFloodOob.is_oob());
+        assert!(!LearnedStrategy::ReverseTlsHeaderSplit.is_oob());
+        assert!(LearnedStrategy::HybridMaxDesync.is_oob());
+
+        assert!(LearnedStrategy::MicroPacedSniLead.is_clean_non_oob());
+        assert!(!LearnedStrategy::TlsRecordFloodOob.is_clean_non_oob());
+        assert!(LearnedStrategy::ReverseTlsHeaderSplit.is_clean_non_oob());
+        assert!(!LearnedStrategy::HybridMaxDesync.is_clean_non_oob());
+
+        for stage in [
+            LearnedStrategy::MicroPacedSniLead,
+            LearnedStrategy::TlsRecordFloodOob,
+            LearnedStrategy::ReverseTlsHeaderSplit,
+            LearnedStrategy::HybridMaxDesync,
+        ] {
+            assert!(!stage.allows_parent_wildcard());
+            assert_eq!(stage.promotion_quorum(), Some(SLOW_PROMOTION_QUORUM));
+        }
+
+        assert_eq!(
+            LearnedStrategy::MicroPacedSniLead.cache_ttl_secs(),
+            PERSISTED_CACHE_TTL_SECS
+        );
+        assert_eq!(
+            LearnedStrategy::ReverseTlsHeaderSplit.cache_ttl_secs(),
+            PERSISTED_CACHE_TTL_SECS
+        );
+        assert_eq!(
+            LearnedStrategy::TlsRecordFloodOob.cache_ttl_secs(),
+            OOB_CACHE_TTL_SECS
+        );
+        assert_eq!(
+            LearnedStrategy::HybridMaxDesync.cache_ttl_secs(),
+            OOB_CACHE_TTL_SECS
+        );
+
+        assert!(!LearnedStrategy::is_valid_persisted_global_stage(0));
+        assert!(!LearnedStrategy::is_valid_persisted_global_stage(6));
+        assert!(!LearnedStrategy::is_valid_persisted_global_stage(11));
+        assert!(!LearnedStrategy::is_valid_persisted_global_stage(255));
+        for raw in (1..=5).chain(7..=10) {
+            assert!(LearnedStrategy::is_valid_persisted_global_stage(raw));
+        }
+    }
+
+    #[tokio::test]
+    async fn stage8_micro_paced_sni_lead_splits_lead_and_sni_stream_safely() {
+        let ch = build_synthetic_client_hello("discord.com", 256);
+        let ch_info = parse_client_hello(&ch).unwrap();
+        let sni_start = 5 + ch_info.sni_payload_offset.unwrap();
+        let sni_len = ch_info.sni_len.unwrap();
+        let sni_end = sni_start + sni_len;
+
+        let plan = plan_micro_paced_sni_lead_slices(&ch, &ch_info);
+        assert_eq!((plan[0].0, plan[0].1), (0, 1));
+        assert_eq!((plan[1].0, plan[1].1), (1, 5));
+        assert_eq!((plan[2].0, plan[2].1), (5, 6));
+
+        let mut cursor = 0usize;
+        let mut sni_single_byte_slices = 0usize;
+        let mut reassembled = Vec::with_capacity(ch.len());
+        for &(start, end, _) in &plan {
+            assert_eq!(start, cursor);
+            assert!(end > start && end <= ch.len());
+            if start >= sni_start && end <= sni_end {
+                assert_eq!(end - start, 1, "SNI bytes must be micro-paced 1 byte at a time");
+                sni_single_byte_slices += 1;
+            }
+            reassembled.extend_from_slice(&ch[start..end]);
+            cursor = end;
+        }
+        assert_eq!(cursor, ch.len());
+        assert_eq!(sni_single_byte_slices, sni_len);
+        assert_eq!(reassembled, ch);
+
+        // Edge case: tiny payload and large Post-Quantum ClientHello both reassemble cleanly.
+        let tiny = [0x16u8, 0x03, 0x01, 0x00, 0x01, 0x00];
+        let tiny_plan = plan_micro_paced_sni_lead_slices(&tiny, &ch_info);
+        assert_eq!(tiny_plan, vec![(0, tiny.len(), Duration::ZERO)]);
+
+        let pq_ch = build_synthetic_client_hello("pq.micro-lead.example", 1800);
+        let pq_info = parse_client_hello(&pq_ch).unwrap();
+        let pq_plan = plan_micro_paced_sni_lead_slices(&pq_ch, &pq_info);
+        let mut pq_out = Vec::with_capacity(pq_ch.len());
+        for (start, end, _) in pq_plan {
+            pq_out.extend_from_slice(&pq_ch[start..end]);
+        }
+        assert_eq!(pq_out, pq_ch);
+
+        // End-to-end TCP stream delivery must preserve the exact ClientHello byte stream.
+        let ctx = test_engine_context();
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = upstream.accept().await.unwrap();
+            let mut received = Vec::new();
+            sock.read_to_end(&mut received).await.unwrap();
+            received
+        });
+
+        let mut remote = TcpStream::connect(upstream_addr).await.unwrap();
+        ctx.write_tls_flight(&mut remote, &ch, &ch_info, LearnedStrategy::MicroPacedSniLead)
+            .await
+            .unwrap();
+        drop(remote);
+
+        let received = server.await.unwrap();
+        assert_eq!(received, ch);
+    }
+
+    #[tokio::test]
+    async fn stage9_tls_record_flood_oob_emits_sixteen_plus_records_and_strips_oob_decoy() {
+        for (host, padding) in [
+            ("discord.com", 256usize),
+            ("discord.com", 0usize),
+            ("chrome.pq-flood.example", 1800usize),
+        ] {
+            let ch = build_synthetic_client_hello(host, padding);
+            let ch_info = parse_client_hello(&ch).unwrap();
+            let (records, oob_idx) = split_tls_records_flood(&ch, &ch_info, 10)
+                .expect("flood splitter must succeed on valid ClientHello");
+
+            assert!(
+                records.len() >= 16,
+                "expected 16+ TLS records for {host} (padding={padding}), got {}",
+                records.len()
+            );
+            assert!(oob_idx > 0 && oob_idx + 1 < records.len());
+
+            let sni_off = ch_info.sni_payload_offset.unwrap();
+            let sni_end = sni_off + ch_info.sni_len.unwrap();
+            let mut has_pre_sni = false;
+            let mut has_across_sni = false;
+            let mut has_post_sni = false;
+            let mut payload_pos = 0usize;
+            let mut reassembled = Vec::with_capacity(ch.len() - 5);
+
+            for rec in &records {
+                assert!(rec.len() > 5);
+                assert_eq!(rec[0], 0x16);
+                assert_eq!(rec[1], 0x03);
+                let rlen = u16::from_be_bytes([rec[3], rec[4]]) as usize;
+                assert_eq!(rec.len(), 5 + rlen);
+                let body = &rec[5..];
+                assert!(
+                    !body.windows(host.len()).any(|w| w == host.as_bytes()),
+                    "no single flood record may contain intact SNI {host}"
+                );
+                let rec_end = payload_pos + rlen;
+                if rec_end <= sni_off {
+                    has_pre_sni = true;
+                } else if payload_pos < sni_end && rec_end > sni_off {
+                    has_across_sni = true;
+                } else if payload_pos >= sni_end {
+                    has_post_sni = true;
+                }
+                reassembled.extend_from_slice(body);
+                payload_pos = rec_end;
+            }
+
+            assert!(has_pre_sni);
+            assert!(has_across_sni);
+            if padding > 0 {
+                assert!(has_post_sni);
+            }
+            assert_eq!(reassembled, ch[5..]);
+        }
+
+        // End-to-end TCP stream delivery with MSG_OOB urgent decoy stripped by peer stack.
+        let ctx = test_engine_context();
+        let ch = build_synthetic_client_hello("discord.com", 256);
+        let ch_info = parse_client_hello(&ch).unwrap();
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = upstream.accept().await.unwrap();
+            let mut received = Vec::new();
+            sock.read_to_end(&mut received).await.unwrap();
+            received
+        });
+
+        let mut remote = TcpStream::connect(upstream_addr).await.unwrap();
+        ctx.write_tls_flight(&mut remote, &ch, &ch_info, LearnedStrategy::TlsRecordFloodOob)
+            .await
+            .unwrap();
+        drop(remote);
+
+        let received = server.await.unwrap();
+        let mut pos = 0usize;
+        let mut record_count = 0usize;
+        let mut reassembled = Vec::new();
+        while pos < received.len() {
+            assert_eq!(received[pos], 0x16);
+            assert_eq!(received[pos + 1], 0x03);
+            let rlen = u16::from_be_bytes([received[pos + 3], received[pos + 4]]) as usize;
+            let body = &received[pos + 5..pos + 5 + rlen];
+            assert!(!body.windows(11).any(|w| w == b"discord.com"));
+            reassembled.extend_from_slice(body);
+            pos += 5 + rlen;
+            record_count += 1;
+        }
+        assert!(record_count >= 16);
+        assert_eq!(reassembled, ch[5..]);
+    }
+
+    #[tokio::test]
+    async fn stage10_reverse_tls_header_split_breaks_five_byte_header_and_jitters_tail() {
+        let ch = build_synthetic_client_hello("discord.com", 256);
+        let ch_info = parse_client_hello(&ch).unwrap();
+        let sni_mid = 5 + ch_info.sni_payload_offset.unwrap() + (ch_info.sni_len.unwrap() / 2);
+
+        let plan = plan_reverse_tls_header_split(&ch, &ch_info);
+        // Header split: [0x16, 0x03] then [0x01, len_hi, len_lo]
+        assert_eq!((plan[0].0, plan[0].1), (0, 2));
+        assert_eq!(&ch[plan[0].0..plan[0].1], &[0x16, 0x03]);
+        assert_eq!((plan[1].0, plan[1].1), (2, 5));
+        assert_eq!(ch[plan[1].0], 0x01);
+        // Next segment splits right at SNI midpoint
+        assert_eq!((plan[2].0, plan[2].1), (5, sni_mid));
+        // Tail is further fragmented into jittered segments
+        assert!(plan.len() >= 7);
+
+        let mut cursor = 0usize;
+        let mut reassembled = Vec::with_capacity(ch.len());
+        for (idx, &(start, end, delay)) in plan.iter().enumerate() {
+            assert_eq!(start, cursor);
+            assert!(end > start && end <= ch.len());
+            if idx + 1 < plan.len() {
+                assert!(!delay.is_zero());
+            } else {
+                assert!(delay.is_zero());
+            }
+            reassembled.extend_from_slice(&ch[start..end]);
+            cursor = end;
+        }
+        assert_eq!(cursor, ch.len());
+        assert_eq!(reassembled, ch);
+
+        let ctx = test_engine_context();
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = upstream.accept().await.unwrap();
+            let mut received = Vec::new();
+            sock.read_to_end(&mut received).await.unwrap();
+            received
+        });
+
+        let mut remote = TcpStream::connect(upstream_addr).await.unwrap();
+        ctx.write_tls_flight(
+            &mut remote,
+            &ch,
+            &ch_info,
+            LearnedStrategy::ReverseTlsHeaderSplit,
+        )
+        .await
+        .unwrap();
+        drop(remote);
+
+        let received = server.await.unwrap();
+        assert_eq!(received, ch);
+    }
+
+    #[tokio::test]
+    async fn stage11_hybrid_max_desync_and_coalesced_trailing_bytes_across_stages_eight_to_eleven() {
+        let ctx = test_engine_context();
+
+        // Subtest A: Stage 11 HybridMaxDesync stream safety for standard and PQ ClientHellos.
+        for (host, padding) in [
+            ("discord.com", 256usize),
+            ("pq.hybrid-max.example", 1800usize),
+        ] {
+            let ch = build_synthetic_client_hello(host, padding);
+            let ch_info = parse_client_hello(&ch).unwrap();
+            let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let upstream_addr = upstream.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = upstream.accept().await.unwrap();
+                let mut received = Vec::new();
+                sock.read_to_end(&mut received).await.unwrap();
+                received
+            });
+
+            let mut remote = TcpStream::connect(upstream_addr).await.unwrap();
+            ctx.write_tls_flight(&mut remote, &ch, &ch_info, LearnedStrategy::HybridMaxDesync)
+                .await
+                .unwrap();
+            drop(remote);
+
+            let received = server.await.unwrap();
+            let mut pos = 0usize;
+            let mut record_count = 0usize;
+            let mut reassembled = Vec::new();
+            while pos < received.len() {
+                assert_eq!(received[pos], 0x16);
+                assert_eq!(received[pos + 1], 0x03);
+                let rlen = u16::from_be_bytes([received[pos + 3], received[pos + 4]]) as usize;
+                let body = &received[pos + 5..pos + 5 + rlen];
+                assert!(!body.windows(host.len()).any(|w| w == host.as_bytes()));
+                reassembled.extend_from_slice(body);
+                pos += 5 + rlen;
+                record_count += 1;
+            }
+            assert!(record_count >= 12);
+            assert_eq!(reassembled, ch[5..]);
+        }
+
+        // Subtest B: All 4 new stages preserve coalesced trailing TLS 1.3 ChangeCipherSpec bytes.
+        let ch = build_synthetic_client_hello("ccs.stages-8-11.example", 256);
+        let ch_info = parse_client_hello(&ch).unwrap();
+        let expected_ch_payload = ch[5..].to_vec();
+        let trailing_ccs = vec![0x14, 0x03, 0x03, 0x00, 0x01, 0x01];
+        let mut coalesced = ch.clone();
+        coalesced.extend_from_slice(&trailing_ccs);
+
+        for stage in [
+            LearnedStrategy::MicroPacedSniLead,
+            LearnedStrategy::TlsRecordFloodOob,
+            LearnedStrategy::ReverseTlsHeaderSplit,
+            LearnedStrategy::HybridMaxDesync,
+        ] {
+            let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let upstream_addr = upstream.local_addr().unwrap();
+            let exp_payload = expected_ch_payload.clone();
+            let exp_ccs = trailing_ccs.clone();
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = upstream.accept().await.unwrap();
+                let mut reassembled = Vec::with_capacity(exp_payload.len());
+                while reassembled.len() < exp_payload.len() {
+                    let mut hdr = [0u8; 5];
+                    sock.read_exact(&mut hdr).await.unwrap();
+                    assert_eq!(hdr[0], 0x16);
+                    let rlen = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
+                    let mut body = vec![0u8; rlen];
+                    sock.read_exact(&mut body).await.unwrap();
+                    reassembled.extend_from_slice(&body);
+                }
+                assert_eq!(reassembled, exp_payload);
+                let mut got_ccs = vec![0u8; exp_ccs.len()];
+                sock.read_exact(&mut got_ccs).await.unwrap();
+                assert_eq!(got_ccs, exp_ccs);
+            });
+
+            let mut remote = TcpStream::connect(upstream_addr).await.unwrap();
+            ctx.write_tls_flight(&mut remote, &coalesced, &ch_info, stage)
+                .await
+                .unwrap();
+            drop(remote);
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn stages_one_to_seven_never_touch_stages_eight_to_eleven_and_escalation_reaches_stage_eleven()
+    {
+        async fn run_escalation_case(
+            host: &str,
+            pattern: &str,
+            accept_attempt_idx: usize,
+            expected_stage: LearnedStrategy,
+        ) {
+            let config = RuntimeConfig {
+                system_proxy: false,
+                chunk_size: 10,
+                patterns: vec![pattern.to_string()],
+                ..RuntimeConfig::default()
+            };
+            let ctx = EngineContext::new(config).unwrap();
+            let ch = build_synthetic_client_hello(host, 256);
+
+            let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let upstream_addr = upstream.local_addr().unwrap();
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let attempts_srv = Arc::clone(&attempts);
+
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = upstream.accept().await else {
+                        break;
+                    };
+                    let step = attempts_srv.fetch_add(1, Ordering::SeqCst);
+                    tokio::spawn(async move {
+                        let mut hdr = [0u8; 5];
+                        if sock.read_exact(&mut hdr).await.is_err() {
+                            return;
+                        }
+                        let rlen = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
+                        let mut body = vec![0u8; rlen];
+                        let _ = sock.read_exact(&mut body).await;
+
+                        if step == accept_attempt_idx {
+                            let _ = sock
+                                .write_all(&[
+                                    0x16, 0x03, 0x03, 0x00, 0x05, b'S', b'T', b'G', b'O', b'K',
+                                ])
+                                .await;
+                        } else {
+                            let _ = sock
+                                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x2f])
+                                .await;
+                        }
+                        let _ = sock.shutdown().await;
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(1),
+                            tokio::io::copy(&mut sock, &mut tokio::io::sink()),
+                        )
+                        .await;
+                    });
+                }
+            });
+
+            let (mut app_side, mut tun_side) = tokio::io::duplex(8192);
+            let reader = tokio::spawn(async move {
+                let mut reply = [0u8; 10];
+                app_side.read_exact(&mut reply).await.unwrap();
+                reply
+            });
+
+            let initial_remote = TcpStream::connect(upstream_addr).await.unwrap();
+            let _established = ctx
+                .establish_initial_flight(
+                    &mut tun_side,
+                    initial_remote,
+                    &ch,
+                    Some(host),
+                    upstream_addr,
+                )
+                .await
+                .unwrap();
+
+            let reply = reader.await.unwrap();
+            assert_eq!(
+                &reply,
+                &[0x16, 0x03, 0x03, 0x00, 0x05, b'S', b'T', b'G', b'O', b'K']
+            );
+            assert_eq!(attempts.load(Ordering::SeqCst), accept_attempt_idx + 1);
+            assert_eq!(
+                ctx.adaptive_cache.read().await.get(host).copied(),
+                Some(expected_stage)
+            );
+        }
+
+        // Host succeeding on Stage 7 (DirectPassthrough, attempt index 6) never touches stages 8..11.
+        run_escalation_case(
+            "ok.stage7-stop.example",
+            "stage7-stop\\.example$",
+            6,
+            LearnedStrategy::DirectPassthrough,
+        )
+        .await;
+
+        // Host blocked across all 7 baseline stages recovers on Stage 8 (MicroPacedSniLead, index 7).
+        run_escalation_case(
+            "hard.stage8-hit.example",
+            "stage8-hit\\.example$",
+            7,
+            LearnedStrategy::MicroPacedSniLead,
+        )
+        .await;
+
+        // Host blocked across stages 1..10 escalates cleanly to Stage 11 (HybridMaxDesync, index 10).
+        run_escalation_case(
+            "extreme.stage11-hit.example",
+            "stage11-hit\\.example$",
+            10,
+            LearnedStrategy::HybridMaxDesync,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn persisted_cache_preserves_legacy_v066_format_and_roundtrips_stages_eight_to_eleven() {
+        let tmp = TempCacheDir::new("v066-compat-and-v070-stages");
+        let now = unix_now_secs();
+
+        // 1. Legacy v0.6.6 cache (version=2, discriminants 0..=6) deserializes identically.
+        let legacy_file_primary = tmp.file("v066-primary.json");
+        let legacy_json_primary = format!(
+            r#"{{
+                "version": 2,
+                "global_isp_stage": 0,
+                "global_isp_stage_updated_at": 0,
+                "entries": [
+                    {{"host": "h1.v066.example", "stage": 1, "updated_at": {now}}},
+                    {{"host": "h2.v066.example", "stage": 2, "updated_at": {now}}},
+                    {{"host": "h3.v066.example", "stage": 3, "updated_at": {now}}},
+                    {{"host": "h4.v066.example", "stage": 4, "updated_at": {now}}},
+                    {{"host": "h5.v066.example", "stage": 5, "updated_at": {now}}},
+                    {{"host": "h6.v066.example", "stage": 6, "updated_at": {now}}}
+                ]
+            }}"#
+        );
+        std::fs::write(&legacy_file_primary, legacy_json_primary).unwrap();
+
+        let ctx_legacy = test_engine_context();
+        assert_eq!(ctx_legacy.load_persisted_cache(&legacy_file_primary).await, 6);
+        assert_eq!(ctx_legacy.preferred_stage(), LearnedStrategy::Primary);
+        {
+            let guard = ctx_legacy.adaptive_cache.read().await;
+            assert_eq!(
+                guard.get("h1.v066.example").copied(),
+                Some(LearnedStrategy::OobSniDesync)
+            );
+            assert_eq!(
+                guard.get("h2.v066.example").copied(),
+                Some(LearnedStrategy::MultiRecordOob)
+            );
+            assert_eq!(
+                guard.get("h3.v066.example").copied(),
+                Some(LearnedStrategy::FineFragment)
+            );
+            assert_eq!(
+                guard.get("h4.v066.example").copied(),
+                Some(LearnedStrategy::DeepRecordStorm)
+            );
+            assert_eq!(
+                guard.get("h5.v066.example").copied(),
+                Some(LearnedStrategy::SlowSniSlice)
+            );
+            assert_eq!(
+                guard.get("h6.v066.example").copied(),
+                Some(LearnedStrategy::DirectPassthrough)
+            );
+        }
+
+        // Legacy v0.6.6 cache with promoted global_isp_stage=2 and Primary (0) override.
+        let legacy_file_promoted = tmp.file("v066-promoted.json");
+        let legacy_json_promoted = format!(
+            r#"{{
+                "version": 2,
+                "global_isp_stage": 2,
+                "global_isp_stage_updated_at": {now},
+                "entries": [
+                    {{"host": "h0.v066.example", "stage": 0, "updated_at": {now}}}
+                ]
+            }}"#
+        );
+        std::fs::write(&legacy_file_promoted, legacy_json_promoted).unwrap();
+
+        let ctx_legacy_promoted = test_engine_context();
+        assert_eq!(
+            ctx_legacy_promoted
+                .load_persisted_cache(&legacy_file_promoted)
+                .await,
+            1
+        );
+        assert_eq!(
+            ctx_legacy_promoted.preferred_stage(),
+            LearnedStrategy::MultiRecordOob
+        );
+        assert_eq!(
+            ctx_legacy_promoted
+                .adaptive_cache
+                .read()
+                .await
+                .get("h0.v066.example")
+                .copied(),
+            Some(LearnedStrategy::Primary)
+        );
+
+        // 2. Stages 8..11 (discriminants 7..=10) roundtrip through save + load including global promotion.
+        let v070_file = tmp.file("v070-stages.json");
+        let ctx_save = test_engine_context();
+        {
+            let mut guard = ctx_save.adaptive_cache.write().await;
+            guard.insert(
+                "s8.v070.example".to_string(),
+                LearnedStrategy::MicroPacedSniLead,
+            );
+            guard.insert(
+                "s9.v070.example".to_string(),
+                LearnedStrategy::TlsRecordFloodOob,
+            );
+            guard.insert(
+                "s10.v070.example".to_string(),
+                LearnedStrategy::ReverseTlsHeaderSplit,
+            );
+            // Redundant entry matching global_isp_stage=HybridMaxDesync (10) is pruned on load.
+            guard.insert(
+                "s11.v070.example".to_string(),
+                LearnedStrategy::HybridMaxDesync,
+            );
+        }
+        ctx_save
+            .preferred_isp_stage_updated_at
+            .store(now, Ordering::Release);
+        ctx_save
+            .preferred_isp_stage
+            .store(LearnedStrategy::HybridMaxDesync as u8, Ordering::Release);
+        ctx_save.save_persisted_cache(&v070_file).await.unwrap();
+
+        let ctx_reload = test_engine_context();
+        assert_eq!(ctx_reload.load_persisted_cache(&v070_file).await, 3);
+        assert_eq!(ctx_reload.preferred_stage(), LearnedStrategy::HybridMaxDesync);
+        {
+            let guard = ctx_reload.adaptive_cache.read().await;
+            assert_eq!(
+                guard.get("s8.v070.example").copied(),
+                Some(LearnedStrategy::MicroPacedSniLead)
+            );
+            assert_eq!(
+                guard.get("s9.v070.example").copied(),
+                Some(LearnedStrategy::TlsRecordFloodOob)
+            );
+            assert_eq!(
+                guard.get("s10.v070.example").copied(),
+                Some(LearnedStrategy::ReverseTlsHeaderSplit)
+            );
+            assert_eq!(guard.get("s11.v070.example").copied(), None);
+        }
+
+        // 3. TTL enforcement (4h OOB TTL on stages 9 & 11 vs 7d TTL on stages 8 & 10) and
+        //    safe rejection of unknown future discriminants (>= 11).
+        let ttl_file = tmp.file("v070-ttl.json");
+        let past_oob_ttl = now.saturating_sub(OOB_CACHE_TTL_SECS + 60);
+        let ttl_payload = PersistedAdaptiveCache {
+            version: PERSISTED_CACHE_VERSION,
+            global_isp_stage: 11, // out-of-range -> must safely reset to Primary
+            global_isp_stage_updated_at: now,
+            entries: vec![
+                PersistedHostEntry {
+                    host: "keep-s8.example".to_string(),
+                    stage: LearnedStrategy::MicroPacedSniLead as u8,
+                    updated_at: past_oob_ttl,
+                },
+                PersistedHostEntry {
+                    host: "prune-s9-oob.example".to_string(),
+                    stage: LearnedStrategy::TlsRecordFloodOob as u8,
+                    updated_at: past_oob_ttl,
+                },
+                PersistedHostEntry {
+                    host: "keep-s10.example".to_string(),
+                    stage: LearnedStrategy::ReverseTlsHeaderSplit as u8,
+                    updated_at: past_oob_ttl,
+                },
+                PersistedHostEntry {
+                    host: "prune-s11-oob.example".to_string(),
+                    stage: LearnedStrategy::HybridMaxDesync as u8,
+                    updated_at: past_oob_ttl,
+                },
+                PersistedHostEntry {
+                    host: "invalid-future.example".to_string(),
+                    stage: 11,
+                    updated_at: now,
+                },
+            ],
+        };
+        std::fs::write(&ttl_file, serde_json::to_vec(&ttl_payload).unwrap()).unwrap();
+
+        let ctx_ttl = test_engine_context();
+        assert_eq!(ctx_ttl.load_persisted_cache(&ttl_file).await, 2);
+        assert_eq!(ctx_ttl.preferred_stage(), LearnedStrategy::Primary);
+        let guard = ctx_ttl.adaptive_cache.read().await;
+        assert_eq!(
+            guard.get("keep-s8.example").copied(),
+            Some(LearnedStrategy::MicroPacedSniLead)
+        );
+        assert_eq!(
+            guard.get("keep-s10.example").copied(),
+            Some(LearnedStrategy::ReverseTlsHeaderSplit)
+        );
+        assert_eq!(guard.get("prune-s9-oob.example").copied(), None);
+        assert_eq!(guard.get("prune-s11-oob.example").copied(), None);
+        assert_eq!(guard.get("invalid-future.example").copied(), None);
     }
 }

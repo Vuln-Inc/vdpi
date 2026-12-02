@@ -12,8 +12,9 @@ use vdpi_core::dns::{
 #[cfg(any(target_os = "windows", test))]
 use crate::models::{LiveTelemetryDto, WintunStatusDto};
 use crate::models::{
-    CliVersionRelationDto, DesktopStatusSnapshotDto, DiagStatusDto, DiagnosticCheckItemDto,
-    DiagnosticsReportDto, EngineModeDto, ServiceStateDto, SplitTunnelModeDto,
+    AutoProbeHostResultDto, AutoProbeReportDto, CliVersionRelationDto, DesktopStatusSnapshotDto,
+    DiagStatusDto, DiagnosticCheckItemDto, DiagnosticsReportDto, EngineModeDto, ServiceStateDto,
+    SplitTunnelModeDto,
 };
 
 const DIAG_TIMEOUT: Duration = Duration::from_secs(5);
@@ -34,6 +35,7 @@ const DIAGNOSTICS_USER_AGENT: &str = concat!("vdpi-desktop/", env!("CARGO_PKG_VE
 enum HttpProbePath {
     Proxy(SocketAddr),
     Tun,
+    Packet,
     DirectNonLoopbackProxy,
     Direct,
 }
@@ -43,6 +45,7 @@ impl HttpProbePath {
         match self {
             Self::Proxy(addr) => format!("Via local proxy {addr}"),
             Self::Tun => "Via active TUN engine".to_string(),
+            Self::Packet => "Via active Packet engine".to_string(),
             Self::DirectNonLoopbackProxy => {
                 "Direct (Proxy engine bound to non-loopback address - anti-DPI bypass not tested)"
                     .to_string()
@@ -207,6 +210,7 @@ fn engine_label(engine: EngineModeDto) -> &'static str {
     match engine {
         EngineModeDto::Tun => "TUN",
         EngineModeDto::Proxy => "Proxy",
+        EngineModeDto::Packet => "Packet",
     }
 }
 
@@ -272,6 +276,7 @@ fn resolve_http_probe_path(status: &DesktopStatusSnapshotDto) -> HttpProbePath {
             }
         }
         Some(live) if live.engine == EngineModeDto::Tun => HttpProbePath::Tun,
+        Some(live) if live.engine == EngineModeDto::Packet => HttpProbePath::Packet,
         _ => HttpProbePath::Direct,
     }
 }
@@ -475,8 +480,11 @@ fn evaluate_wintun_check(
         let tun_active = live.is_some_and(|l| l.running && l.engine == EngineModeDto::Tun);
         let runtime_note = if tun_active {
             None
-        } else if live.is_some_and(|l| l.running) {
-            Some("Proxy mode active - TUN adapter load not tested".to_string())
+        } else if let Some(active) = live.filter(|l| l.running) {
+            Some(format!(
+                "{} mode active - TUN adapter load not tested",
+                engine_label(active.engine)
+            ))
         } else {
             Some("Service not running - driver load and adapter creation not tested".to_string())
         };
@@ -717,6 +725,7 @@ fn build_http_probe_client(path: &HttpProbePath) -> Result<reqwest::Client, Stri
             builder.proxy(proxy)
         }
         HttpProbePath::Tun
+        | HttpProbePath::Packet
         | HttpProbePath::DirectNonLoopbackProxy
         | HttpProbePath::Direct => builder.no_proxy(),
     };
@@ -883,6 +892,7 @@ fn evaluate_service_hygiene_check(status: &DesktopStatusSnapshotDto) -> Diagnost
                     )
                 }
             }
+            EngineModeDto::Packet => "Packet active".to_string(),
         };
 
         let mut parts: Vec<String> = Vec::new();
@@ -1689,6 +1699,317 @@ fn build_diagnostics_report(
     }
 }
 
+// ============================================================================
+// 5-Second ISP Auto-Probe (sidecar `vdpi probe --json` with bounded fallback)
+// ============================================================================
+
+const AUTO_PROBE_SIDECAR_TIMEOUT_SECS: u64 = 10;
+const AUTO_PROBE_OUTER_TIMEOUT: Duration = Duration::from_secs(12);
+const AUTO_PROBE_FALLBACK_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn extract_json_object(raw: &str) -> Option<&str> {
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    (end >= start).then_some(&raw[start..=end])
+}
+
+fn json_str_field<'a>(obj: &'a serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|k| obj.get(*k).and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn json_bool_field(obj: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<bool> {
+    keys.iter()
+        .find_map(|k| obj.get(*k).and_then(serde_json::Value::as_bool))
+}
+
+fn json_u64_field(obj: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .find_map(|k| obj.get(*k).and_then(serde_json::Value::as_u64))
+}
+
+fn parse_engine_mode_tag(raw: &str) -> Option<EngineModeDto> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "tun" => Some(EngineModeDto::Tun),
+        "proxy" => Some(EngineModeDto::Proxy),
+        "packet" => Some(EngineModeDto::Packet),
+        _ => None,
+    }
+}
+
+fn parse_auto_probe_json(
+    raw: &str,
+    fallback_ran_at_ms: u64,
+    fallback_elapsed_ms: u64,
+) -> Option<AutoProbeReportDto> {
+    let slice = extract_json_object(raw)?;
+    let value: serde_json::Value = serde_json::from_str(slice).ok()?;
+    let obj = value.as_object()?;
+
+    let hosts_arr = obj
+        .get("hosts")
+        .or_else(|| obj.get("results"))
+        .or_else(|| obj.get("checks"))
+        .and_then(serde_json::Value::as_array);
+
+    let mut hosts = Vec::new();
+    if let Some(items) = hosts_arr {
+        for item in items {
+            let Some(hobj) = item.as_object() else {
+                continue;
+            };
+            let host = json_str_field(hobj, &["host", "target", "name"])
+                .map(|s| sanitize_single_line(&redact_urls_in_text(s)))
+                .unwrap_or_default();
+            if host.is_empty() {
+                continue;
+            }
+            let direct_ok = json_bool_field(
+                hobj,
+                &["directOk", "direct_ok", "directPassed", "direct_passed"],
+            )
+            .unwrap_or(false);
+            let desync_ok = json_bool_field(
+                hobj,
+                &[
+                    "desyncOk",
+                    "desync_ok",
+                    "desyncPassed",
+                    "desync_passed",
+                    "passed",
+                ],
+            )
+            .unwrap_or(direct_ok);
+            let best_stage = json_str_field(
+                hobj,
+                &[
+                    "bestStage",
+                    "best_stage",
+                    "winningStage",
+                    "winning_stage",
+                    "stage",
+                ],
+            )
+            .map(|s| sanitize_single_line(&redact_urls_in_text(s)));
+            let latency_ms = json_u64_field(hobj, &["latencyMs", "latency_ms"]);
+            let detail = json_str_field(hobj, &["detail", "message", "error"])
+                .map(|s| sanitize_single_line(&redact_urls_in_text(s)))
+                .unwrap_or_else(|| {
+                    if desync_ok && !direct_ok {
+                        "Blocked directly; reachable with DPI desync".to_string()
+                    } else if direct_ok {
+                        "Reachable directly".to_string()
+                    } else {
+                        "Probe failed".to_string()
+                    }
+                });
+            hosts.push(AutoProbeHostResultDto {
+                host,
+                direct_ok,
+                desync_ok,
+                best_stage,
+                latency_ms,
+                detail,
+            });
+        }
+    }
+
+    let dpi_detected = json_bool_field(obj, &["dpiDetected", "dpi_detected"])
+        .unwrap_or_else(|| hosts.iter().any(|h| !h.direct_ok));
+    let dns_poisoned = json_bool_field(obj, &["dnsPoisoned", "dns_poisoned"]).unwrap_or(false);
+    let recommended_engine = json_str_field(
+        obj,
+        &["recommendedEngine", "recommended_engine", "engine"],
+    )
+    .and_then(parse_engine_mode_tag)
+    .unwrap_or(EngineModeDto::Tun);
+    let recommended_mode = json_str_field(
+        obj,
+        &[
+            "recommendedMode",
+            "recommended_mode",
+            "recommendedStrategy",
+            "recommended_strategy",
+            "bestStage",
+            "best_stage",
+        ],
+    )
+    .map(|s| sanitize_single_line(&redact_urls_in_text(s)));
+    let ran_at_ms =
+        json_u64_field(obj, &["ranAtMs", "ran_at_ms"]).unwrap_or(fallback_ran_at_ms);
+    let elapsed_ms = json_u64_field(
+        obj,
+        &["elapsedMs", "elapsed_ms", "durationMs", "duration_ms"],
+    )
+    .unwrap_or(fallback_elapsed_ms);
+
+    let summary = json_str_field(obj, &["summary", "verdict", "message"])
+        .map(|s| sanitize_single_line(&redact_urls_in_text(s)))
+        .unwrap_or_else(|| {
+            if dpi_detected {
+                format!(
+                    "DPI interference detected; recommended engine: {}.",
+                    engine_label(recommended_engine)
+                )
+            } else {
+                format!(
+                    "No blocking DPI interference detected; recommended engine: {}.",
+                    engine_label(recommended_engine)
+                )
+            }
+        });
+
+    Some(AutoProbeReportDto {
+        ran_at_ms,
+        elapsed_ms,
+        dpi_detected,
+        dns_poisoned,
+        recommended_engine,
+        recommended_mode,
+        summary,
+        hosts,
+    })
+}
+
+async fn run_auto_probe_fallback(
+    status: &DesktopStatusSnapshotDto,
+    ran_at_ms: u64,
+    started: Instant,
+) -> AutoProbeReportDto {
+    let config_path = status.config_path.clone();
+    let service_mode = status.service_state != ServiceStateDto::NotInstalled;
+    let cfg = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::task::spawn_blocking(move || {
+            load_runtime_config_from_path(&config_path, service_mode)
+        }),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
+
+    let probe_path = resolve_http_probe_path(status);
+    let http_client = build_http_probe_client(&probe_path);
+
+    let probe_future = async {
+        tokio::join!(
+            run_dns_check(&cfg),
+            run_http_reachability_check(
+                "discord_gateway",
+                "Discord",
+                DISCORD_GATEWAY_URL,
+                "discord.com",
+                &probe_path,
+                http_client.as_ref(),
+            ),
+            run_http_reachability_check(
+                "roblox_clientsettings",
+                "Roblox",
+                ROBLOX_CLIENT_SETTINGS_URL,
+                "clientsettings.roblox.com",
+                &probe_path,
+                http_client.as_ref(),
+            ),
+        )
+    };
+
+    let (dns_ok, hosts) = match tokio::time::timeout(AUTO_PROBE_FALLBACK_TIMEOUT, probe_future).await
+    {
+        Ok((dns_check, discord_check, roblox_check)) => {
+            let dns_ok = dns_check.status == DiagStatusDto::Pass;
+            let to_host = |check: DiagnosticCheckItemDto| {
+                let reachable = check.status == DiagStatusDto::Pass
+                    || (probe_path.is_direct()
+                        && check.status == DiagStatusDto::Warn
+                        && check.summary.contains("Reachable"));
+                AutoProbeHostResultDto {
+                    host: check.target,
+                    direct_ok: probe_path.is_direct() && reachable,
+                    desync_ok: reachable,
+                    best_stage: if !probe_path.is_direct() && reachable {
+                        Some("combo".to_string())
+                    } else {
+                        None
+                    },
+                    latency_ms: check.latency_ms,
+                    detail: sanitize_single_line(&redact_urls_in_text(&check.summary)),
+                }
+            };
+            (dns_ok, vec![to_host(discord_check), to_host(roblox_check)])
+        }
+        Err(_) => (
+            false,
+            vec![
+                AutoProbeHostResultDto {
+                    host: "discord.com".to_string(),
+                    direct_ok: false,
+                    desync_ok: false,
+                    best_stage: None,
+                    latency_ms: Some(AUTO_PROBE_FALLBACK_TIMEOUT.as_millis() as u64),
+                    detail: "Auto-probe timed out after 5s".to_string(),
+                },
+                AutoProbeHostResultDto {
+                    host: "clientsettings.roblox.com".to_string(),
+                    direct_ok: false,
+                    desync_ok: false,
+                    best_stage: None,
+                    latency_ms: Some(AUTO_PROBE_FALLBACK_TIMEOUT.as_millis() as u64),
+                    detail: "Auto-probe timed out after 5s".to_string(),
+                },
+            ],
+        ),
+    };
+
+    let any_failed = hosts.iter().any(|h| !h.desync_ok);
+    let dpi_detected = any_failed || hosts.iter().any(|h| !h.direct_ok);
+    let dns_poisoned = !dns_ok;
+    let recommended_engine = EngineModeDto::Tun;
+    let recommended_mode = Some("combo".to_string());
+    let summary = if dpi_detected {
+        "DPI or reachability interference detected - TUN mode with DoH is recommended.".to_string()
+    } else {
+        "All probed endpoints responded cleanly - TUN mode with DoH is ready.".to_string()
+    };
+
+    AutoProbeReportDto {
+        ran_at_ms,
+        elapsed_ms: elapsed_ms(started),
+        dpi_detected,
+        dns_poisoned,
+        recommended_engine,
+        recommended_mode,
+        summary,
+        hosts,
+    }
+}
+
+/// Runs the 5-second network Auto-Probe via sidecar `vdpi probe --json`, falling
+/// back to a strictly bounded in-process DNS + HTTPS probe if the CLI sidecar is
+/// unavailable or returns non-JSON output.
+pub async fn run_auto_probe(status: &DesktopStatusSnapshotDto) -> AutoProbeReportDto {
+    let started = Instant::now();
+    let ran_at_ms = now_epoch_ms();
+
+    let sidecar_res = tokio::time::timeout(
+        AUTO_PROBE_OUTER_TIMEOUT,
+        tokio::task::spawn_blocking(|| {
+            crate::sidecar::run_vdpi_cli(&["probe", "--json"], AUTO_PROBE_SIDECAR_TIMEOUT_SECS)
+        }),
+    )
+    .await;
+
+    if let Ok(Ok(crate::sidecar::SidecarOutcome::Ok(stdout))) = sidecar_res {
+        if let Some(report) = parse_auto_probe_json(&stdout, ran_at_ms, elapsed_ms(started)) {
+            return report;
+        }
+    }
+
+    run_auto_probe_fallback(status, ran_at_ms, started).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1744,6 +2065,8 @@ mod tests {
                 ready: true,
                 message: Some("C:\\Program Files\\vdpi\\wintun.dll".to_string()),
             },
+            packet_driver: Default::default(),
+            lan_share: Default::default(),
             split_tunnel_mode: SplitTunnelModeDto::Exclude,
             split_tunnel_count: 2,
             config_path: String::new(),
@@ -2733,5 +3056,44 @@ mod tests {
                 "public/loopback IPv6 {public_v6:?} was unexpectedly redacted:\n{text}"
             );
         }
+    }
+
+    #[test]
+    fn auto_probe_json_parser_handles_camel_and_snake_case_and_packet_engine() {
+        let camel_json = r#"{"ranAtMs":1700000000,"elapsedMs":1840,"dpiDetected":true,"dnsPoisoned":false,"recommendedEngine":"packet","recommendedMode":"combo","summary":"Strict DPI detected","hosts":[{"host":"discord.com","directOk":false,"desyncOk":true,"bestStage":"Stage 5","latencyMs":92,"detail":"Succeeded via desync"}]}"#;
+        let parsed = parse_auto_probe_json(camel_json, 1, 2).expect("parse camelCase JSON");
+        assert_eq!(parsed.ran_at_ms, 1700000000);
+        assert_eq!(parsed.elapsed_ms, 1840);
+        assert!(parsed.dpi_detected);
+        assert!(!parsed.dns_poisoned);
+        assert_eq!(parsed.recommended_engine, EngineModeDto::Packet);
+        assert_eq!(parsed.recommended_mode.as_deref(), Some("combo"));
+        assert_eq!(parsed.hosts.len(), 1);
+        assert_eq!(parsed.hosts[0].host, "discord.com");
+        assert!(!parsed.hosts[0].direct_ok);
+        assert!(parsed.hosts[0].desync_ok);
+        assert_eq!(parsed.hosts[0].best_stage.as_deref(), Some("Stage 5"));
+        assert_eq!(parsed.hosts[0].latency_ms, Some(92));
+
+        let snake_json = r#"info: probing...
+{"elapsed_ms":2100,"dpi_detected":true,"dns_poisoned":true,"recommended_engine":"tun","recommended_mode":"tls-record","summary":"SNI blocking detected","hosts":[{"host":"www.roblox.com","direct_ok":false,"desync_ok":true,"best_stage":"Stage 2","latency_ms":64,"detail":"OK"}]}
+"#;
+        let parsed_snake =
+            parse_auto_probe_json(snake_json, 999, 500).expect("parse snake_case JSON");
+        assert_eq!(parsed_snake.ran_at_ms, 999);
+        assert_eq!(parsed_snake.elapsed_ms, 2100);
+        assert!(parsed_snake.dpi_detected);
+        assert!(parsed_snake.dns_poisoned);
+        assert_eq!(parsed_snake.recommended_engine, EngineModeDto::Tun);
+        assert_eq!(parsed_snake.recommended_mode.as_deref(), Some("tls-record"));
+        assert_eq!(parsed_snake.hosts.len(), 1);
+        assert_eq!(parsed_snake.hosts[0].host, "www.roblox.com");
+
+        let packet_status = sample_status(
+            EngineModeDto::Packet,
+            Some(sample_live_telemetry(EngineModeDto::Packet)),
+        );
+        assert_eq!(resolve_http_probe_path(&packet_status), HttpProbePath::Packet);
+        assert_eq!(engine_label(EngineModeDto::Packet), "Packet");
     }
 }

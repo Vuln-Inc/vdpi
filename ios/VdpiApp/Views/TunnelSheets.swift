@@ -59,6 +59,9 @@ struct DiagnosticsSheet: View {
                             SectionHeader(title: l10n.diagnosticsSectionChecks)
                             emptyCard
                         }
+
+                        autoProbeSection
+                            .padding(.top, 10)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
@@ -97,10 +100,235 @@ struct DiagnosticsSheet: View {
     }
 
     private var canShareReport: Bool {
-        guard !manager.doctorState.running,
-              let report = manager.doctorState.report
-        else { return false }
-        return !report.checks.isEmpty
+        let hasDoctorResults = !manager.doctorState.running
+            && !(manager.doctorState.report?.checks.isEmpty ?? true)
+        let hasAutoProbeResults = !manager.autoProbeState.running
+            && !(manager.autoProbeState.report?.hosts.isEmpty ?? true)
+        return hasDoctorResults || hasAutoProbeResults
+    }
+
+    // MARK: - Auto-Probe (5s) Section
+
+    private var autoProbeSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(title: l10n.autoProbeSectionTitle)
+
+            SheetInsetCard(cornerRadius: 16) {
+                VStack(spacing: 0) {
+                    Button {
+                        VdpiHaptics.trigger(.medium)
+                        manager.runAutoProbe()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "bolt.horizontal.circle")
+                                .font(.title3)
+                                .foregroundStyle(
+                                    manager.autoProbeState.running ? palette.inkMuted : palette.accent
+                                )
+                                .accessibilityHidden(true)
+
+                            Text(l10n.autoProbeButton)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(
+                                    manager.autoProbeState.running ? palette.inkSecondary : palette.accent
+                                )
+
+                            Spacer(minLength: 8)
+
+                            if manager.autoProbeState.running {
+                                ProgressView()
+                                    .progressViewStyle(.circular)
+                                    .controlSize(.small)
+                                    .tint(palette.inkSecondary)
+                            } else {
+                                Image(systemName: "play.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accent)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(manager.autoProbeState.running)
+
+                    if manager.autoProbeState.running {
+                        InsetDivider(leadingInset: 48)
+                        HStack(spacing: 12) {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .tint(palette.inkSecondary)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l10n.autoProbeRunningTitle)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(palette.inkPrimary)
+
+                                Text(l10n.autoProbeRunningSubtitle)
+                                    .font(.footnote)
+                                    .foregroundStyle(palette.inkSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            Spacer(minLength: 8)
+                        }
+                        .frame(minHeight: 52)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    } else if let probeError = manager.autoProbeState.error {
+                        InsetDivider(leadingInset: 48)
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(palette.danger)
+                                .padding(.top, 1)
+                                .accessibilityHidden(true)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l10n.autoProbeFailedTitle)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(palette.inkPrimary)
+
+                                Text(probeError)
+                                    .font(.footnote)
+                                    .foregroundStyle(palette.inkSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            Spacer(minLength: 8)
+                        }
+                        .frame(minHeight: 52)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    } else if let report = manager.autoProbeState.report, !report.hosts.isEmpty {
+                        InsetDivider(leadingInset: 16)
+                        autoProbeSummaryRow(report)
+
+                        ForEach(report.hosts) { host in
+                            InsetDivider(leadingInset: 48)
+                            autoProbeHostRow(host)
+                        }
+                    }
+                }
+            }
+
+            SectionFooter(text: l10n.autoProbeDescription)
+        }
+    }
+
+    private func autoProbeSummaryRow(_ report: AutoProbeReport) -> some View {
+        let reachableCount = report.hosts.filter(\.reachable).count
+        let stageText = VdpiFormatters.formatStageDisplay(
+            stageNumber: report.winningStage,
+            stageLabel: report.stageLabel,
+            language: appLanguage
+        )
+        let statusColor: Color = report.ok ? palette.signal : (reachableCount > 0 ? palette.warning : palette.danger)
+        let headline = stageText ?? l10n.autoProbeNoWorkingStage
+
+        return HStack(alignment: .top, spacing: 12) {
+            Image(systemName: report.ok ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                .font(.title3)
+                .foregroundStyle(statusColor)
+                .padding(.top, 1)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(headline)
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.inkPrimary)
+
+                Text(l10n.autoProbeReachableCount(reachable: reachableCount, total: report.hosts.count))
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.inkSecondary)
+
+                if !report.detail.isEmpty {
+                    Text(report.detail)
+                        .font(.caption)
+                        .foregroundStyle(palette.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Text("\(report.elapsedMs) ms")
+                .font(.subheadline)
+                .monospacedDigit()
+                .foregroundStyle(palette.inkSecondary)
+                .padding(.top, 2)
+        }
+        .frame(minHeight: 48)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private func autoProbeHostRow(_ host: AutoProbeHostResult) -> some View {
+        let stageText = VdpiFormatters.formatStageDisplay(
+            stageNumber: host.winningStage,
+            stageLabel: host.stageLabel,
+            language: appLanguage
+        )
+
+        return HStack(alignment: .top, spacing: 12) {
+            Image(systemName: host.reachable ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .font(.title3)
+                .foregroundStyle(host.reachable ? palette.signal : palette.danger)
+                .padding(.top, 1)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(host.host)
+                    .font(.body)
+                    .foregroundStyle(palette.inkPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                if let stageText {
+                    Text(stageText)
+                        .font(.footnote.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.signal)
+                } else if host.directBlocked {
+                    Text(l10n.autoProbeDirectBlocked)
+                        .font(.footnote)
+                        .foregroundStyle(palette.warning)
+                }
+
+                if !host.detail.isEmpty {
+                    Text(host.detail)
+                        .font(.caption)
+                        .foregroundStyle(palette.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Text("\(host.latencyMs) ms")
+                .font(.subheadline)
+                .monospacedDigit()
+                .foregroundStyle(palette.inkSecondary)
+                .padding(.top, 2)
+        }
+        .frame(minHeight: 48)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(
+            l10n.autoProbeHostAccessibility(
+                host: host.host,
+                reachable: host.reachable,
+                stageText: stageText,
+                latencyMs: host.latencyMs,
+                detail: host.detail
+            )
+        )
     }
 
     // MARK: - State Cards

@@ -214,6 +214,7 @@ fun TunnelScreen(
     onInstallUpdate: () -> Unit = {},
     onFormatDiagnosticsReport: () -> String = { "" },
     onDismissUpdate: () -> Unit = {},
+    onRunAutoProbe: () -> Unit = {},
 ) {
     // Scoped locally so 1Hz telemetry updates never recompose MainActivity, Apps, or Settings.
     val runtime by tunnelState.collectAsStateWithLifecycle()
@@ -232,7 +233,7 @@ fun TunnelScreen(
     val isConnected = runtime.phase == TunnelPhase.CONNECTED
 
     val doctorBadgeColor: Color? = when {
-        doctorState.running -> palette.warning
+        doctorState.running || doctorState.autoProbeRunning -> palette.warning
         doctorState.report != null && (!doctorState.report.ok || doctorState.report.checks.any { !it.passed }) ->
             palette.danger
         else -> null
@@ -391,6 +392,7 @@ fun TunnelScreen(
                 onRerun = onRunDoctor,
                 onFormatDiagnosticsReport = onFormatDiagnosticsReport,
                 onDismiss = { showDoctorSheet = false },
+                onRunAutoProbe = onRunAutoProbe,
             )
         }
     }

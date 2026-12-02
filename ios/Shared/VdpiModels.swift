@@ -609,3 +609,107 @@ public struct DoctorReport: Codable, Equatable, Sendable {
 
     public static let empty = DoctorReport(ok: false, checks: [])
 }
+
+/// Per-host diagnostic result returned inside `AutoProbeReport` (`vdpi_tun::doctor::AutoProbeHostResult`).
+public struct AutoProbeHostResult: Codable, Equatable, Identifiable, Sendable {
+    public var host: String
+    public var reachable: Bool
+    public var winningStage: UInt8?
+    public var stageLabel: String?
+    public var latencyMs: UInt64
+    public var directBlocked: Bool
+    public var detail: String
+
+    public init(
+        host: String,
+        reachable: Bool,
+        winningStage: UInt8? = nil,
+        stageLabel: String? = nil,
+        latencyMs: UInt64 = 0,
+        directBlocked: Bool = false,
+        detail: String = ""
+    ) {
+        self.host = host
+        self.reachable = reachable
+        self.winningStage = winningStage
+        self.stageLabel = stageLabel
+        self.latencyMs = latencyMs
+        self.directBlocked = directBlocked
+        self.detail = detail
+    }
+
+    public var id: String { host }
+
+    enum CodingKeys: String, CodingKey {
+        case host
+        case reachable
+        case winningStage = "winning_stage"
+        case stageLabel = "stage_label"
+        case latencyMs = "latency_ms"
+        case directBlocked = "direct_blocked"
+        case detail
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+        self.reachable = try c.decodeIfPresent(Bool.self, forKey: .reachable) ?? false
+        self.winningStage = try c.decodeIfPresent(UInt8.self, forKey: .winningStage)
+        self.stageLabel = try c.decodeIfPresent(String.self, forKey: .stageLabel)
+        self.latencyMs = try c.decodeIfPresent(UInt64.self, forKey: .latencyMs) ?? 0
+        self.directBlocked = try c.decodeIfPresent(Bool.self, forKey: .directBlocked) ?? false
+        self.detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+    }
+}
+
+/// Summary report returned by `vdpi_ios_run_auto_probe` (`vdpi_tun::doctor::AutoProbeReport`).
+public struct AutoProbeReport: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var hosts: [AutoProbeHostResult]
+    public var recommendedMode: String
+    public var elapsedMs: UInt64
+    public var winningStage: UInt8?
+    public var stageLabel: String?
+    public var detail: String
+
+    public init(
+        ok: Bool,
+        hosts: [AutoProbeHostResult],
+        recommendedMode: String = "tun",
+        elapsedMs: UInt64 = 0,
+        winningStage: UInt8? = nil,
+        stageLabel: String? = nil,
+        detail: String = ""
+    ) {
+        self.ok = ok
+        self.hosts = hosts
+        self.recommendedMode = recommendedMode
+        self.elapsedMs = elapsedMs
+        self.winningStage = winningStage
+        self.stageLabel = stageLabel
+        self.detail = detail
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case hosts
+        case recommendedMode = "recommended_mode"
+        case elapsedMs = "elapsed_ms"
+        case winningStage = "winning_stage"
+        case stageLabel = "stage_label"
+        case detail
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        self.hosts = try c.decodeIfPresent([AutoProbeHostResult].self, forKey: .hosts) ?? []
+        self.recommendedMode = try c.decodeIfPresent(String.self, forKey: .recommendedMode) ?? "tun"
+        self.elapsedMs = try c.decodeIfPresent(UInt64.self, forKey: .elapsedMs) ?? 0
+        self.winningStage = try c.decodeIfPresent(UInt8.self, forKey: .winningStage)
+        self.stageLabel = try c.decodeIfPresent(String.self, forKey: .stageLabel)
+        self.detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+    }
+
+    public static let empty = AutoProbeReport(ok: false, hosts: [])
+}

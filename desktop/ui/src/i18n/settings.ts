@@ -90,6 +90,44 @@ const en = {
   languageEn: "English",
   languageTr: "Türkçe",
 
+  // Opt-in LAN & Console Share card
+  lanShareHeading: "LAN & Console Share",
+  lanShareSubtitle:
+    "Share vdpi protection with game consoles, phones, and Smart TVs on your local Wi-Fi or Ethernet network.",
+  lanShareBadgeEnabled: "Active on LAN",
+  lanShareBadgeDisabled: "Off",
+  lanShareToggleLabel: "Enable LAN & Console Share",
+  lanShareToggleDesc:
+    "Binds local HTTP/HTTPS proxy, SOCKS5, and DNS listeners on your LAN interface so other home devices can connect through this computer.",
+  lanShareIpLabel: "LAN IP address",
+  lanShareIpUnavailable: "Not detected",
+  lanShareHttpPortLabel: "HTTP / HTTPS Proxy",
+  lanShareSocksPortLabel: "SOCKS5 Proxy",
+  lanShareDnsPortLabel: "DNS Port",
+  lanShareBtnCopy: "Copy",
+  lanShareBtnCopied: "Copied",
+  lanShareCopyAria: "Copy {label}",
+  lanShareCopiedToast: "{label} copied to clipboard.",
+  lanShareGuidesTitle: "Device setup instructions",
+  lanShareGuidePs5Title: "PlayStation 5",
+  lanShareGuidePs5Steps:
+    "Settings > Network > Settings > Set Up Internet Connection > select your network > Advanced Settings > Proxy Server: Use > enter {ip} and port {port}.",
+  lanShareGuideXboxTitle: "Xbox",
+  lanShareGuideXboxSteps:
+    "Profile & system > Settings > General > Network settings > Advanced settings > DNS settings > Manual > set Primary DNS to {ip} (port {dnsPort}).",
+  lanShareGuideSwitchTitle: "Nintendo Switch",
+  lanShareGuideSwitchSteps:
+    "System Settings > Internet > Internet Settings > select your network > Change Settings > Proxy Settings: On > enter server {ip} and port {port}.",
+  lanShareGuideSmartTvTitle: "Smart TV",
+  lanShareGuideSmartTvSteps:
+    "Network Settings > IP / Proxy Settings > Manual > set HTTP Proxy to {ip}:{port} (or Primary DNS to {ip} if your TV only supports DNS).",
+  lanShareSecurityNote:
+    "Local LAN only: vdpi strictly accepts connections from private RFC1918 subnets (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) and rejects all public internet peers.",
+  lanShareSaveFailed: "Failed to update LAN & Console Share setting.",
+  lanShareSavedEnabled:
+    "LAN & Console Share enabled for local RFC1918 devices.",
+  lanShareSavedDisabled: "LAN & Console Share disabled.",
+
   // Updates & Local Data card
   updatesHeading: "Updates & Local Data",
   desktopAppLabel: "Desktop application",
@@ -243,6 +281,44 @@ const tr: SettingsDict = {
   languageSystem: "Sistem",
   languageEn: "English",
   languageTr: "Türkçe",
+
+  // Opt-in LAN & Console Share card
+  lanShareHeading: "LAN ve Konsol Paylaşımı",
+  lanShareSubtitle:
+    "vdpi korumasını yerel Wi-Fi veya Ethernet ağınızdaki oyun konsolları, telefonlar ve akıllı TV'lerle paylaşın.",
+  lanShareBadgeEnabled: "LAN'da etkin",
+  lanShareBadgeDisabled: "Kapalı",
+  lanShareToggleLabel: "LAN ve Konsol Paylaşımını Etkinleştir",
+  lanShareToggleDesc:
+    "Evdeki diğer cihazların bu bilgisayar üzerinden bağlanabilmesi için yerel HTTP/HTTPS proxy, SOCKS5 ve DNS dinleyicilerini LAN arayüzüne bağlar.",
+  lanShareIpLabel: "LAN IP adresi",
+  lanShareIpUnavailable: "Algılanamadı",
+  lanShareHttpPortLabel: "HTTP / HTTPS Proxy",
+  lanShareSocksPortLabel: "SOCKS5 Proxy",
+  lanShareDnsPortLabel: "DNS Portu",
+  lanShareBtnCopy: "Kopyala",
+  lanShareBtnCopied: "Kopyalandı",
+  lanShareCopyAria: "{label} değerini kopyala",
+  lanShareCopiedToast: "{label} panoya kopyalandı.",
+  lanShareGuidesTitle: "Cihaz kurulum talimatları",
+  lanShareGuidePs5Title: "PlayStation 5",
+  lanShareGuidePs5Steps:
+    "Ayarlar > Ağ > Ayarlar > İnternet Bağlantısını Ayarla > ağınızı seçin > Gelişmiş Ayarlar > Proxy Sunucusu: Kullan > {ip} ve port {port} girin.",
+  lanShareGuideXboxTitle: "Xbox",
+  lanShareGuideXboxSteps:
+    "Profil ve sistem > Ayarlar > Genel > Ağ ayarları > Gelişmiş ayarlar > DNS ayarları > Elle > Birincil DNS olarak {ip} girin (port {dnsPort}).",
+  lanShareGuideSwitchTitle: "Nintendo Switch",
+  lanShareGuideSwitchSteps:
+    "Sistem Ayarları > İnternet > İnternet Ayarları > ağınızı seçin > Ayarları Değiştir > Proxy Ayarları: Açık > sunucu {ip} ve port {port} girin.",
+  lanShareGuideSmartTvTitle: "Akıllı TV",
+  lanShareGuideSmartTvSteps:
+    "Ağ Ayarları > IP / Proxy Ayarları > Elle > HTTP Proxy olarak {ip}:{port} girin (TV'niz yalnızca DNS destekliyorsa Birincil DNS olarak {ip} girin).",
+  lanShareSecurityNote:
+    "Yalnızca yerel LAN: vdpi sadece özel RFC1918 alt ağlarından (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) gelen bağlantıları kabul eder ve tüm genel internet eşlerini reddeder.",
+  lanShareSaveFailed: "LAN ve Konsol Paylaşımı ayarı güncellenemedi.",
+  lanShareSavedEnabled:
+    "Yerel RFC1918 cihazları için LAN ve Konsol Paylaşımı etkinleştirildi.",
+  lanShareSavedDisabled: "LAN ve Konsol Paylaşımı devre dışı bırakıldı.",
 
   // Updates & Local Data card
   updatesHeading: "Güncellemeler ve Yerel Veriler",

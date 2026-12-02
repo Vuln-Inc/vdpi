@@ -45,6 +45,9 @@ pub struct FileConfig {
     pub split_tunnel_apps: Option<Vec<String>>,
     pub vpn_coexistence: Option<VpnCoexistence>,
     pub tun_ipv6: Option<bool>,
+    pub lan_share: Option<bool>,
+    pub udp_desync_preburst: Option<bool>,
+    pub packet_warning_accepted: Option<bool>,
     pub chunk_size: Option<usize>,
     pub bind: Option<IpAddr>,
     pub port: Option<u16>,
@@ -84,6 +87,11 @@ impl FileConfig {
                 .or_else(|| self.split_tunnel_apps.clone()),
             vpn_coexistence: overlay.vpn_coexistence.or(self.vpn_coexistence),
             tun_ipv6: overlay.tun_ipv6.or(self.tun_ipv6),
+            lan_share: overlay.lan_share.or(self.lan_share),
+            udp_desync_preburst: overlay.udp_desync_preburst.or(self.udp_desync_preburst),
+            packet_warning_accepted: overlay
+                .packet_warning_accepted
+                .or(self.packet_warning_accepted),
             chunk_size: overlay.chunk_size.or(self.chunk_size),
             bind: overlay.bind.or(self.bind),
             port: overlay.port.or(self.port),
@@ -137,6 +145,15 @@ impl FileConfig {
         }
         if let Some(tun_ipv6) = self.tun_ipv6 {
             runtime.tun_ipv6 = tun_ipv6;
+        }
+        if let Some(lan_share) = self.lan_share {
+            runtime.lan_share = lan_share;
+        }
+        if let Some(udp_desync_preburst) = self.udp_desync_preburst {
+            runtime.udp_desync_preburst = udp_desync_preburst;
+        }
+        if let Some(packet_warning_accepted) = self.packet_warning_accepted {
+            runtime.packet_warning_accepted = packet_warning_accepted;
         }
         if let Some(chunk_size) = self.chunk_size {
             runtime.chunk_size = chunk_size.max(1);
@@ -1698,6 +1715,16 @@ pub fn set_config_key(cfg: &mut FileConfig, key: &str, value: &str) -> Result<()
         "tun_ipv6" => {
             cfg.tun_ipv6 = Some(parse_bool_str(trimmed, "tun_ipv6")?);
         }
+        "lan_share" => {
+            cfg.lan_share = Some(parse_bool_str(trimmed, "lan_share")?);
+        }
+        "udp_desync_preburst" => {
+            cfg.udp_desync_preburst = Some(parse_bool_str(trimmed, "udp_desync_preburst")?);
+        }
+        "packet_warning_accepted" => {
+            cfg.packet_warning_accepted =
+                Some(parse_bool_str(trimmed, "packet_warning_accepted")?);
+        }
         "chunk_size" => {
             let chunk_size = parse_uint_str::<usize>(trimmed, "chunk_size", "usize")?;
             if chunk_size == 0 {
@@ -1781,6 +1808,9 @@ pub fn get_config_key(cfg: &FileConfig, key: &str) -> Result<Option<String>> {
             .map(format_string_array_inline),
         "vpn_coexistence" => cfg.vpn_coexistence.map(|v| v.as_str().to_string()),
         "tun_ipv6" => cfg.tun_ipv6.map(|v| v.to_string()),
+        "lan_share" => cfg.lan_share.map(|v| v.to_string()),
+        "udp_desync_preburst" => cfg.udp_desync_preburst.map(|v| v.to_string()),
+        "packet_warning_accepted" => cfg.packet_warning_accepted.map(|v| v.to_string()),
         "chunk_size" => cfg.chunk_size.map(|v| v.to_string()),
         "bind" => cfg.bind.map(|v| v.to_string()),
         "port" => cfg.port.map(|v| v.to_string()),
@@ -1815,6 +1845,9 @@ pub fn unset_config_key(cfg: &mut FileConfig, key: &str) -> Result<()> {
         "split_tunnel_apps" => cfg.split_tunnel_apps = None,
         "vpn_coexistence" => cfg.vpn_coexistence = None,
         "tun_ipv6" => cfg.tun_ipv6 = None,
+        "lan_share" => cfg.lan_share = None,
+        "udp_desync_preburst" => cfg.udp_desync_preburst = None,
+        "packet_warning_accepted" => cfg.packet_warning_accepted = None,
         "chunk_size" => cfg.chunk_size = None,
         "bind" => cfg.bind = None,
         "port" => cfg.port = None,
@@ -1894,7 +1927,10 @@ fn parse_engine_mode(value: &str) -> Result<EngineMode> {
     match value.trim().to_ascii_lowercase().as_str() {
         "proxy" => Ok(EngineMode::Proxy),
         "tun" => Ok(EngineMode::Tun),
-        other => bail!("invalid value '{other}' for 'engine' (expected 'proxy' or 'tun')"),
+        "packet" => Ok(EngineMode::Packet),
+        other => {
+            bail!("invalid value '{other}' for 'engine' (expected 'proxy', 'tun', or 'packet')")
+        }
     }
 }
 
@@ -2188,6 +2224,15 @@ pub fn render_config_toml(cfg: &FileConfig) -> String {
     if let Some(v) = cfg.tun_ipv6 {
         let _ = writeln!(out, "tun_ipv6 = {v}");
     }
+    if let Some(v) = cfg.lan_share {
+        let _ = writeln!(out, "lan_share = {v}");
+    }
+    if let Some(v) = cfg.udp_desync_preburst {
+        let _ = writeln!(out, "udp_desync_preburst = {v}");
+    }
+    if let Some(v) = cfg.packet_warning_accepted {
+        let _ = writeln!(out, "packet_warning_accepted = {v}");
+    }
     if let Some(v) = cfg.chunk_size {
         let _ = writeln!(out, "chunk_size = {v}");
     }
@@ -2387,6 +2432,15 @@ fn apply_parsed_entry(
         }
         "tun_ipv6" => {
             cfg.tun_ipv6 = Some(extract_bool(val, val_line, key)?);
+        }
+        "lan_share" => {
+            cfg.lan_share = Some(extract_bool(val, val_line, key)?);
+        }
+        "udp_desync_preburst" => {
+            cfg.udp_desync_preburst = Some(extract_bool(val, val_line, key)?);
+        }
+        "packet_warning_accepted" => {
+            cfg.packet_warning_accepted = Some(extract_bool(val, val_line, key)?);
         }
         "chunk_size" => {
             let chunk_size = extract_uint::<usize>(val, val_line, key, "usize")?;
@@ -2992,6 +3046,9 @@ mod tests {
             ]),
             vpn_coexistence: Some(VpnCoexistence::Warn),
             tun_ipv6: Some(true),
+            lan_share: Some(true),
+            udp_desync_preburst: Some(false),
+            packet_warning_accepted: Some(true),
             chunk_size: Some(12),
             bind: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             port: Some(8088),
@@ -4531,5 +4588,112 @@ split_tunnel_apps = [
             // OneDrive Cloud Files reparse tag must NOT be treated as a symlink/junction.
             assert!(!windows_fs::is_symlink_or_mount_point_tag(0x9000_001A));
         }
+    }
+
+    #[test]
+    fn packet_engine_lan_share_preburst_and_warning_roundtrip_merge_and_apply() {
+        let mut cfg = FileConfig::default();
+        set_config_key(&mut cfg, "engine", "packet").expect("set engine=packet");
+        set_config_key(&mut cfg, "lan-share", "true").expect("set lan-share");
+        set_config_key(&mut cfg, "udp-desync-preburst", "false").expect("set udp-desync-preburst");
+        set_config_key(&mut cfg, "packet-warning-accepted", "true")
+            .expect("set packet-warning-accepted");
+
+        assert_eq!(cfg.engine, Some(EngineMode::Packet));
+        assert_eq!(cfg.lan_share, Some(true));
+        assert_eq!(cfg.udp_desync_preburst, Some(false));
+        assert_eq!(cfg.packet_warning_accepted, Some(true));
+
+        assert_eq!(
+            get_config_key(&cfg, "engine").unwrap().as_deref(),
+            Some("packet")
+        );
+        assert_eq!(
+            get_config_key(&cfg, "lan_share").unwrap().as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            get_config_key(&cfg, "udp_desync_preburst").unwrap().as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            get_config_key(&cfg, "packet_warning_accepted")
+                .unwrap()
+                .as_deref(),
+            Some("true")
+        );
+
+        let rendered = render_config_toml(&cfg);
+        assert!(rendered.contains("engine = \"packet\""));
+        assert!(rendered.contains("lan_share = true"));
+        assert!(rendered.contains("udp_desync_preburst = false"));
+        assert!(rendered.contains("packet_warning_accepted = true"));
+        let reparsed = parse_config_toml(&rendered).expect("packet config roundtrips");
+        assert_eq!(reparsed, cfg);
+
+        let kebab_toml = "\
+engine = \"packet\"
+lan-share = true
+udp-desync-preburst = false
+packet-warning-accepted = true
+";
+        let parsed_kebab = parse_config_toml(kebab_toml).expect("kebab packet keys parse");
+        assert_eq!(parsed_kebab, cfg);
+
+        // Merge precedence.
+        let base = FileConfig {
+            engine: Some(EngineMode::Tun),
+            lan_share: Some(false),
+            udp_desync_preburst: Some(true),
+            packet_warning_accepted: Some(false),
+            ..Default::default()
+        };
+        let overlay = FileConfig {
+            engine: Some(EngineMode::Packet),
+            lan_share: Some(true),
+            packet_warning_accepted: Some(true),
+            ..Default::default()
+        };
+        let merged = base.merge(&overlay);
+        assert_eq!(merged.engine, Some(EngineMode::Packet));
+        assert_eq!(merged.lan_share, Some(true));
+        assert_eq!(merged.udp_desync_preburst, Some(true));
+        assert_eq!(merged.packet_warning_accepted, Some(true));
+
+        // apply_to_runtime wires all fields.
+        let mut runtime = RuntimeConfig::default();
+        assert!(!runtime.lan_share);
+        assert!(runtime.udp_desync_preburst);
+        assert!(!runtime.packet_warning_accepted);
+        cfg.apply_to_runtime(&mut runtime);
+        assert_eq!(runtime.engine, EngineMode::Packet);
+        assert!(runtime.lan_share);
+        assert!(!runtime.udp_desync_preburst);
+        assert!(runtime.packet_warning_accepted);
+
+        // Invalid boolean values fail with line numbers.
+        assert!(parse_config_toml("lan_share = \"yes\"\n")
+            .expect_err("non-bool lan_share must fail")
+            .to_string()
+            .contains("line 1:"));
+        assert!(parse_config_toml("udp_desync_preburst = 1\n")
+            .expect_err("non-bool udp_desync_preburst must fail")
+            .to_string()
+            .contains("line 1:"));
+        assert!(parse_config_toml("packet_warning_accepted = \"true\"\n")
+            .expect_err("non-bool packet_warning_accepted must fail")
+            .to_string()
+            .contains("line 1:"));
+
+        // Unset keys cleanly.
+        for key in [
+            "engine",
+            "lan-share",
+            "udp-desync-preburst",
+            "packet-warning-accepted",
+        ] {
+            unset_config_key(&mut cfg, key).expect("unset key");
+        }
+        assert_eq!(cfg, FileConfig::default());
     }
 }

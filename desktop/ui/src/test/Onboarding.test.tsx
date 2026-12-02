@@ -359,6 +359,132 @@ describe("OnboardingModal", () => {
       expect(onFinish).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("mentions Packet Mode and anti-cheat warning on Step 2 and Step 4 in EN and TR while keeping TUN default", () => {
+    const status = makeNotInstalledStatus({
+      packetDriver: {
+        supported: true,
+        backend: "windivert",
+        requiresDriverDownload: true,
+        installed: false,
+        verified: false,
+        driverActive: false,
+        anticheatWarning: true,
+        version: "2.2.2-A",
+        installDir: "C:\\ProgramData\\vdpi\\runtime\\packet",
+        message: null,
+      },
+    });
+
+    const { rerender } = render(
+      <OnboardingModal
+        open
+        status={status}
+        languagePreference="en"
+        busyAction={null}
+        onSelectLanguage={vi.fn()}
+        onRunTemporary={vi.fn(async () => ({ ok: true, message: "Started" }))}
+        onInstallService={vi.fn(async () => ({ ok: true, message: "Installed" }))}
+        onFinish={vi.fn()}
+      />,
+    );
+
+    const dialogEn = screen.getByRole("dialog", {
+      name: ONBOARDING_STRINGS.en.dialogAria,
+    });
+
+    // Step 2 (EN): How it works mentions Packet Mode + Vanguard/FACEIT anti-cheat notice
+    fireEvent.click(
+      within(dialogEn).getByRole("button", { name: ONBOARDING_STRINGS.en.btnNext }),
+    );
+    const packetCalloutEn = within(dialogEn).getByTestId(
+      "onboarding-packet-callout",
+    );
+    expect(
+      within(packetCalloutEn).getByText(ONBOARDING_STRINGS.en.enginePacketTitle),
+    ).toBeInTheDocument();
+    expect(
+      within(packetCalloutEn).getByText(ONBOARDING_STRINGS.en.enginePacketBadge),
+    ).toBeInTheDocument();
+    expect(packetCalloutEn).toHaveTextContent(/Vanguard/i);
+    expect(packetCalloutEn).toHaveTextContent(/FACEIT/i);
+    expect(packetCalloutEn).toHaveTextContent(/anti-cheat/i);
+
+    // Step 4 (EN): TUN stays default recommended option while Packet Mode note is shown
+    fireEvent.click(
+      within(dialogEn).getByRole("button", { name: ONBOARDING_STRINGS.en.btnNext }),
+    );
+    fireEvent.click(
+      within(dialogEn).getByRole("button", { name: ONBOARDING_STRINGS.en.btnNext }),
+    );
+    const engineGroupEn = within(dialogEn).getByRole("radiogroup", {
+      name: ONBOARDING_STRINGS.en.engineSelectorLabel,
+    });
+    expect(
+      within(engineGroupEn).getByRole("radio", {
+        name: ONBOARDING_STRINGS.en.engineTunOption,
+      }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      within(engineGroupEn).queryByRole("radio", { name: /Packet/i }),
+    ).not.toBeInTheDocument();
+    const packetNoteEn = within(dialogEn).getByTestId("onboarding-packet-note");
+    expect(packetNoteEn).toHaveTextContent(ONBOARDING_STRINGS.en.startModesSummary);
+    expect(packetNoteEn).toHaveTextContent(/Packet Mode/i);
+    expect(packetNoteEn).toHaveTextContent(/anti-cheat/i);
+
+    // Switch to TR and verify Step 4 and Step 2 in Turkish
+    rerender(
+      <OnboardingModal
+        open
+        status={status}
+        languagePreference="tr"
+        busyAction={null}
+        onSelectLanguage={vi.fn()}
+        onRunTemporary={vi.fn(async () => ({ ok: true, message: "Başlatıldı" }))}
+        onInstallService={vi.fn(async () => ({ ok: true, message: "Kuruldu" }))}
+        onFinish={vi.fn()}
+      />,
+    );
+
+    const dialogTr = screen.getByRole("dialog", {
+      name: ONBOARDING_STRINGS.tr.dialogAria,
+    });
+
+    // Step 4 (TR): TUN remains pre-selected default + Turkish Packet Mode summary
+    const engineGroupTr = within(dialogTr).getByRole("radiogroup", {
+      name: ONBOARDING_STRINGS.tr.engineSelectorLabel,
+    });
+    expect(
+      within(engineGroupTr).getByRole("radio", {
+        name: ONBOARDING_STRINGS.tr.engineTunOption,
+      }),
+    ).toHaveAttribute("aria-checked", "true");
+    const packetNoteTr = within(dialogTr).getByTestId("onboarding-packet-note");
+    expect(packetNoteTr).toHaveTextContent(ONBOARDING_STRINGS.tr.startModesSummary);
+    expect(packetNoteTr).toHaveTextContent(/Paket Modu/i);
+    expect(packetNoteTr).toHaveTextContent(/anti-cheat/i);
+
+    // Navigate back to Step 2 (TR) and verify Packet Mode + anti-cheat warning
+    fireEvent.click(
+      within(dialogTr).getByRole("button", { name: ONBOARDING_STRINGS.tr.btnBack }),
+    );
+    fireEvent.click(
+      within(dialogTr).getByRole("button", { name: ONBOARDING_STRINGS.tr.btnBack }),
+    );
+    const packetCalloutTr = within(dialogTr).getByTestId(
+      "onboarding-packet-callout",
+    );
+    expect(
+      within(packetCalloutTr).getByText(ONBOARDING_STRINGS.tr.enginePacketTitle),
+    ).toBeInTheDocument();
+    expect(
+      within(packetCalloutTr).getByText(ONBOARDING_STRINGS.tr.enginePacketBadge),
+    ).toBeInTheDocument();
+    expect(packetCalloutTr).toHaveTextContent(/Vanguard/i);
+    expect(packetCalloutTr).toHaveTextContent(/FACEIT/i);
+    expect(packetCalloutTr).toHaveTextContent(/anti-cheat/i);
+  });
 });
 
 describe("App onboarding and tutorial flow", () => {

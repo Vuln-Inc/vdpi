@@ -18,10 +18,10 @@
     </p>
     <p>Key features:</p>
     <ul>
-      <li>7-stage adaptive TLS ClientHello desynchronization with persistent per-host stage caching</li>
+      <li>11-stage adaptive TLS ClientHello desynchronization with userspace UDP/QUIC low-TTL pre-burst and persistent per-host caching</li>
       <li>Built-in encrypted DNS-over-HTTPS (DoH) resolver with Cloudflare, Quad9, AdGuard, Google, and custom URL presets</li>
-      <li>Local HTTP/HTTPS/SOCKS5/UDP proxy and per-app split tunneling controls</li>
-      <li>Live throughput telemetry, connection diagnostics, and system tray integration</li>
+      <li>TUN (default), Proxy, and optional Packet Mode engines with per-app split tunneling and opt-in local RFC1918 LAN sharing</li>
+      <li>Fast 5-second ISP Auto-Probe, live throughput telemetry, connection diagnostics, and system tray integration</li>
       <li>Full English and Turkish localization with calibrated light and dark themes</li>
     </ul>
   </description>
@@ -50,11 +50,11 @@
   <screenshots>
     <screenshot type="default">
       <caption>Overview dashboard with live throughput and protection controls</caption>
-      <image type="source">https://raw.githubusercontent.com/Vuln-Inc/vdpi/v0.6.6/docs/screenshots/desktop-gui-overview.png</image>
+      <image type="source">https://raw.githubusercontent.com/Vuln-Inc/vdpi/v0.7.0/docs/screenshots/desktop-gui-overview.png</image>
     </screenshot>
     <screenshot>
       <caption>Visual per-app split tunneling with quick presets</caption>
-      <image type="source">https://raw.githubusercontent.com/Vuln-Inc/vdpi/v0.6.6/docs/screenshots/desktop-gui-split.png</image>
+      <image type="source">https://raw.githubusercontent.com/Vuln-Inc/vdpi/v0.7.0/docs/screenshots/desktop-gui-split.png</image>
     </screenshot>
   </screenshots>
 
@@ -70,6 +70,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.7.0" date="2026-12-02" type="stable">
+      <url type="details">https://github.com/Vuln-Inc/vdpi/releases/tag/v0.7.0</url>
+      <description>
+        <p>Expanded adaptive userspace desync to 11 stages with UDP/QUIC low-TTL pre-burst, added optional last-resort Packet Mode (Linux NFQUEUE and on-demand SHA-256-verified WinDivert v2.2.2-A on Windows with automatic unload), added 5-second ISP Auto-Probe (vdpi probe), and added opt-in local RFC1918 LAN and Console Share (--lan-share).</p>
+      </description>
+    </release>
     <release version="0.6.6" date="2026-12-01" type="stable">
       <url type="details">https://github.com/Vuln-Inc/vdpi/releases/tag/v0.6.6</url>
       <description>

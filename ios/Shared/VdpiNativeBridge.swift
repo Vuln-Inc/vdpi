@@ -199,10 +199,30 @@ public enum VdpiNativeBridge {
         return decoded
     }
 
+    public static func runAutoProbeJson(configJson: String) -> String {
+        configJson.withCString { cConfig in
+            guard let ptr = vdpi_ios_run_auto_probe(cConfig) else {
+                return "{\"ok\":false,\"hosts\":[],\"recommended_mode\":\"tun\",\"elapsed_ms\":0,\"winning_stage\":null,\"stage_label\":null,\"detail\":\"\"}"
+            }
+            defer { vdpi_ios_free_string(ptr) }
+            return String(cString: ptr)
+        }
+    }
+
+    public static func runAutoProbe(configJson: String) -> AutoProbeReport {
+        let json = runAutoProbeJson(configJson: configJson)
+        guard let data = json.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(AutoProbeReport.self, from: data)
+        else {
+            return .empty
+        }
+        return decoded
+    }
+
     public static func version() -> String {
         if let native = takeOwnedString(vdpi_ios_version()), !native.isEmpty {
             return native
         }
-        return (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.6.6"
+        return (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.7.0"
     }
 }

@@ -6,6 +6,12 @@ import com.vulninc.vdpi.BuildConfig
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 
 @Serializable
 enum class DesyncMode(val wireName: String, val label: String, val summary: String) {
@@ -30,6 +36,7 @@ data class NativeEngineConfig(
     @SerialName("enable_doh") val enableDoh: Boolean = true,
     @SerialName("ipv4_only") val ipv4Only: Boolean = false,
     @SerialName("block_quic") val blockQuic: Boolean = true,
+    @SerialName("udp_desync_preburst") val udpDesyncPreburst: Boolean = true,
     @SerialName("timeout_ms") val timeoutMs: Long = 8000L,
     val mtu: Int = 1400,
     @SerialName("bypass_domains") val bypassDomains: List<String> = emptyList(),
@@ -84,6 +91,28 @@ data class DoctorReport(
     val checks: List<DoctorCheck> = emptyList(),
 )
 
+@Serializable
+data class AutoProbeHostResult(
+    val host: String = "",
+    val reachable: Boolean = false,
+    @SerialName("winning_stage") val winningStage: Int? = null,
+    @SerialName("stage_label") val stageLabel: String? = null,
+    @SerialName("latency_ms") val latencyMs: Long = 0L,
+    @SerialName("direct_blocked") val directBlocked: Boolean = false,
+    val detail: String = "",
+)
+
+@Serializable
+data class AutoProbeReport(
+    val ok: Boolean = false,
+    val hosts: List<AutoProbeHostResult> = emptyList(),
+    @SerialName("recommended_mode") val recommendedMode: String = "tun",
+    @SerialName("elapsed_ms") val elapsedMs: Long = 0L,
+    @SerialName("winning_stage") val winningStage: Int? = null,
+    @SerialName("stage_label") val stageLabel: String? = null,
+    val detail: String = "",
+)
+
 object NativeEngine {
     val json = Json {
         ignoreUnknownKeys = true
@@ -124,6 +153,9 @@ object NativeEngine {
     private external fun nativeRunDoctor(configJson: String): String
 
     @JvmStatic
+    private external fun nativeAutoProbe(configJson: String): String
+
+    @JvmStatic
     private external fun nativeClearCache()
 
     @JvmStatic
@@ -142,6 +174,101 @@ object NativeEngine {
     fun decodeDoctorReport(raw: String): DoctorReport =
         runCatching { json.decodeFromString(DoctorReport.serializer(), raw) }
             .getOrDefault(DoctorReport())
+
+    private fun JsonObject.firstString(vararg keys: String): String? =
+        keys.firstNotNullOfOrNull { key ->
+            (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+        }
+
+    private fun JsonObject.firstInt(vararg keys: String): Int? =
+        keys.firstNotNullOfOrNull { key ->
+            (this[key] as? JsonPrimitive)?.intOrNull
+        }
+
+    private fun JsonObject.firstLong(vararg keys: String): Long? =
+        keys.firstNotNullOfOrNull { key ->
+            (this[key] as? JsonPrimitive)?.longOrNull
+        }
+
+    private fun JsonObject.firstBoolean(vararg keys: String): Boolean? =
+        keys.firstNotNullOfOrNull { key ->
+            (this[key] as? JsonPrimitive)?.booleanOrNull
+        }
+
+    fun decodeAutoProbeReport(raw: String): AutoProbeReport {
+        if (raw.isBlank()) return AutoProbeReport()
+        return runCatching {
+            val root = json.parseToJsonElement(raw) as? JsonObject ?: return@runCatching AutoProbeReport()
+            val arrayElem = listOf("hosts", "results", "targets", "probes", "checks")
+                .firstNotNullOfOrNull { key -> root[key] as? JsonArray }
+            val parsedHosts = arrayElem?.mapNotNull { item ->
+                val obj = item as? JsonObject ?: return@mapNotNull null
+                val stageNum = obj.firstInt("winning_stage", "stage_number", "stage")
+                    ?.takeIf { it in 1..11 }
+                val hostStr = obj.firstString("host", "domain", "target", "name").orEmpty()
+                val stageLabel = obj.firstString(
+                    "stage_label",
+                    "winning_stage_label",
+                    "strategy_label",
+                    "strategy",
+                )
+                val reachable = obj.firstBoolean("reachable", "passed", "ok", "succeeded")
+                    ?: (stageNum != null)
+                val directBlocked = obj.firstBoolean("direct_blocked") ?: false
+                val latencyMs = obj.firstLong("latency_ms", "elapsed_ms", "duration_ms")
+                    ?.coerceAtLeast(0L) ?: 0L
+                val detail = obj.firstString("detail", "error", "message").orEmpty()
+                AutoProbeHostResult(
+                    host = hostStr,
+                    reachable = reachable,
+                    winningStage = stageNum,
+                    stageLabel = stageLabel,
+                    latencyMs = latencyMs,
+                    directBlocked = directBlocked,
+                    detail = detail,
+                )
+            }.orEmpty()
+
+            val winningStage = root.firstInt(
+                "winning_stage",
+                "recommended_stage",
+                "stage_number",
+                "preferred_stage",
+            )?.takeIf { it in 1..11 }
+                ?: parsedHosts.firstOrNull { it.reachable && it.winningStage != null }?.winningStage
+
+            val stageLabel = root.firstString(
+                "stage_label",
+                "winning_stage_label",
+                "recommended_stage_label",
+                "recommended_label",
+                "preferred_stage_label",
+                "strategy_label",
+            ) ?: parsedHosts.firstOrNull {
+                it.winningStage != null && it.winningStage == winningStage && !it.stageLabel.isNullOrBlank()
+            }?.stageLabel
+
+            val recommendedMode = root.firstString("recommended_mode") ?: "tun"
+            val elapsedMs = root.firstLong("elapsed_ms", "duration_ms", "total_ms")
+                ?.coerceAtLeast(0L)
+                ?: parsedHosts.maxOfOrNull { it.latencyMs }
+                ?: 0L
+
+            val ok = root.firstBoolean("ok", "passed")
+                ?: (winningStage != null || parsedHosts.any { it.reachable })
+            val detail = root.firstString("detail", "error", "summary", "message").orEmpty()
+
+            AutoProbeReport(
+                ok = ok,
+                hosts = parsedHosts,
+                recommendedMode = recommendedMode,
+                elapsedMs = elapsedMs,
+                winningStage = winningStage,
+                stageLabel = stageLabel,
+                detail = detail,
+            )
+        }.getOrDefault(AutoProbeReport())
+    }
 
     private fun closeUnownedFd(tunFd: Int) {
         if (tunFd > 2) {
@@ -232,6 +359,29 @@ object NativeEngine {
                         detail = err.message ?: "failed to load native engine",
                     )
                 )
+            )
+        }
+    }
+
+    fun runAutoProbe(config: NativeEngineConfig): AutoProbeReport {
+        return runCatching {
+            ensureLoaded()
+            decodeAutoProbeReport(nativeAutoProbe(encodeConfig(config)))
+        }.getOrElse { err ->
+            AutoProbeReport(
+                ok = false,
+                hosts = listOf(
+                    AutoProbeHostResult(
+                        host = "libvdpi_android.so",
+                        reachable = false,
+                        winningStage = null,
+                        stageLabel = null,
+                        latencyMs = 0L,
+                        directBlocked = false,
+                        detail = err.message ?: "failed to load native engine",
+                    )
+                ),
+                detail = err.message ?: "failed to load native engine",
             )
         }
     }

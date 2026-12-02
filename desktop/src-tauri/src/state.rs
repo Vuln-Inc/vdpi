@@ -400,6 +400,8 @@ pub const fn is_mutating_install_operation(op: Option<ServiceOperationDto>) -> b
                 | ServiceOperationDto::StartingSession
                 | ServiceOperationDto::StoppingSession
                 | ServiceOperationDto::UpdatingApp
+                | ServiceOperationDto::InstallingPacketDriver
+                | ServiceOperationDto::RemovingPacketDriver
         )
     )
 }
@@ -808,6 +810,7 @@ pub const fn engine_mode_to_dto(mode: EngineMode) -> EngineModeDto {
     match mode {
         EngineMode::Tun => EngineModeDto::Tun,
         EngineMode::Proxy => EngineModeDto::Proxy,
+        EngineMode::Packet => EngineModeDto::Packet,
     }
 }
 
@@ -815,6 +818,7 @@ pub const fn engine_mode_from_dto(mode: EngineModeDto) -> EngineMode {
     match mode {
         EngineModeDto::Tun => EngineMode::Tun,
         EngineModeDto::Proxy => EngineMode::Proxy,
+        EngineModeDto::Packet => EngineMode::Packet,
     }
 }
 
@@ -934,6 +938,8 @@ mod tests {
                 ready: true,
                 message: None,
             },
+            packet_driver: crate::models::PacketDriverStatusDto::default(),
+            lan_share: crate::models::LanShareStatusDto::default(),
             split_tunnel_mode: SplitTunnelModeDto::Exclude,
             split_tunnel_count: 2,
             config_path: "C:/vdpi/config.toml".to_string(),

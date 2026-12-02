@@ -1333,7 +1333,7 @@ fn is_config_apply_file_args(args: &[&str]) -> bool {
 }
 
 fn should_prefer_system_binary_for_elevation(args: &[&str]) -> bool {
-    !matches!(args.first().copied(), Some("install"))
+    !matches!(args.first().copied(), Some("install" | "packet-driver"))
 }
 
 #[cfg(any(target_os = "linux", test))]

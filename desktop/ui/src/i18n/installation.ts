@@ -57,6 +57,62 @@ const en = {
   engineTunDesc:
     "Virtual adapter that protects all apps, games, and voice clients with per-app split tunneling.",
 
+  enginePacketTitle: "Packet Mode",
+  enginePacketBadge: "Last resort",
+  enginePacketDesc:
+    "Raw-packet desync for strict ISPs when TUN and Proxy cannot connect. On Windows, downloads signed WinDivert on demand (conflicts with kernel anti-cheats). On Linux, uses native NFQUEUE.",
+  enginePacketUnsupportedDesc:
+    "Packet Mode is not supported on macOS. Use TUN (utun) or Proxy instead.",
+
+  // Packet driver status, controls & progress
+  packetDriverSectionTitle: "Packet Driver",
+  packetDriverBackendWin: "WinDivert {version} (Windows)",
+  packetDriverBackendLinux: "Linux Kernel NFQUEUE",
+  packetDriverStatusNotDownloaded: "Not downloaded",
+  packetDriverStatusInstalled: "Installed",
+  packetDriverStatusVerified: "Installed & SHA-256 verified",
+  packetDriverStatusInvalid: "SHA-256 verification failed",
+  packetDriverStatusActive: "Driver active (WinDivert loaded)",
+  packetDriverStatusNativeNfqueue: "Native Linux NFQUEUE (no download needed)",
+  packetDriverStatusUnsupportedMac: "Unsupported on macOS",
+  packetDriverHintNotDownloaded:
+    "WinDivert is not bundled with vdpi. Download and verify it on demand only if TUN and Proxy fail on your ISP.",
+  packetDriverHintVerified:
+    "Signed WinDivert files passed SHA-256 verification and remain unloaded until Packet Mode starts.",
+  packetDriverHintActive:
+    "WinDivert is currently loaded in the kernel. Switch to TUN or pause protection before launching Vanguard, FACEIT, EAC, or BattlEye.",
+  btnDownloadPacketDriver: "Download & Verify Driver",
+  btnDownloadingPacketDriver: "Downloading driver...",
+  btnRemovePacketDriver: "Remove Driver",
+  btnRemovingPacketDriver: "Removing driver...",
+  packetDriverProgressDownloading: "Downloading official WinDivert archive...",
+  packetDriverProgressVerifying: "Verifying SHA-256 checksums...",
+  packetDriverProgressExtracting: "Extracting verified driver files...",
+  packetDriverProgressReady: "WinDivert driver verified and ready.",
+  packetDriverProgressRemoved: "WinDivert driver unloaded and deleted from disk.",
+  packetDriverProgressFailed: "Driver download or verification failed.",
+
+  // PacketModeWarningModal
+  packetModalTitle: "Packet Mode - Last-Resort Warning",
+  packetModalSubtitle:
+    "Review these technical trade-offs before enabling Packet Mode or downloading the WinDivert driver.",
+  packetModalBullet1Title: "Last-resort fallback only",
+  packetModalBullet1Desc:
+    "Use TUN or Proxy first. Packet Mode is only needed when strict ISP middleboxes block standard userspace handshakes.",
+  packetModalBullet2Title: "Kernel anti-cheat conflict",
+  packetModalBullet2Desc:
+    "WinDivert conflicts with Vanguard, FACEIT, Easy Anti-Cheat (EAC), and BattlEye. Pause protection or switch back to TUN before launching games using kernel anti-cheats.",
+  packetModalBullet3Title: "Antivirus PUA notice & SHA-256 check",
+  packetModalBullet3Desc:
+    "Some security tools flag WinDivert as a Potentially Unwanted Application (PUA) because it inspects raw packets. vdpi downloads the official signed release directly and verifies pinned SHA-256 checksums before use.",
+  packetModalBullet4Title: "Automatic unload & clean deletion",
+  packetModalBullet4Desc:
+    "vdpi automatically stops and deletes the WinDivert service whenever you pause, stop, switch back to TUN/Proxy, or uninstall, and you can delete the driver files from disk anytime.",
+  packetModalCheckboxLabel:
+    "I understand Packet Mode is a last resort and I will switch to TUN or pause before launching games with Vanguard, FACEIT, EAC, or BattlEye.",
+  packetModalConfirm: "Continue with Packet Mode",
+  packetModalCancel: "Cancel",
+
   // Wintun warning strip (missing vs SHA-256 invalid)
   wintunMissingTitle: "wintun.dll is required for TUN Mode",
   wintunMissingDesc:
@@ -80,6 +136,8 @@ const en = {
     "macOS will ask for your administrator password to install the system TUN service.",
   elevationLinuxTun:
     "Linux will show a Polkit authentication prompt to install the system TUN service.",
+  elevationLinuxPacket:
+    "Linux will show a Polkit authentication prompt to configure NFQUEUE packet mode.",
   elevationUnixProxy:
     "No administrator password required for Proxy Mode - installs as a user background service.",
 
@@ -123,6 +181,7 @@ const en = {
   errorTitleCancelledUpgrade: "Update cancelled",
   errorTitleCancelledRepair: "Repair cancelled",
   errorTitleWintun: "TUN driver unavailable",
+  errorTitlePacketDriver: "Packet driver unavailable",
   errorTitleAntivirus: "Blocked by security software",
   errorTitleGeneric: "Operation failed",
   errorHintCancelled:
@@ -135,6 +194,10 @@ const en = {
     "wintun.dll could not be loaded. Switch to Proxy Mode or inspect the application folder.",
   errorHintWintunInvalid:
     "wintun.dll failed SHA-256 verification. Replace it with the official copy in the application folder or switch to Proxy Mode.",
+  errorHintPacketDriverMissing:
+    "WinDivert is not installed yet. Download and verify the driver first, or switch back to TUN or Proxy.",
+  errorHintPacketDriverInvalid:
+    "WinDivert failed SHA-256 verification. Remove and re-download the driver, or switch back to TUN or Proxy.",
   errorHintAntivirus:
     "Security software may have quarantined vdpi.exe or wintun.dll. Allow the app folder and retry.",
   btnTryProxyInstead: "Try Proxy Mode Instead",
@@ -195,12 +258,18 @@ const en = {
   valueUnavailable: "Unavailable",
   engineLabelTun: "TUN (System-wide)",
   engineLabelProxy: "Proxy (Local)",
+  engineLabelPacket: "Packet (Last resort)",
   switchEngineProxy: "Proxy",
   switchEngineTun: "TUN",
+  switchEnginePacket: "Packet",
   switchEngineWintunMissing:
     "TUN requires wintun.dll next to vdpi.exe in the app folder.",
   switchEngineWintunInvalid:
     "TUN is unavailable because wintun.dll failed SHA-256 verification.",
+  switchEnginePacketUnsupported:
+    "Packet Mode is only supported on Windows and Linux.",
+  switchEnginePacketDriverMissing:
+    "Packet Mode requires downloading the verified WinDivert driver first.",
   serviceLabelRunning: "Running",
   serviceLabelStopped: "Stopped",
   serviceLabelNotInstalled: "Not Installed",
@@ -208,10 +277,13 @@ const en = {
   // Engine switch confirm dialog (when active protection is running)
   switchEngineProxyTitle: "Switch engine to Proxy?",
   switchEngineTunTitle: "Switch engine to TUN?",
+  switchEnginePacketTitle: "Switch engine to Packet Mode?",
   switchEngineProxyDesc:
     "Switching engines restarts protection and will briefly interrupt active games, voice calls, and ongoing connections. Proxy mode only covers browsers and proxy-aware apps (not Discord voice, most games, or per-app split tunneling).{adminNote}",
   switchEngineTunDesc:
     "Switching engines restarts protection and will briefly interrupt active games, voice calls, and ongoing connections while the system-wide TUN adapter starts.{adminNote}",
+  switchEnginePacketDesc:
+    "Switching to Packet Mode restarts protection and briefly interrupts active connections. On Windows, WinDivert loads only while protection is active and conflicts with kernel anti-cheats (Vanguard, FACEIT, EAC, BattlEye).{adminNote}",
   switchEngineAdminWindows:
     " Windows may show an administrator (UAC) prompt to restart the background service.",
   switchEngineAdminMac:
@@ -220,6 +292,7 @@ const en = {
     " Linux may show a Polkit authentication prompt to restart the background service.",
   switchEngineProxyConfirm: "Switch to Proxy",
   switchEngineTunConfirm: "Switch to TUN",
+  switchEnginePacketConfirm: "Switch to Packet",
 
   // Management actions
   btnRepairReinstall: "Repair / Reinstall",
@@ -323,6 +396,62 @@ const tr: InstallationDict = {
   engineTunDesc:
     "Uygulama bazlı bölünmüş tünelle tüm uygulamaları, oyunları ve sesli sohbetleri koruyan sanal bağdaştırıcı.",
 
+  enginePacketTitle: "Paket Modu",
+  enginePacketBadge: "Son çare",
+  enginePacketDesc:
+    "TUN ve Proxy bağlanamadığında katı İSS'ler için ham paket ayrıştırma. Windows'ta imzalı WinDivert sürücüsünü isteğe bağlı indirir (çekirdek anti-cheat yazılımlarıyla çakışır). Linux'ta yerleşik NFQUEUE kullanır.",
+  enginePacketUnsupportedDesc:
+    "Paket Modu macOS'ta desteklenmez. Bunun yerine TUN (utun) veya Proxy kullanın.",
+
+  // Packet driver status, controls & progress
+  packetDriverSectionTitle: "Paket Sürücüsü",
+  packetDriverBackendWin: "WinDivert {version} (Windows)",
+  packetDriverBackendLinux: "Linux Çekirdeği NFQUEUE",
+  packetDriverStatusNotDownloaded: "İndirilmedi",
+  packetDriverStatusInstalled: "Kurulu",
+  packetDriverStatusVerified: "Kurulu ve SHA-256 doğrulandı",
+  packetDriverStatusInvalid: "SHA-256 doğrulaması başarısız",
+  packetDriverStatusActive: "Sürücü etkin (WinDivert yüklü)",
+  packetDriverStatusNativeNfqueue: "Yerleşik Linux NFQUEUE (indirme gerekmez)",
+  packetDriverStatusUnsupportedMac: "macOS'ta desteklenmez",
+  packetDriverHintNotDownloaded:
+    "WinDivert, vdpi ile paketli gelmez. Yalnızca İSS'nizde TUN ve Proxy başarısız olursa isteğe bağlı indirip doğrulayın.",
+  packetDriverHintVerified:
+    "İmzalı WinDivert dosyaları SHA-256 doğrulamasından geçti ve Paket Modu başlayana kadar yüklü kalmaz.",
+  packetDriverHintActive:
+    "WinDivert şu anda çekirdekte yüklü. Vanguard, FACEIT, EAC veya BattlEye açmadan önce TUN moduna geçin veya korumayı duraklatın.",
+  btnDownloadPacketDriver: "Sürücüyü İndir ve Doğrula",
+  btnDownloadingPacketDriver: "Sürücü indiriliyor...",
+  btnRemovePacketDriver: "Sürücüyü Kaldır",
+  btnRemovingPacketDriver: "Sürücü kaldırılıyor...",
+  packetDriverProgressDownloading: "Resmi WinDivert arşivi indiriliyor...",
+  packetDriverProgressVerifying: "SHA-256 doğrulama toplamları denetleniyor...",
+  packetDriverProgressExtracting: "Doğrulanmış sürücü dosyaları çıkarılıyor...",
+  packetDriverProgressReady: "WinDivert sürücüsü doğrulandı ve hazır.",
+  packetDriverProgressRemoved: "WinDivert sürücüsü kaldırıldı ve diskten silindi.",
+  packetDriverProgressFailed: "Sürücü indirme veya doğrulama başarısız oldu.",
+
+  // PacketModeWarningModal
+  packetModalTitle: "Paket Modu - Son Çare Uyarısı",
+  packetModalSubtitle:
+    "Paket Modunu etkinleştirmeden veya WinDivert sürücüsünü indirmeden önce bu teknik detayları inceleyin.",
+  packetModalBullet1Title: "Yalnızca son çare olarak kullanın",
+  packetModalBullet1Desc:
+    "Önce TUN veya Proxy kullanın. Paket Modu yalnızca katı İSS DPI sistemleri standart kullanıcı alanı el sıkışmalarını engellediğinde gerekir.",
+  packetModalBullet2Title: "Çekirdek anti-cheat çakışması",
+  packetModalBullet2Desc:
+    "WinDivert; Vanguard, FACEIT, Easy Anti-Cheat (EAC) ve BattlEye ile çakışır. Çekirdek anti-cheat kullanan oyunları açmadan önce korumayı duraklatın veya TUN moduna geçin.",
+  packetModalBullet3Title: "Antivirüs PUA uyarısı ve SHA-256 doğrulaması",
+  packetModalBullet3Desc:
+    "Bazı güvenlik yazılımları ham paket incelediği için WinDivert'i İstenmeyebilecek Uygulama (PUA) olarak işaretleyebilir. vdpi resmi imzalı sürümü doğrudan indirir ve kullanmadan önce sabitlenmiş SHA-256 toplamlarını doğrular.",
+  packetModalBullet4Title: "Otomatik kaldırma ve temiz silme",
+  packetModalBullet4Desc:
+    "vdpi duraklattığınızda, durdurduğunuzda, TUN/Proxy moduna döndüğünüzde veya kaldırdığınızda WinDivert servisini otomatik durdurup siler; sürücü dosyalarını istediğiniz zaman diskten kaldırabilirsiniz.",
+  packetModalCheckboxLabel:
+    "Paket Modunun son çare olduğunu ve Vanguard, FACEIT, EAC veya BattlEye kullanan oyunları açmadan önce TUN moduna geçeceğimi veya duraklatacağımı anlıyorum.",
+  packetModalConfirm: "Paket Modu ile Devam Et",
+  packetModalCancel: "İptal",
+
   // Wintun warning strip (missing vs SHA-256 invalid)
   wintunMissingTitle: "TUN Modu için wintun.dll gerekli",
   wintunMissingDesc:
@@ -346,6 +475,8 @@ const tr: InstallationDict = {
     "Sistem TUN servisini kurmak için macOS yönetici parolanızı isteyecektir.",
   elevationLinuxTun:
     "Sistem TUN servisini kurmak için Linux Polkit kimlik doğrulama penceresi açacaktır.",
+  elevationLinuxPacket:
+    "Linux, NFQUEUE paket modunu yapılandırmak için Polkit kimlik doğrulama penceresi açacaktır.",
   elevationUnixProxy:
     "Proxy Modu için yönetici parolası gerekmez - kullanıcı arka plan servisi olarak kurulur.",
 
@@ -389,6 +520,7 @@ const tr: InstallationDict = {
   errorTitleCancelledUpgrade: "Güncelleme iptal edildi",
   errorTitleCancelledRepair: "Onarım iptal edildi",
   errorTitleWintun: "TUN sürücüsü kullanılamıyor",
+  errorTitlePacketDriver: "Paket sürücüsü kullanılamıyor",
   errorTitleAntivirus: "Güvenlik yazılımı tarafından engellendi",
   errorTitleGeneric: "İşlem başarısız oldu",
   errorHintCancelled:
@@ -401,6 +533,10 @@ const tr: InstallationDict = {
     "wintun.dll yüklenemedi. Proxy Moduna geçin veya uygulama klasörünü kontrol edin.",
   errorHintWintunInvalid:
     "wintun.dll SHA-256 doğrulamasından geçemedi. Uygulama klasöründeki dosyayı resmi kopyayla değiştirin veya Proxy Moduna geçin.",
+  errorHintPacketDriverMissing:
+    "WinDivert henüz kurulmadı. Önce sürücüyü indirip doğrulayın veya TUN ya da Proxy moduna dönün.",
+  errorHintPacketDriverInvalid:
+    "WinDivert SHA-256 doğrulamasından geçemedi. Sürücüyü kaldırıp yeniden indirin veya TUN ya da Proxy moduna dönün.",
   errorHintAntivirus:
     "Güvenlik yazılımı vdpi.exe veya wintun.dll dosyasını karantinaya almış olabilir. Uygulama klasörüne izin verip tekrar deneyin.",
   btnTryProxyInstead: "Proxy Modunu Dene",
@@ -461,12 +597,18 @@ const tr: InstallationDict = {
   valueUnavailable: "Yok",
   engineLabelTun: "TUN (Tüm sistem)",
   engineLabelProxy: "Proxy (Yerel)",
+  engineLabelPacket: "Paket (Son çare)",
   switchEngineProxy: "Proxy",
   switchEngineTun: "TUN",
+  switchEnginePacket: "Paket",
   switchEngineWintunMissing:
     "TUN modu için uygulama klasöründe vdpi.exe yanında wintun.dll gerekir.",
   switchEngineWintunInvalid:
     "wintun.dll SHA-256 doğrulamasından geçemediği için TUN kullanılamıyor.",
+  switchEnginePacketUnsupported:
+    "Paket Modu yalnızca Windows ve Linux'ta desteklenir.",
+  switchEnginePacketDriverMissing:
+    "Paket Modu için önce doğrulanmış WinDivert sürücüsünün indirilmesi gerekir.",
   serviceLabelRunning: "Çalışıyor",
   serviceLabelStopped: "Durduruldu",
   serviceLabelNotInstalled: "Kurulu Değil",
@@ -474,10 +616,13 @@ const tr: InstallationDict = {
   // Engine switch confirm dialog (when active protection is running)
   switchEngineProxyTitle: "Motor Proxy olarak değiştirilsin mi?",
   switchEngineTunTitle: "Motor TUN olarak değiştirilsin mi?",
+  switchEnginePacketTitle: "Motor Paket Moduna geçirilsin mi?",
   switchEngineProxyDesc:
     "Motor değiştirmek korumayı yeniden başlatır; etkin oyunlar, sesli aramalar ve mevcut bağlantılar kısa süreliğine kesilir. Proxy modu yalnızca tarayıcıları ve proxy destekli uygulamaları kapsar (Discord sesini, çoğu oyunu veya uygulama bazlı bölünmüş tüneli değil).{adminNote}",
   switchEngineTunDesc:
     "Motor değiştirmek korumayı yeniden başlatır; tüm sistem için TUN bağdaştırıcısı başlarken etkin oyunlar, sesli aramalar ve mevcut bağlantılar kısa süreliğine kesilir.{adminNote}",
+  switchEnginePacketDesc:
+    "Paket Moduna geçmek korumayı yeniden başlatır ve etkin bağlantıları kısa süreliğine keser. Windows'ta WinDivert yalnızca koruma etkinken yüklenir ve çekirdek anti-cheat yazılımlarıyla (Vanguard, FACEIT, EAC, BattlEye) çakışır.{adminNote}",
   switchEngineAdminWindows:
     " Arka plan servisini yeniden başlatmak için Windows yönetici (UAC) onayı istenebilir.",
   switchEngineAdminMac:
@@ -486,6 +631,7 @@ const tr: InstallationDict = {
     " Arka plan servisini yeniden başlatmak için Linux Polkit kimlik doğrulama penceresi açılabilir.",
   switchEngineProxyConfirm: "Proxy'ye Geç",
   switchEngineTunConfirm: "TUN'a Geç",
+  switchEnginePacketConfirm: "Paket Moduna Geç",
 
   // Management actions
   btnRepairReinstall: "Onar / Yeniden Kur",

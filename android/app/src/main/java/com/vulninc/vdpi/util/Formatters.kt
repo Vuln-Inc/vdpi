@@ -35,6 +35,21 @@ fun formatUptime(totalSecs: Long): String {
     return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
 }
 
+fun defaultStageKeyForNumber(stageNumber: Int): String = when (stageNumber) {
+    1 -> "ComboMultiRecord"
+    2 -> "OobSniDesync"
+    3 -> "MultiRecordOob"
+    4 -> "FineFragment"
+    5 -> "DeepRecordStorm"
+    6 -> "SlowSniSlice"
+    7 -> "DirectPassthrough"
+    8 -> "MicroPacedSniLead"
+    9 -> "TlsRecordFloodOob"
+    10 -> "ReverseTlsHeaderSplit"
+    11 -> "HybridMaxDesync"
+    else -> ""
+}
+
 fun formatStageLabel(stageLabel: String): String = when (stageLabel) {
     "ComboMultiRecord" -> "Combo"
     "OobSniDesync" -> "OOB SNI"
@@ -43,6 +58,10 @@ fun formatStageLabel(stageLabel: String): String = when (stageLabel) {
     "DeepRecordStorm" -> "Deep Storm"
     "SlowSniSlice" -> "Slow SNI"
     "DirectPassthrough" -> "Passthrough"
+    "MicroPacedSniLead" -> "Micro-Paced SNI"
+    "TlsRecordFloodOob" -> "Record Flood + OOB"
+    "ReverseTlsHeaderSplit" -> "TLS Header Split"
+    "HybridMaxDesync" -> "Hybrid Max"
     else -> stageLabel
 }
 
@@ -50,7 +69,9 @@ fun formatStageLabel(stageLabel: String, strings: VdpiStrings): String =
     strings.stageLabel(stageLabel)
 
 fun formatStageShort(stageNumber: Int, stageLabel: String): String {
-    return "Stage $stageNumber · ${formatStageLabel(stageLabel)}"
+    val resolvedKey = stageLabel.ifBlank { defaultStageKeyForNumber(stageNumber) }
+    val display = formatStageLabel(resolvedKey)
+    return if (display.isNotBlank()) "Stage $stageNumber · $display" else "Stage $stageNumber"
 }
 
 fun formatStageShort(stageNumber: Int, stageLabel: String, strings: VdpiStrings): String =

@@ -8,8 +8,30 @@ import com.vulninc.vdpi.data.SplitTunnelMode
 import com.vulninc.vdpi.data.ThemePreference
 import com.vulninc.vdpi.data.UpdateDownloadFailureReason
 import com.vulninc.vdpi.engine.DesyncMode
+import com.vulninc.vdpi.util.defaultStageKeyForNumber
 import com.vulninc.vdpi.vpn.TunnelPhase
 import java.util.Locale
+
+@Immutable
+data class AutoProbeStrings(
+    val stageMicroPacedSni: String,
+    val stageRecordFloodOob: String,
+    val stageTlsHeaderSplit: String,
+    val stageHybridMax: String,
+    val sectionTitle: String,
+    val actionRun: String,
+    val actionRerun: String,
+    val runningMessage: String,
+    val idleMessage: String,
+    val emptyMessage: String,
+    val footerHint: String,
+    val winningStageLabel: String,
+    val directBlockedTag: String,
+    val stageUnresolved: String,
+    val reportSectionHeader: String,
+    val reportWinningStageLabel: String,
+    val reportNoStage: String,
+)
 
 @Immutable
 data class UpdateDownloadStrings(
@@ -246,6 +268,7 @@ data class VdpiStrings(
     val updateCheckFailed: String,
     val cdDismissUpdate: String,
     val updateDownload: UpdateDownloadStrings,
+    val autoProbe: AutoProbeStrings,
 
     val sectionAbout: String,
     val labelGitHubRepo: String,
@@ -367,11 +390,66 @@ data class VdpiStrings(
         "DeepRecordStorm" -> stageDeepStorm
         "SlowSniSlice" -> stageSlowSni
         "DirectPassthrough" -> stagePassthrough
+        "MicroPacedSniLead" -> autoProbe.stageMicroPacedSni
+        "TlsRecordFloodOob" -> autoProbe.stageRecordFloodOob
+        "ReverseTlsHeaderSplit" -> autoProbe.stageTlsHeaderSplit
+        "HybridMaxDesync" -> autoProbe.stageHybridMax
         else -> rawStageLabel
     }
 
-    fun stageShort(stageNumber: Int, rawStageLabel: String): String =
-        "$stageWord $stageNumber \u00B7 ${stageLabel(rawStageLabel)}"
+    fun stageShort(stageNumber: Int, rawStageLabel: String): String {
+        val resolvedKey = rawStageLabel.ifBlank { defaultStageKeyForNumber(stageNumber) }
+        val display = stageLabel(resolvedKey)
+        return if (display.isNotBlank()) {
+            "$stageWord $stageNumber \u00B7 $display"
+        } else {
+            "$stageWord $stageNumber"
+        }
+    }
+
+    fun autoProbeFormatElapsed(elapsedMs: Long): String {
+        val safe = elapsedMs.coerceAtLeast(0L)
+        if (safe < 1000L) return "$safe ms"
+        val secs = String.format(Locale.US, "%.1f", safe / 1000.0)
+        return if (isTurkish) "$secs sn" else "${secs}s"
+    }
+
+    fun autoProbeSummary(reachableCount: Int, total: Int, elapsedMs: Long): String {
+        val elapsed = autoProbeFormatElapsed(elapsedMs)
+        return if (reachableCount == total && total > 0) {
+            if (isTurkish) {
+                "$total sunucunun tamamına ulaşıldı ($elapsed)"
+            } else {
+                "All $total hosts reached ($elapsed)"
+            }
+        } else {
+            if (isTurkish) {
+                "$total sunucudan $reachableCount erişilebilir ($elapsed)"
+            } else {
+                "$reachableCount of $total hosts reached ($elapsed)"
+            }
+        }
+    }
+
+    fun autoProbeWinningSummary(stageNumber: Int, rawStageLabel: String?): String =
+        "${autoProbe.winningStageLabel}: ${stageShort(stageNumber, rawStageLabel.orEmpty())}"
+
+    fun autoProbeHostStageBadge(stageNumber: Int?, rawStageLabel: String?): String =
+        if (stageNumber != null && stageNumber in 1..11) {
+            stageShort(stageNumber, rawStageLabel.orEmpty())
+        } else {
+            autoProbe.stageUnresolved
+        }
+
+    fun reportAutoProbeHeader(ok: Boolean, reachableCount: Int, total: Int, elapsedMs: Long): String {
+        val badge = if (ok) reportBadgePass else reportBadgeFail
+        val elapsed = autoProbeFormatElapsed(elapsedMs)
+        return if (isTurkish) {
+            "${autoProbe.reportSectionHeader}: $badge ($reachableCount/$total sunucu, $elapsed)"
+        } else {
+            "${autoProbe.reportSectionHeader}: $badge ($reachableCount/$total hosts, $elapsed)"
+        }
+    }
 
     fun tileStage(stageNumber: Int): String =
         "$stageWord ${stageNumber.coerceAtLeast(1)}"
@@ -716,7 +794,7 @@ val EnglishStrings = VdpiStrings(
     settingsTitle = "Settings",
     sectionDesyncEngine = "Desync Engine",
     desyncComboLabel = "Combo",
-    desyncComboSummary = "4-record TLS split + adaptive 7-stage auto-heal",
+    desyncComboSummary = "4-record TLS split + adaptive 11-stage auto-heal",
     desyncTlsRecordLabel = "TLS Record",
     desyncTlsRecordSummary = "Split ClientHello across two RFC TLS records",
     desyncFragmentLabel = "Fragment",
@@ -798,6 +876,25 @@ val EnglishStrings = VdpiStrings(
         updateErrorChecksumMismatch = "SHA-256 verification failed",
         updateErrorFileTooLarge = "Update file exceeds size limit",
         updateErrorStorage = "Could not save update file",
+    ),
+    autoProbe = AutoProbeStrings(
+        stageMicroPacedSni = "Micro-Paced SNI",
+        stageRecordFloodOob = "Record Flood + OOB",
+        stageTlsHeaderSplit = "TLS Header Split",
+        stageHybridMax = "Hybrid Max",
+        sectionTitle = "5s ISP Auto-Probe",
+        actionRun = "Run 5s Auto-Probe",
+        actionRerun = "Re-run Auto-Probe",
+        runningMessage = "Probing stages 1-11 against your ISP (~5s)...",
+        idleMessage = "Detect and cache the fastest working desync stage (1-11) for your current network.",
+        emptyMessage = "No host results returned. Tap Re-run Auto-Probe to try again.",
+        footerHint = "Runs a 5-second local multi-stage probe across representative hosts and caches the winning stage.",
+        winningStageLabel = "Winning Stage",
+        directBlockedTag = "DPI blocked direct",
+        stageUnresolved = "No stage",
+        reportSectionHeader = "5s ISP Auto-Probe",
+        reportWinningStageLabel = "Winning Stage",
+        reportNoStage = "none",
     ),
 
     sectionAbout = "About",
@@ -993,7 +1090,7 @@ val TurkishStrings = VdpiStrings(
     settingsTitle = "Ayarlar",
     sectionDesyncEngine = "Desync Motoru",
     desyncComboLabel = "Kombo",
-    desyncComboSummary = "4 kayıtlı TLS bölme + 7 aşamalı otomatik onarım",
+    desyncComboSummary = "4 kayıtlı TLS bölme + 11 aşamalı otomatik onarım",
     desyncTlsRecordLabel = "TLS Kaydı",
     desyncTlsRecordSummary = "ClientHello paketini iki RFC TLS kaydına böler",
     desyncFragmentLabel = "Parçalama",
@@ -1075,6 +1172,25 @@ val TurkishStrings = VdpiStrings(
         updateErrorChecksumMismatch = "SHA-256 doğrulaması başarısız",
         updateErrorFileTooLarge = "Güncelleme dosyası boyut sınırını aşıyor",
         updateErrorStorage = "Güncelleme dosyası kaydedilemedi",
+    ),
+    autoProbe = AutoProbeStrings(
+        stageMicroPacedSni = "Mikro SNI",
+        stageRecordFloodOob = "Kayıt Akışı + OOB",
+        stageTlsHeaderSplit = "TLS Başlık Bölme",
+        stageHybridMax = "Hibrit Maks",
+        sectionTitle = "5sn İSS Otomatik Tarama",
+        actionRun = "5sn Otomatik Tarama",
+        actionRerun = "Taramayı Tekrarla",
+        runningMessage = "İSS ağınız için 1-11 arası aşamalar taranıyor (~5sn)...",
+        idleMessage = "Mevcut ağınız için en hızlı çalışan desync aşamasını (1-11) algılar ve önbelleğe kaydeder.",
+        emptyMessage = "Sunucu sonucu alınamadı. Yeniden denemek için Taramayı Tekrarla'ya dokunun.",
+        footerHint = "Örnek sunucularda 5 saniyelik yerel çok aşamalı tarama yapar ve kazanan aşamayı önbelleğe kaydeder.",
+        winningStageLabel = "Kazanan Aşama",
+        directBlockedTag = "Doğrudan erişim DPI engelli",
+        stageUnresolved = "Aşama yok",
+        reportSectionHeader = "5sn İSS Otomatik Tarama",
+        reportWinningStageLabel = "Kazanan Aşama",
+        reportNoStage = "yok",
     ),
 
     sectionAbout = "Hakkında",

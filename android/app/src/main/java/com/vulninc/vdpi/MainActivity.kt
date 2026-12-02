@@ -657,6 +657,7 @@ private fun VdpiAppRoot(
                                             onInstallUpdate = viewModel::requestInstallReadyApk,
                                             onFormatDiagnosticsReport = viewModel::formatDiagnosticsReport,
                                             onDismissUpdate = viewModel::dismissAvailableUpdate,
+                                            onRunAutoProbe = viewModel::runAutoProbe,
                                         )
 
                                         MainTab.APPS -> AppsScreen(

@@ -52,6 +52,45 @@ fn persist_language_to_config(_lang: Lang) -> Result<()> {
     Ok(())
 }
 
+fn persist_packet_warning_accepted_at(path: &Path) -> Result<()> {
+    let (_, mut file_cfg) = vdpi::config_file::load_file_config_or_default(Some(path), false)?;
+    file_cfg
+        .schema_version
+        .get_or_insert(vdpi::config_file::CONFIG_SCHEMA_VERSION);
+    file_cfg.packet_warning_accepted = Some(true);
+    vdpi::config_file::save_file_config_atomic(path, &file_cfg)
+}
+
+#[cfg(not(test))]
+pub(super) fn persist_packet_warning_accepted() -> Result<()> {
+    persist_packet_warning_accepted_at(&vdpi::config_file::user_config_path())
+}
+
+#[cfg(test)]
+pub(super) fn persist_packet_warning_accepted() -> Result<()> {
+    Ok(())
+}
+
+/// Packet Mode is opt-in only on Windows (WinDivert) and Linux (NFQUEUE); unavailable on macOS.
+pub(super) const fn packet_mode_supported_on_platform() -> bool {
+    cfg!(any(target_os = "windows", target_os = "linux"))
+}
+
+pub(super) const fn packet_mode_backend_label() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "WinDivert"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "NFQUEUE"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        "Unsupported"
+    }
+}
+
 pub(super) fn toggle_and_persist_language() -> String {
     let next = active_lang().toggle();
     i18n::set_language_pref(Some(next));
@@ -481,6 +520,7 @@ const fn engine_label(engine: EngineMode) -> &'static str {
     match engine {
         EngineMode::Tun => "TUN",
         EngineMode::Proxy => "Proxy",
+        EngineMode::Packet => "Packet",
     }
 }
 
@@ -530,7 +570,7 @@ fn build_anti_dpi_row(live: &LiveEngineStatus, configured_dns: &str) -> StatusRo
 
     let active_word = tr("Active", "Etkin");
     let value = if parts.is_empty() {
-        if live.engine == EngineMode::Tun {
+        if matches!(live.engine, EngineMode::Tun | EngineMode::Packet) {
             active_word.to_string()
         } else {
             format!("{active_word} · {}", SocketAddr::new(live.addr, live.port))
@@ -543,7 +583,7 @@ fn build_anti_dpi_row(live: &LiveEngineStatus, configured_dns: &str) -> StatusRo
 
 fn build_engine_row(status: &ControlCenterStatus) -> StatusRow {
     let row_label = tr("Engine", "Motor");
-    let badge = status
+    let vpn_badge = status
         .live_engine
         .as_ref()
         .and_then(|l| l.vpn_conflict.as_deref())
@@ -559,6 +599,14 @@ fn build_engine_row(status: &ControlCenterStatus) -> StatusRow {
         .map(|v| (format!("VPN: {v}"), StatusTone::Warning));
 
     if let Some(live) = status.live_engine.as_ref() {
+        let badge = vpn_badge.or_else(|| {
+            (live.engine == EngineMode::Packet).then(|| {
+                (
+                    i18n::packet_anticheat_badge_for(active_lang()).to_string(),
+                    StatusTone::Warning,
+                )
+            })
+        });
         let value = match live.engine {
             EngineMode::Tun => {
                 let mut parts = vec!["TUN".to_string()];
@@ -589,11 +637,35 @@ fn build_engine_row(status: &ControlCenterStatus) -> StatusRow {
                 parts.join(" · ")
             }
             EngineMode::Proxy => format!("Proxy · {}", SocketAddr::new(live.addr, live.port)),
+            EngineMode::Packet => {
+                let mut parts = vec!["Packet".to_string()];
+                let backend = packet_mode_backend_label();
+                if backend != "Unsupported" {
+                    parts.push(backend.to_string());
+                }
+                if let Some(rss) = format_rss_mb(live.rss_kb) {
+                    let current_len: usize = parts.iter().map(|p| p.chars().count()).sum::<usize>()
+                        + parts.len().saturating_sub(1) * 3;
+                    let max_len = if badge.is_some() { 38 } else { 48 };
+                    if current_len + 3 + rss.len() <= max_len {
+                        parts.push(rss);
+                    }
+                }
+                parts.join(" · ")
+            }
         };
 
         return StatusRow::new(row_label, value, StatusTone::Active).with_badge(badge);
     }
 
+    let badge = vpn_badge.or_else(|| {
+        (status.configured_engine == EngineMode::Packet).then(|| {
+            (
+                i18n::packet_anticheat_badge_for(active_lang()).to_string(),
+                StatusTone::Warning,
+            )
+        })
+    });
     let label = engine_label(status.configured_engine);
     let state_suffix = match status.service_state {
         ServiceState::Stopped => tr("paused", "duraklatıldı"),
@@ -692,7 +764,7 @@ fn reset_network_item() -> MenuItem {
     )
 }
 
-fn active_or_configured_engine(status: &ControlCenterStatus) -> EngineMode {
+pub(super) fn active_or_configured_engine(status: &ControlCenterStatus) -> EngineMode {
     status
         .live_engine
         .as_ref()
@@ -727,6 +799,14 @@ fn switch_engine_item(current: EngineMode) -> MenuItem {
             tr(
                 "Browsers & apps - no Admin, lightweight, VPN-friendly.",
                 "Tarayıcı ve uygulamalar - Yönetici gerektirmez, hafif, VPN uyumlu.",
+            ),
+        ),
+        EngineMode::Packet => MenuItem::new(
+            Choice::SwitchEngine(EngineMode::Tun),
+            tr("Switch to TUN mode", "TUN moduna geç"),
+            tr(
+                "Return to TUN (unloads packet driver, anti-cheat safe).",
+                "TUN'a dön (paket sürücüsünü kaldırır, hile koruması uyumlu).",
             ),
         ),
     }
@@ -1665,6 +1745,142 @@ fn confirm_reset_network_console(
     Ok(None)
 }
 
+fn confirm_packet_mode_console(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> io::Result<bool> {
+    let lang = active_lang();
+    writeln!(output, "\n  ! {}", i18n::packet_mode_warning_title_for(lang))?;
+    writeln!(output, "  {}", i18n::packet_mode_warning_body_for(lang))?;
+    write!(
+        output,
+        "  {}",
+        tr(
+            "Enable Packet Mode anyway? [y/N]: ",
+            "Paket Modunu yine de etkinleştirilsin mi? [e/H]: ",
+        )
+    )?;
+    output.flush()?;
+    let mut answer = String::new();
+    if input.read_line(&mut answer)? == 0 {
+        return Ok(false);
+    }
+    let confirm = answer.trim();
+    if confirm.eq_ignore_ascii_case("y")
+        || confirm.eq_ignore_ascii_case("yes")
+        || (lang == Lang::Tr
+            && (confirm.eq_ignore_ascii_case("e") || confirm.eq_ignore_ascii_case("evet")))
+    {
+        let _ = persist_packet_warning_accepted();
+        return Ok(true);
+    }
+    writeln!(
+        output,
+        "  {}",
+        tr("Packet Mode canceled.", "Paket Modu iptal edildi.")
+    )?;
+    Ok(false)
+}
+
+fn read_engine_choice_for_platform(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    current_engine: EngineMode,
+    packet_supported: bool,
+) -> io::Result<Option<EngineMode>> {
+    let lang = active_lang();
+    let active_tag = tr(" [active]", " [etkin]");
+    writeln!(
+        output,
+        "\n  {}",
+        tr("Choose engine mode", "Motor modunu seçin")
+    )?;
+    writeln!(
+        output,
+        "  1  {:<26} {}{}",
+        tr("TUN Mode (Recommended)", "TUN Modu (Önerilen)"),
+        tr(
+            "All apps & games, anti-cheat safe.",
+            "Tüm uygulama ve oyunlar, hile koruması uyumlu.",
+        ),
+        if current_engine == EngineMode::Tun {
+            active_tag
+        } else {
+            ""
+        }
+    )?;
+    writeln!(
+        output,
+        "  2  {:<26} {}{}",
+        tr("Proxy Mode", "Proxy Modu"),
+        tr(
+            "Browsers & apps, lightweight, no driver.",
+            "Tarayıcı ve uygulamalar, hafif, sürücüsüz.",
+        ),
+        if current_engine == EngineMode::Proxy {
+            active_tag
+        } else {
+            ""
+        }
+    )?;
+    if packet_supported {
+        writeln!(
+            output,
+            "  3  {:<26} {}{}",
+            i18n::packet_mode_title_for(lang),
+            i18n::packet_mode_short_desc_for(lang),
+            if current_engine == EngineMode::Packet {
+                active_tag
+            } else {
+                ""
+            }
+        )?;
+    } else {
+        writeln!(output, "  -  {}", i18n::packet_mode_macos_note_for(lang))?;
+    }
+
+    let max_slot = if packet_supported { 3 } else { 2 };
+    let mut answer = String::new();
+    loop {
+        match lang {
+            Lang::En => write!(output, "  Choose engine [1-{max_slot} / b back]: ")?,
+            Lang::Tr => write!(output, "  Motor seçin [1-{max_slot} / b geri]: ")?,
+        }
+        output.flush()?;
+        answer.clear();
+        if input.read_line(&mut answer)? == 0 {
+            return Ok(None);
+        }
+        let trimmed = answer.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("b")
+            || trimmed.eq_ignore_ascii_case("q")
+        {
+            return Ok(None);
+        }
+        match trimmed {
+            "1" => return Ok(Some(EngineMode::Tun)),
+            "2" => return Ok(Some(EngineMode::Proxy)),
+            "3" if packet_supported => {
+                if confirm_packet_mode_console(input, output)? {
+                    return Ok(Some(EngineMode::Packet));
+                }
+                continue;
+            }
+            _ => match lang {
+                Lang::En => writeln!(
+                    output,
+                    "  Enter a number from 1 to {max_slot}, or b to go back."
+                )?,
+                Lang::Tr => writeln!(
+                    output,
+                    "  1 ile {max_slot} arasında bir sayı girin veya geri dönmek için b yazın."
+                )?,
+            },
+        }
+    }
+}
+
 fn read_choice_with_options<F>(
     mut input: impl BufRead,
     mut output: impl Write,
@@ -1677,6 +1893,7 @@ fn read_choice_with_options<F>(
 where
     F: FnMut() -> ControlCenterStatus,
 {
+    let mut current_engine = active_or_configured_engine(initial_status);
     let mut menu = build_menu_with_options(initial_status, notice, configured_dns, split_tunnel);
     if menu.items.is_empty() {
         return Ok(Choice::Cancel);
@@ -1713,6 +1930,7 @@ where
         if trimmed.eq_ignore_ascii_case("g") {
             let notice_msg = toggle_and_persist_language();
             let latest = refresh();
+            current_engine = active_or_configured_engine(&latest);
             menu = build_menu_with_options(
                 &latest,
                 Some(&notice_msg),
@@ -1727,6 +1945,7 @@ where
         }
         if trimmed.eq_ignore_ascii_case("r") {
             let latest = refresh();
+            current_engine = active_or_configured_engine(&latest);
             menu = build_menu_with_options(
                 &latest,
                 Some(tr("Status refreshed.", "Durum yenilendi.")),
@@ -1739,12 +1958,37 @@ where
             print_console_menu(&mut output, &menu)?;
             continue;
         }
+        if trimmed.eq_ignore_ascii_case("e") {
+            if let Some(engine) = read_engine_choice_for_platform(
+                &mut input,
+                &mut output,
+                current_engine,
+                packet_mode_supported_on_platform(),
+            )? {
+                return Ok(Choice::SwitchEngine(engine));
+            }
+            print_console_menu(&mut output, &menu)?;
+            continue;
+        }
         if trimmed.eq_ignore_ascii_case("m") {
             if let Some(item) = menu
                 .items
                 .iter()
                 .find(|item| matches!(item.choice, Choice::SwitchEngine(_)))
             {
+                if item.choice == Choice::SwitchEngine(EngineMode::Packet) {
+                    if !packet_mode_supported_on_platform() {
+                        writeln!(
+                            output,
+                            "  {}",
+                            i18n::packet_mode_macos_note_for(active_lang())
+                        )?;
+                        continue;
+                    }
+                    if !confirm_packet_mode_console(&mut input, &mut output)? {
+                        continue;
+                    }
+                }
                 return Ok(item.choice.clone());
             }
         }
@@ -1792,6 +2036,20 @@ where
                     return Ok(choice);
                 }
                 continue;
+            }
+            if item.choice == Choice::SwitchEngine(EngineMode::Packet) {
+                if !packet_mode_supported_on_platform() {
+                    writeln!(
+                        output,
+                        "  {}",
+                        i18n::packet_mode_macos_note_for(active_lang())
+                    )?;
+                    continue;
+                }
+                if !confirm_packet_mode_console(&mut input, &mut output)? {
+                    continue;
+                }
+                return Ok(Choice::SwitchEngine(EngineMode::Packet));
             }
             if item.choice == Choice::Uninstall {
                 write!(
@@ -3457,6 +3715,148 @@ mod tests {
         let (_, loaded_en) =
             vdpi::config_file::load_file_config(Some(&path), false).expect("reload config");
         assert_eq!(loaded_en.language.as_deref(), Some("en"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_menu_packet_mode_live_and_offline_shows_anticheat_badge_and_tun_return() {
+        let mut live_packet = sample_live_tun_engine();
+        live_packet.engine = EngineMode::Packet;
+        live_packet.tun_interface = None;
+        live_packet.physical_nic = None;
+
+        let running_packet = ControlCenterStatus {
+            installed: Some(sample_info(Some("0.7.0"), "0.7.0", VersionRelation::Same)),
+            service_state: ServiceState::Running,
+            live_engine: Some(live_packet),
+            configured_engine: EngineMode::Packet,
+            vpn_conflict: None,
+        };
+        let menu = build_menu(&running_packet, None);
+        assert_eq!(menu.status_rows.len(), 3);
+        assert!(menu.status_rows[1].value.starts_with("Packet"));
+        assert_eq!(menu.status_rows[1].tone, StatusTone::Active);
+        assert_eq!(
+            menu.status_rows[1].badge,
+            Some(("ANTI-CHEAT".to_string(), StatusTone::Warning))
+        );
+        assert_eq!(
+            menu.items[2].choice,
+            Choice::SwitchEngine(EngineMode::Tun)
+        );
+        assert_eq!(menu.items[2].title, "Switch to TUN mode");
+        assert!(menu.items[2].hint.chars().count() <= 60);
+
+        // Offline Packet Mode still shows Packet label and ANTI-CHEAT warning badge.
+        let offline_packet = ControlCenterStatus {
+            installed: Some(sample_info(Some("0.7.0"), "0.7.0", VersionRelation::Same)),
+            service_state: ServiceState::Stopped,
+            live_engine: None,
+            configured_engine: EngineMode::Packet,
+            vpn_conflict: None,
+        };
+        let offline_menu = build_menu(&offline_packet, None);
+        assert_eq!(
+            offline_menu.status_rows[1],
+            StatusRow::new("Engine", "Packet (paused)", StatusTone::Neutral)
+                .with_badge(Some(("ANTI-CHEAT".to_string(), StatusTone::Warning)))
+        );
+
+        // Turkish parity check.
+        {
+            let _guard = i18n::push_thread_lang(Some(Lang::Tr));
+            let tr_menu = build_menu(&offline_packet, None);
+            assert_eq!(
+                tr_menu.status_rows[1],
+                StatusRow::new("Motor", "Packet (duraklatıldı)", StatusTone::Neutral)
+                    .with_badge(Some(("HİLE KORUMASI".to_string(), StatusTone::Warning)))
+            );
+            let switch_item = tr_menu
+                .items
+                .iter()
+                .find(|i| i.choice == Choice::SwitchEngine(EngineMode::Tun))
+                .expect("TUN return item");
+            assert!(switch_item.hint.chars().count() <= 60);
+        }
+    }
+
+    #[test]
+    fn console_engine_picker_packet_mode_requires_confirm_and_is_hidden_on_macos() {
+        // Windows/Linux: Packet Mode is shown as 3rd opt-in choice; 'n' cancels, 'y' confirms.
+        let mut out = Vec::new();
+        let chosen = read_engine_choice_for_platform(
+            &mut &b"3\nn\n3\ny\n"[..],
+            &mut out,
+            EngineMode::Tun,
+            true,
+        )
+        .unwrap();
+        assert_eq!(chosen, Some(EngineMode::Packet));
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("Packet Mode (Last Resort)"));
+        assert!(out.contains("Vanguard"));
+        assert!(out.contains("FACEIT"));
+        assert!(out.contains("PUA"));
+        assert!(out.contains("Packet Mode canceled."));
+        assert!(out.contains("Choose engine [1-3 / b back]: "));
+
+        // macOS (packet_supported = false): 3rd option is hidden with note and '3' is rejected.
+        let mut mac_out = Vec::new();
+        let mac_chosen = read_engine_choice_for_platform(
+            &mut &b"3\n2\n"[..],
+            &mut mac_out,
+            EngineMode::Tun,
+            false,
+        )
+        .unwrap();
+        assert_eq!(mac_chosen, Some(EngineMode::Proxy));
+        let mac_out = String::from_utf8(mac_out).unwrap();
+        assert!(mac_out.contains("unavailable on macOS"));
+        assert!(mac_out.contains("Choose engine [1-2 / b back]: "));
+        assert!(mac_out.contains("Enter a number from 1 to 2, or b to go back."));
+
+        // Turkish confirmation accepts 'e' and cancels on 'h'.
+        {
+            let _guard = i18n::push_thread_lang(Some(Lang::Tr));
+            let mut tr_out = Vec::new();
+            let tr_chosen = read_engine_choice_for_platform(
+                &mut &b"3\nh\n3\ne\n"[..],
+                &mut tr_out,
+                EngineMode::Tun,
+                true,
+            )
+            .unwrap();
+            assert_eq!(tr_chosen, Some(EngineMode::Packet));
+            let tr_out = String::from_utf8(tr_out).unwrap();
+            assert!(tr_out.contains("Paket Modu (Son Çare)"));
+            assert!(tr_out.contains("Paket Modu iptal edildi."));
+        }
+    }
+
+    #[test]
+    fn persist_packet_warning_accepted_at_preserves_existing_keys() {
+        let dir = env::temp_dir().join(format!(
+            "vdpi-launcher-packet-warn-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let seed = vdpi::config_file::FileConfig {
+            schema_version: Some(1),
+            engine: Some(EngineMode::Tun),
+            language: Some("tr".to_string()),
+            ..Default::default()
+        };
+        vdpi::config_file::save_file_config_atomic(&path, &seed).expect("seed config");
+
+        persist_packet_warning_accepted_at(&path).expect("persist packet warning accepted");
+        let (_, loaded) =
+            vdpi::config_file::load_file_config(Some(&path), false).expect("reload config");
+        assert_eq!(loaded.engine, Some(EngineMode::Tun));
+        assert_eq!(loaded.language.as_deref(), Some("tr"));
+        assert_eq!(loaded.packet_warning_accepted, Some(true));
 
         let _ = fs::remove_dir_all(&dir);
     }

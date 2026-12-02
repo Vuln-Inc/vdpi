@@ -25,6 +25,7 @@ import com.vulninc.vdpi.data.UpdateChecker
 import com.vulninc.vdpi.data.UpdateDownloadException
 import com.vulninc.vdpi.data.UpdateDownloadFailureReason
 import com.vulninc.vdpi.data.VdpiSettings
+import com.vulninc.vdpi.engine.AutoProbeReport
 import com.vulninc.vdpi.engine.DesyncMode
 import com.vulninc.vdpi.engine.DoctorReport
 import com.vulninc.vdpi.engine.NativeEngine
@@ -76,6 +77,8 @@ data class InstalledAppItem(
 data class DoctorUiState(
     val running: Boolean = false,
     val report: DoctorReport? = null,
+    val autoProbeRunning: Boolean = false,
+    val autoProbeReport: AutoProbeReport? = null,
 )
 
 sealed interface UpdateStatus {
@@ -226,6 +229,7 @@ fun buildDiagnosticsReport(
     androidRelease: String = Build.VERSION.RELEASE ?: "unknown",
     androidSdk: Int = Build.VERSION.SDK_INT,
     strings: VdpiStrings = EnglishStrings,
+    autoProbeReport: AutoProbeReport? = null,
 ): String = buildString {
     val appVerLabel = if (appVersion.startsWith("v", ignoreCase = true)) appVersion else "v$appVersion"
     val engineVerLabel = if (engineVersion.startsWith("v", ignoreCase = true)) engineVersion else "v$engineVersion"
@@ -287,6 +291,34 @@ fun buildDiagnosticsReport(
                 ?.let { " - $it" }
                 .orEmpty()
             appendLine("- [$status] $checkName ($safeTarget): ${check.latencyMs} ms$detailSuffix")
+        }
+    }
+    if (autoProbeReport != null) {
+        appendLine()
+        val reachableCount = autoProbeReport.hosts.count { it.reachable }
+        appendLine(
+            strings.reportAutoProbeHeader(
+                ok = autoProbeReport.ok,
+                reachableCount = reachableCount,
+                total = autoProbeReport.hosts.size,
+                elapsedMs = autoProbeReport.elapsedMs,
+            ),
+        )
+        val winningStageText = autoProbeReport.winningStage
+            ?.takeIf { it in 1..11 }
+            ?.let { strings.stageShort(it, autoProbeReport.stageLabel.orEmpty()) }
+            ?: strings.autoProbe.reportNoStage
+        appendLine("${strings.autoProbe.reportWinningStageLabel}: $winningStageText")
+        autoProbeReport.hosts.forEach { host ->
+            val status = if (host.reachable) strings.reportBadgePass else strings.reportBadgeFail
+            val stageText = strings.autoProbeHostStageBadge(host.winningStage, host.stageLabel)
+            val safeHost = redactUrlsForReport(host.host)
+            val detailSuffix = redactUrlsForReport(host.detail)
+                .trim()
+                .takeIf { it.isNotEmpty() }
+                ?.let { " - $it" }
+                .orEmpty()
+            appendLine("- [$status] $safeHost: $stageText (${host.latencyMs} ms)$detailSuffix")
         }
     }
 }.trimEnd()
@@ -882,6 +914,7 @@ class VdpiViewModel(application: Application) : AndroidViewModel(application) {
         runtime = tunnelState.value,
         doctorReport = doctorState.value.report,
         strings = currentStrings(),
+        autoProbeReport = doctorState.value.autoProbeReport,
     )
 
     private suspend fun emitStatusFeedback(message: String) {
@@ -966,15 +999,34 @@ class VdpiViewModel(application: Application) : AndroidViewModel(application) {
     fun runDiagnostics() {
         if (_doctorState.value.running) return
         viewModelScope.launch {
-            _doctorState.value = DoctorUiState(running = true, report = null)
+            _doctorState.update { it.copy(running = true, report = null) }
             try {
                 val cfg = repo.current().toNativeConfig()
                 val report = withContext(Dispatchers.IO) {
                     NativeEngine.runDoctor(cfg)
                 }
-                _doctorState.value = DoctorUiState(running = false, report = report)
+                _doctorState.update { it.copy(running = false, report = report) }
             } catch (e: CancellationException) {
-                _doctorState.value = _doctorState.value.copy(running = false)
+                _doctorState.update { it.copy(running = false) }
+                throw e
+            }
+        }
+    }
+
+    fun runAutoProbe() {
+        if (_doctorState.value.autoProbeRunning) return
+        viewModelScope.launch {
+            _doctorState.update { it.copy(autoProbeRunning = true) }
+            try {
+                val cfg = repo.current().toNativeConfig().copy(
+                    cachePath = File(getApplication<Application>().filesDir, "adaptive-cache.json").absolutePath,
+                )
+                val report = withContext(Dispatchers.IO) {
+                    NativeEngine.runAutoProbe(cfg)
+                }
+                _doctorState.update { it.copy(autoProbeRunning = false, autoProbeReport = report) }
+            } catch (e: CancellationException) {
+                _doctorState.update { it.copy(autoProbeRunning = false) }
                 throw e
             }
         }

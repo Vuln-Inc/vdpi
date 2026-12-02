@@ -11,6 +11,7 @@ const en = {
     subtitleFallback: "Read-only network, DNS, and runtime health checks.",
     engineTun: "TUN engine",
     engineProxy: "Proxy engine",
+    enginePacket: "Packet engine",
     stateNotInstalled: "Service not installed",
     stateRunning: "Service running",
     stateStopped: "Service stopped",
@@ -107,6 +108,41 @@ const en = {
       "Run a quick end-to-end health check to verify your network environment and vdpi setup. Probes are strictly read-only and never alter configuration, routes, or running services.",
     readonlyBadge: "100% read-only & non-destructive",
     ariaChecksIncluded: "Checks included",
+
+    // Fast 5-second ISP Auto-Probe
+    autoProbeCardTitle: "5-Second ISP Auto-Probe",
+    autoProbeCardDesc:
+      "Tests all 11 adaptive desync stages against key endpoints in under 5 seconds to identify the fastest working strategy for your ISP.",
+    btnRunAutoProbe: "Run 5s Auto-Probe",
+    btnRunningAutoProbe: "Probing ISP...",
+    autoProbeRunningTitle: "Running 5-second ISP Auto-Probe...",
+    autoProbeRunningDesc:
+      "Testing stages 1-11 across probe hosts. Read-only - does not interrupt active connections.",
+    autoProbeAriaResults: "ISP Auto-Probe results",
+    autoProbeColHost: "Host",
+    autoProbeColStage: "Winning Stage",
+    autoProbeColLatency: "Latency",
+    autoProbeColStatus: "Result",
+    autoProbeStageValue: "Stage {stage} - {label}",
+    autoProbeNoStageFound: "No userspace stage succeeded",
+    autoProbeSummaryPassed:
+      "Auto-Probe completed in {elapsed} - {passed}/{total} hosts reached.",
+    autoProbeRecommendationTitle: "ISP Recommendation",
+    autoProbeRecTunReady:
+      "TUN Mode works on your ISP with Stage {stage} ({label}). Keep TUN enabled - Packet Mode is not needed.",
+    autoProbeRecProxyReady:
+      "Userspace desync works on your ISP with Stage {stage} ({label}). Both TUN and Proxy modes are compatible.",
+    autoProbeRecPartial:
+      "Some hosts succeeded ({passed}/{total}) using Stage {stage} ({label}). Try encrypted DNS (DoH) or re-run with TUN active.",
+    autoProbeRecPacketFallbackTitle:
+      "TUN and Proxy failed on this ISP - Packet Mode available as last resort",
+    autoProbeRecPacketFallbackDesc:
+      "All 11 userspace desync stages were blocked on your ISP. You can try Packet Mode in Installation as a last resort (Windows downloads verified WinDivert on demand and conflicts with Vanguard/FACEIT; Linux uses native NFQUEUE).",
+    autoProbeRecPacketFallbackMac:
+      "All 11 userspace desync stages were blocked on your ISP. Packet Mode is unavailable on macOS; verify encrypted DNS (DoH) settings or check local firewall rules.",
+    autoProbeBtnOpenPacketMode: "Open Packet Mode in Installation",
+    autoProbeErrorFallback:
+      "Auto-Probe could not complete. Check network connectivity and try again.",
 };
 
 export type DiagnosticsStringKey = keyof typeof en;
@@ -120,6 +156,7 @@ const tr: Record<DiagnosticsStringKey, string> = {
     subtitleFallback: "Salt okunur ağ, DNS ve çalışma durumu denetimleri.",
     engineTun: "TUN motoru",
     engineProxy: "Proxy motoru",
+    enginePacket: "Paket motoru",
     stateNotInstalled: "Servis kurulu değil",
     stateRunning: "Servis çalışıyor",
     stateStopped: "Servis durduruldu",
@@ -217,6 +254,41 @@ const tr: Record<DiagnosticsStringKey, string> = {
       "Ağ ortamınızı ve vdpi kurulumunuzu doğrulamak için hızlı bir uçtan uca sağlık denetimi çalıştırın. Denetimler tamamen salt okunurdur; yapılandırmayı, rotaları veya çalışan servisleri değiştirmez.",
     readonlyBadge: "%100 salt okunur ve güvenli",
     ariaChecksIncluded: "Dahil edilen denetimler",
+
+    // Fast 5-second ISP Auto-Probe
+    autoProbeCardTitle: "5 Saniyelik İSS Otomatik Tarama",
+    autoProbeCardDesc:
+      "İSS'niz için en hızlı çalışan stratejiyi belirlemek amacıyla 11 uyarlamalı ayrıştırma aşamasının tamamını 5 saniyenin altında temel uç noktalarda test eder.",
+    btnRunAutoProbe: "5 sn Otomatik Tara",
+    btnRunningAutoProbe: "İSS taranıyor...",
+    autoProbeRunningTitle: "5 saniyelik İSS Otomatik Tarama çalışıyor...",
+    autoProbeRunningDesc:
+      "Test sunucularında 1-11 arası aşamalar deneniyor. Salt okunurdur - etkin bağlantıları kesmez.",
+    autoProbeAriaResults: "İSS Otomatik Tarama sonuçları",
+    autoProbeColHost: "Sunucu",
+    autoProbeColStage: "Kazanan Aşama",
+    autoProbeColLatency: "Gecikme",
+    autoProbeColStatus: "Sonuç",
+    autoProbeStageValue: "Aşama {stage} - {label}",
+    autoProbeNoStageFound: "Kullanıcı alanı aşaması başarılı olmadı",
+    autoProbeSummaryPassed:
+      "Otomatik Tarama {elapsed} sürede tamamlandı - {passed}/{total} sunucuya ulaşıldı.",
+    autoProbeRecommendationTitle: "İSS Önerisi",
+    autoProbeRecTunReady:
+      "TUN Modu İSS'nizde Aşama {stage} ({label}) ile çalışıyor. TUN modunda kalın - Paket Modu gerekmez.",
+    autoProbeRecProxyReady:
+      "Kullanıcı alanı ayrıştırması İSS'nizde Aşama {stage} ({label}) ile çalışıyor. Hem TUN hem Proxy modu uyumludur.",
+    autoProbeRecPartial:
+      "Bazı sunucular Aşama {stage} ({label}) ile başarılı oldu ({passed}/{total}). Şifreli DNS (DoH) deneyin veya TUN etkinken yeniden tarayın.",
+    autoProbeRecPacketFallbackTitle:
+      "Bu İSS'de TUN ve Proxy başarısız oldu - Son çare olarak Paket Modu kullanılabilir",
+    autoProbeRecPacketFallbackDesc:
+      "11 kullanıcı alanı aşamasının tamamı İSS'niz tarafından engellendi. Son çare olarak Kurulum sekmesinden Paket Modunu deneyebilirsiniz (Windows doğrulanmış WinDivert indirir ve Vanguard/FACEIT ile çakışır; Linux yerleşik NFQUEUE kullanır).",
+    autoProbeRecPacketFallbackMac:
+      "11 kullanıcı alanı aşamasının tamamı İSS'niz tarafından engellendi. Paket Modu macOS'ta kullanılamaz; şifreli DNS (DoH) ayarlarını veya yerel güvenlik duvarı kurallarını kontrol edin.",
+    autoProbeBtnOpenPacketMode: "Kurulumda Paket Modunu Aç",
+    autoProbeErrorFallback:
+      "Otomatik Tarama tamamlanamadı. Ağ bağlantınızı kontrol edip tekrar deneyin.",
 };
 
 export const DIAGNOSTICS_STRINGS: {
@@ -330,6 +402,9 @@ function localizeHttpPathDescTr(text: string): string {
   if (text === "Via active TUN engine") {
     return "Etkin TUN motoru üzerinden";
   }
+  if (text === "Via active Packet engine") {
+    return "Etkin Paket motoru üzerinden";
+  }
   if (text === "Direct (vdpi not running - anti-DPI bypass not tested)") {
     return "Doğrudan (vdpi çalışmıyor - DPI aşımı test edilmedi)";
   }
@@ -347,6 +422,7 @@ function localizeHttpPathDescTr(text: string): string {
 function localizeServiceSummarySegmentTr(segment: string): string {
   if (segment === "TUN active") return "TUN etkin";
   if (segment === "Proxy active") return "Proxy etkin";
+  if (segment === "Packet active") return "Paket etkin";
   if (segment === "config warning") return "yapılandırma uyarısı";
   if (segment === "Bundled vdpi CLI missing") return "Paketli vdpi CLI eksik";
   if (segment === "Service not installed") return "Servis kurulu değil";
@@ -382,8 +458,15 @@ function localizeServiceSummarySegmentTr(segment: string): string {
     return `Proxy etkin (${proxyActive[1]})`;
   }
 
+  const packetActive = /^Packet active \((.+)\)$/.exec(segment);
+  if (packetActive) {
+    return `Paket etkin (${packetActive[1]})`;
+  }
+
   const engineMismatch =
-    /^Engine mismatch: configured (TUN|Proxy), live (TUN|Proxy)$/.exec(segment);
+    /^Engine mismatch: configured (TUN|Proxy|Packet), live (TUN|Proxy|Packet)$/.exec(
+      segment,
+    );
   if (engineMismatch) {
     return `Motor uyumsuzluğu: yapılandırılan ${engineMismatch[1]}, çalışan ${engineMismatch[2]}`;
   }
@@ -410,7 +493,7 @@ function localizeServiceSummarySegmentTr(segment: string): string {
   }
 
   const runningYielded =
-    /^(TUN|Proxy) service running \(protection paused - VPN conflict: (.+)\)$/.exec(
+    /^(TUN|Proxy|Packet) service running \(protection paused - VPN conflict: (.+)\)$/.exec(
       segment,
     );
   if (runningYielded) {
@@ -418,7 +501,7 @@ function localizeServiceSummarySegmentTr(segment: string): string {
   }
 
   const runningNoLive =
-    /^(TUN|Proxy) service running \(live telemetry unavailable\)$/.exec(
+    /^(TUN|Proxy|Packet) service running \(live telemetry unavailable\)$/.exec(
       segment,
     );
   if (runningNoLive) {
@@ -426,7 +509,7 @@ function localizeServiceSummarySegmentTr(segment: string): string {
   }
 
   const installedPaused =
-    /^Service installed \((TUN|Proxy)\) but protection is paused$/.exec(
+    /^Service installed \((TUN|Proxy|Packet)\) but protection is paused$/.exec(
       segment,
     );
   if (installedPaused) {
@@ -521,7 +604,7 @@ function localizeServiceDetailSegmentTr(segment: string): string {
   }
 
   const configuredStopped =
-    /^Configured engine: (TUN|Proxy)\. Start vdpi to enable protection\.$/.exec(
+    /^Configured engine: (TUN|Proxy|Packet)\. Start vdpi to enable protection\.$/.exec(
       segment,
     );
   if (configuredStopped) {
@@ -561,6 +644,8 @@ export function localizeCheckTarget(
       return "TUN servisi";
     case "proxy service":
       return "Proxy servisi";
+    case "packet service":
+      return "Paket servisi";
     default:
       return trimmed;
   }

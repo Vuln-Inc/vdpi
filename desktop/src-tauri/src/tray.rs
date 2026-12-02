@@ -358,6 +358,14 @@ impl TrayVisualSpec {
                         "Durum: VPN Çakışması (Proxy)",
                         "vdpi - VPN çakışması algılandı (Proxy)",
                     ),
+                    (EngineModeDto::Packet, EffectiveLanguage::En) => (
+                        "Status: VPN Conflict (Packet)",
+                        "vdpi - VPN conflict detected (Packet)",
+                    ),
+                    (EngineModeDto::Packet, EffectiveLanguage::Tr) => (
+                        "Durum: VPN Çakışması (Packet)",
+                        "vdpi - VPN çakışması algılandı (Packet)",
+                    ),
                 };
                 Self {
                     icon: TrayIconKind::Warning,
@@ -410,6 +418,14 @@ impl TrayVisualSpec {
                         "Durum: Sorunlu (Proxy)",
                         "vdpi - Servis başlatılıyor veya sorunlu (Proxy)",
                     ),
+                    (EngineModeDto::Packet, EffectiveLanguage::En) => (
+                        "Status: Degraded (Packet)",
+                        "vdpi - Service starting or degraded (Packet)",
+                    ),
+                    (EngineModeDto::Packet, EffectiveLanguage::Tr) => (
+                        "Durum: Sorunlu (Packet)",
+                        "vdpi - Servis başlatılıyor veya sorunlu (Packet)",
+                    ),
                 };
                 Self {
                     icon: TrayIconKind::Warning,
@@ -435,6 +451,12 @@ impl TrayVisualSpec {
                     }
                     (EngineModeDto::Proxy, EffectiveLanguage::Tr) => {
                         ("Durum: Korunuyor (Proxy)", "vdpi - Korunuyor (Proxy)")
+                    }
+                    (EngineModeDto::Packet, EffectiveLanguage::En) => {
+                        ("Status: Protected (Packet)", "vdpi - Protected (Packet)")
+                    }
+                    (EngineModeDto::Packet, EffectiveLanguage::Tr) => {
+                        ("Durum: Korunuyor (Packet)", "vdpi - Korunuyor (Packet)")
                     }
                 };
                 Self {
@@ -1813,6 +1835,8 @@ mod tests {
                 ready: true,
                 message: None,
             },
+            packet_driver: Default::default(),
+            lan_share: Default::default(),
             split_tunnel_mode: SplitTunnelModeDto::All,
             split_tunnel_count: 0,
             config_path: "C:/vdpi/config.toml".to_string(),
@@ -2758,5 +2782,38 @@ mod tests {
     fn is_tray_host_available_returns_true_on_windows_and_macos() {
         assert!(is_tray_host_available());
         assert!(is_tray_host_available_cached());
+    }
+
+    #[test]
+    fn tray_visual_spec_renders_packet_mode_cleanly_in_english_and_turkish() {
+        let protected = sample_snapshot(
+            ServiceStateDto::Running,
+            EngineModeDto::Packet,
+            Some(sample_live(EngineModeDto::Packet, None)),
+        );
+        let en = TrayVisualSpec::from_snapshot(&protected, EffectiveLanguage::En);
+        assert_eq!(en.icon, TrayIconKind::Protected);
+        assert_eq!(en.status_label, "Status: Protected (Packet)");
+        assert_eq!(en.tooltip, "vdpi - Protected (Packet)");
+        assert!(en.toggle_enabled);
+        assert_eq!(en.toggle_action, ProtectionToggleAction::Pause);
+
+        let tr = TrayVisualSpec::from_snapshot(&protected, EffectiveLanguage::Tr);
+        assert_eq!(tr.status_label, "Durum: Korunuyor (Packet)");
+        assert_eq!(tr.tooltip, "vdpi - Korunuyor (Packet)");
+
+        let degraded = sample_snapshot(ServiceStateDto::Running, EngineModeDto::Packet, None);
+        let deg_en = TrayVisualSpec::from_snapshot(&degraded, EffectiveLanguage::En);
+        assert_eq!(deg_en.icon, TrayIconKind::Warning);
+        assert_eq!(deg_en.status_label, "Status: Degraded (Packet)");
+
+        let conflict = sample_snapshot(
+            ServiceStateDto::Running,
+            EngineModeDto::Packet,
+            Some(sample_live(EngineModeDto::Packet, Some("WireGuard"))),
+        );
+        let conf_en = TrayVisualSpec::from_snapshot(&conflict, EffectiveLanguage::En);
+        assert_eq!(conf_en.icon, TrayIconKind::Warning);
+        assert_eq!(conf_en.status_label, "Status: VPN Conflict (Packet)");
     }
 }

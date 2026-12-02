@@ -43,11 +43,23 @@ const en = {
   engineTunPoint1: "Protects every app system-wide via a virtual adapter",
   engineTunPoint2: "Covers browsers, Discord voice, Steam, games, and UDP/QUIC",
   engineTunPoint3: "Supports per-app Split Tunneling",
+  engineTunSafeNote:
+    "Anti-cheat safe - works with Vanguard, FACEIT, EAC, and BattlEye",
   engineProxyTitle: "Proxy Mode",
   engineProxyBadge: "Lightweight",
   engineProxyPoint1: "Runs a local HTTP & SOCKS5 proxy on 127.0.0.1",
   engineProxyPoint2: "No administrator prompt or virtual network adapter",
   engineProxyPoint3: "Covers proxy-aware web browsers and TCP apps only",
+  engineProxyZeroDriverNote:
+    "Zero drivers installed - runs purely in user space",
+  enginePacketTitle: "Packet Mode",
+  enginePacketBadge: "Last resort",
+  enginePacketPoint1:
+    "Optional raw-packet fallback for strict ISPs on Windows and Linux when TUN or Proxy cannot connect",
+  enginePacketPoint2:
+    "Windows downloads the signed WinDivert driver on demand (SHA-256 verified); Linux uses native kernel NFQUEUE",
+  enginePacketWarning:
+    "Anti-cheat notice: Windows Packet Mode loads WinDivert, which conflicts with kernel anti-cheats like Vanguard and FACEIT. Switch back to TUN or pause before launching those games.",
 
   // Step 3: Everyday controls
   controlsTitle: "Built-in tools when you need them",
@@ -70,13 +82,22 @@ const en = {
   startTitle: "How would you like to run vdpi?",
   startSubtitle:
     "TUN is selected by default for full-PC coverage. Pick temporary session or permanent background service.",
+  startModesSummary:
+    "Start with TUN (recommended, system-wide, anti-cheat safe) or Proxy (lightweight, zero drivers). Packet Mode is available later in Installation as an optional last-resort fallback for strict ISPs.",
   engineSelectorLabel: "Default engine",
   engineTunOption: "TUN (Default)",
   engineProxyOption: "Proxy",
+  enginePacketOption: "Packet (Last resort)",
   engineTunHint:
     "Full-PC coverage for browsers, Discord voice, and games. Requires a one-time admin prompt.",
   engineProxyHint:
     "Browser and proxy-aware TCP apps only. No admin prompt needed.",
+  enginePacketHint:
+    "Optional last-resort mode for strict ISPs on Windows/Linux. Windows downloads WinDivert on demand and conflicts with kernel anti-cheats like Vanguard and FACEIT.",
+  enginePacketUnsupportedHint:
+    "Packet Mode is not supported on macOS. Use TUN or Proxy instead.",
+  startPacketWarningNote:
+    "Note: Packet Mode is only needed if TUN and Proxy fail on your ISP. On Windows it downloads WinDivert on demand and conflicts with Vanguard, FACEIT, EAC, and BattlEye.",
   engineWintunUnavailable:
     "wintun.dll is missing beside vdpi.exe. Use Proxy mode or restore wintun.dll to enable TUN.",
 
@@ -96,9 +117,11 @@ const en = {
 
   ctaRunTun: "Run TUN for now",
   ctaRunProxy: "Run Proxy for now",
+  ctaRunPacket: "Run Packet for now",
   ctaStartingSession: "Starting session...",
   ctaInstallTun: "Install TUN service",
   ctaInstallProxy: "Install Proxy service",
+  ctaInstallPacket: "Install Packet service",
   ctaInstallingService: "Installing service...",
 
   alreadyInstalledTitle: "Background service is already installed",
@@ -156,11 +179,23 @@ const tr: OnboardingDict = {
   engineTunPoint1: "Sanal bağdaştırıcı ile sistemdeki tüm uygulamaları korur",
   engineTunPoint2: "Tarayıcıları, Discord sesini, Steam'i, oyunları ve UDP/QUIC'i kapsar",
   engineTunPoint3: "Uygulama bazlı Bölünmüş Tünel desteği sunar",
+  engineTunSafeNote:
+    "Anti-cheat uyumlu - Vanguard, FACEIT, EAC ve BattlEye ile sorunsuz çalışır",
   engineProxyTitle: "Proxy Modu",
   engineProxyBadge: "Hafif",
   engineProxyPoint1: "127.0.0.1 üzerinde yerel HTTP ve SOCKS5 proxy çalıştırır",
   engineProxyPoint2: "Yönetici izni veya sanal ağ bağdaştırıcısı gerektirmez",
   engineProxyPoint3: "Yalnızca proxy destekli tarayıcıları ve TCP uygulamalarını kapsar",
+  engineProxyZeroDriverNote:
+    "Sürücü kurmaz - tamamen kullanıcı alanında çalışır",
+  enginePacketTitle: "Paket Modu",
+  enginePacketBadge: "Son çare",
+  enginePacketPoint1:
+    "TUN veya Proxy bağlanamadığında Windows ve Linux'taki katı İSS'ler için isteğe bağlı ham paket modu",
+  enginePacketPoint2:
+    "Windows imzalı WinDivert sürücüsünü isteğe bağlı indirir (SHA-256 doğrulamalı); Linux yerleşik çekirdek NFQUEUE kullanır",
+  enginePacketWarning:
+    "Anti-cheat uyarısı: Windows Paket Modu, Vanguard ve FACEIT gibi çekirdek anti-cheat yazılımlarıyla çakışan WinDivert sürücüsünü yükler. Bu oyunları açmadan önce TUN moduna geçin veya korumayı duraklatın.",
 
   // Step 3: Everyday controls
   controlsTitle: "İhtiyacınız olduğunda yerleşik araçlar",
@@ -183,13 +218,22 @@ const tr: OnboardingDict = {
   startTitle: "vdpi'yi nasıl kullanmak istersiniz?",
   startSubtitle:
     "Tam PC kapsamı için varsayılan olarak TUN seçilidir. Geçici oturumu veya kalıcı arka plan servisini seçin.",
+  startModesSummary:
+    "TUN (önerilen, tüm sistem, anti-cheat uyumlu) veya Proxy (hafif, sürücüsüz) ile başlayın. Paket Modu, katı İSS'ler için isteğe bağlı son çare olarak Kurulum sekmesinde bulunur.",
   engineSelectorLabel: "Varsayılan motor",
   engineTunOption: "TUN (Varsayılan)",
   engineProxyOption: "Proxy",
+  enginePacketOption: "Paket (Son çare)",
   engineTunHint:
     "Tarayıcılar, Discord sesi ve oyunlar için tam PC kapsamı. Tek seferlik yönetici onayı gerekir.",
   engineProxyHint:
     "Yalnızca tarayıcı ve proxy destekli TCP uygulamaları. Yönetici onayı gerekmez.",
+  enginePacketHint:
+    "Windows/Linux'taki katı İSS'ler için isteğe bağlı son çare modu. Windows isteğe bağlı WinDivert indirir ve Vanguard ile FACEIT gibi çekirdek anti-cheat yazılımlarıyla çakışır.",
+  enginePacketUnsupportedHint:
+    "Paket Modu macOS'ta desteklenmez. Bunun yerine TUN veya Proxy kullanın.",
+  startPacketWarningNote:
+    "Not: Paket Modu yalnızca İSS'nizde TUN ve Proxy başarısız olursa gerekir. Windows'ta isteğe bağlı WinDivert indirir ve Vanguard, FACEIT, EAC ile BattlEye ile çakışır.",
   engineWintunUnavailable:
     "vdpi.exe yanında wintun.dll eksik. Proxy modunu kullanın veya TUN için wintun.dll dosyasını geri yükleyin.",
 
@@ -209,9 +253,11 @@ const tr: OnboardingDict = {
 
   ctaRunTun: "Şimdilik TUN ile çalıştır",
   ctaRunProxy: "Şimdilik Proxy ile çalıştır",
+  ctaRunPacket: "Şimdilik Paket ile çalıştır",
   ctaStartingSession: "Oturum başlatılıyor...",
   ctaInstallTun: "TUN servisini kur",
   ctaInstallProxy: "Proxy servisini kur",
+  ctaInstallPacket: "Paket servisini kur",
   ctaInstallingService: "Servis kuruluyor...",
 
   alreadyInstalledTitle: "Arka plan servisi zaten kurulu",

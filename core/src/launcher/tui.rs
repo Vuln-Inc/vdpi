@@ -1,6 +1,7 @@
 use super::{
-    active_lang, build_menu_with_options, custom_dns_hint, dns_preset_hint, dns_preset_index,
-    format_dns_label, is_custom_dns, localize_custom_dns_error, shorten_custom_dns,
+    active_lang, active_or_configured_engine, build_menu_with_options, custom_dns_hint,
+    dns_preset_hint, dns_preset_index, format_dns_label, is_custom_dns, localize_custom_dns_error,
+    packet_mode_supported_on_platform, persist_packet_warning_accepted, shorten_custom_dns,
     toggle_and_persist_language, tr, Choice, LauncherMenu, MenuItem, StatusRow, StatusTone,
     DNS_PRESETS,
 };
@@ -21,7 +22,7 @@ use ratatui::widgets::{Block, BorderType, Padding};
 use ratatui::{Frame, Terminal};
 use std::borrow::Cow;
 use std::io;
-use vdpi::i18n::Lang;
+use vdpi::i18n::{self, Lang};
 use vdpi::server::REPOSITORY_URL;
 use vdpi::service::{ControlCenterStatus, ServiceState};
 use vdpi_core::config::{EngineMode, SplitTunnelConfig};
@@ -203,6 +204,33 @@ struct RenderCtx {
 enum ConfirmModal {
     Uninstall,
     ResetNetwork,
+    PacketMode,
+}
+
+const fn engine_picker_item_count(packet_supported: bool) -> usize {
+    if packet_supported {
+        3
+    } else {
+        2
+    }
+}
+
+const fn engine_picker_index(engine: EngineMode, packet_supported: bool) -> usize {
+    match engine {
+        EngineMode::Tun => 0,
+        EngineMode::Proxy => 1,
+        EngineMode::Packet if packet_supported => 2,
+        EngineMode::Packet => 0,
+    }
+}
+
+const fn engine_picker_mode(index: usize, packet_supported: bool) -> Option<EngineMode> {
+    match index {
+        0 => Some(EngineMode::Tun),
+        1 => Some(EngineMode::Proxy),
+        2 if packet_supported => Some(EngineMode::Packet),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,6 +238,10 @@ struct UiState {
     menu: LauncherMenu,
     selected: usize,
     confirming: Option<ConfirmModal>,
+    selecting_engine: bool,
+    engine_selected: usize,
+    current_engine: EngineMode,
+    packet_mode_supported: bool,
     selecting_dns: bool,
     dns_selected: usize,
     editing_custom_dns: bool,
@@ -264,10 +296,16 @@ impl UiState {
         } else {
             dns
         };
+        let current_engine = active_or_configured_engine(status);
+        let packet_mode_supported = packet_mode_supported_on_platform();
         Self {
             menu: build_menu_with_options(status, notice, dns, split_tunnel),
             selected: 0,
             confirming: None,
+            selecting_engine: false,
+            engine_selected: engine_picker_index(current_engine, packet_mode_supported),
+            current_engine,
+            packet_mode_supported,
             selecting_dns: false,
             dns_selected: dns_preset_index(dns),
             editing_custom_dns: false,
@@ -278,6 +316,12 @@ impl UiState {
             split_tunnel: split_tunnel.clone(),
             show_tun_tip: should_show_tun_tip_for_platform(cfg!(target_os = "windows"), status),
         }
+    }
+
+    fn open_engine_picker(&mut self) {
+        self.engine_selected =
+            engine_picker_index(self.current_engine, self.packet_mode_supported);
+        self.selecting_engine = true;
     }
 
     fn open_dns_picker(&mut self) {
@@ -792,6 +836,10 @@ fn apply_refresh_with_notice(
 ) {
     state.menu = build_menu_with_options(latest, notice, &state.configured_dns, &state.split_tunnel);
     state.confirming = None;
+    state.selecting_engine = false;
+    state.current_engine = active_or_configured_engine(latest);
+    state.engine_selected =
+        engine_picker_index(state.current_engine, state.packet_mode_supported);
     state.selecting_dns = false;
     state.editing_custom_dns = false;
     state.custom_dns_input.clear();
@@ -1017,6 +1065,70 @@ fn handle_dns_picker_key(state: &mut UiState, key: KeyEvent) -> Action {
     }
 }
 
+fn handle_engine_picker_key(state: &mut UiState, key: KeyEvent) -> Action {
+    let count = engine_picker_item_count(state.packet_mode_supported);
+    if state.engine_selected >= count {
+        state.engine_selected = count.saturating_sub(1);
+    }
+    let activate_engine = |state: &mut UiState, mode: EngineMode| -> Action {
+        match mode {
+            EngineMode::Tun | EngineMode::Proxy => {
+                state.selecting_engine = false;
+                Action::Finish(Choice::SwitchEngine(mode))
+            }
+            EngineMode::Packet => {
+                if !state.packet_mode_supported {
+                    return Action::Ignore;
+                }
+                state.selecting_engine = false;
+                state.confirming = Some(ConfirmModal::PacketMode);
+                Action::Redraw
+            }
+        }
+    };
+    match key.code {
+        KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k' | 'K') => {
+            state.engine_selected = (state.engine_selected + count - 1) % count;
+            Action::Redraw
+        }
+        KeyCode::Down | KeyCode::Tab | KeyCode::Char('j' | 'J') => {
+            state.engine_selected = (state.engine_selected + 1) % count;
+            Action::Redraw
+        }
+        KeyCode::Home => {
+            state.engine_selected = 0;
+            Action::Redraw
+        }
+        KeyCode::End => {
+            state.engine_selected = count - 1;
+            Action::Redraw
+        }
+        _ if key.kind != KeyEventKind::Press => Action::Ignore,
+        KeyCode::Enter => {
+            if let Some(mode) = engine_picker_mode(state.engine_selected, state.packet_mode_supported)
+            {
+                activate_engine(state, mode)
+            } else {
+                Action::Ignore
+            }
+        }
+        KeyCode::Char(c @ '1'..='3') => {
+            let index = usize::from(c as u8 - b'1');
+            if let Some(mode) = engine_picker_mode(index, state.packet_mode_supported) {
+                state.engine_selected = index;
+                activate_engine(state, mode)
+            } else {
+                Action::Ignore
+            }
+        }
+        KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q' | 'Q' | 'b' | 'B') => {
+            state.selecting_engine = false;
+            Action::Redraw
+        }
+        _ => Action::Ignore,
+    }
+}
+
 fn handle_key(state: &mut UiState, key: KeyEvent) -> Action {
     if key.kind == KeyEventKind::Release {
         return Action::Ignore;
@@ -1045,15 +1157,19 @@ fn handle_key(state: &mut UiState, key: KeyEvent) -> Action {
         if key.kind != KeyEventKind::Press {
             return Action::Ignore;
         }
-        let confirmed_choice = match modal {
-            ConfirmModal::Uninstall => Choice::Uninstall,
-            ConfirmModal::ResetNetwork => Choice::ResetNetwork,
+        let confirm_action = |modal: ConfirmModal| -> Action {
+            match modal {
+                ConfirmModal::Uninstall => Action::Finish(Choice::Uninstall),
+                ConfirmModal::ResetNetwork => Action::Finish(Choice::ResetNetwork),
+                ConfirmModal::PacketMode => {
+                    let _ = persist_packet_warning_accepted();
+                    Action::Finish(Choice::SwitchEngine(EngineMode::Packet))
+                }
+            }
         };
         return match key.code {
-            KeyCode::Char('y' | 'Y') => Action::Finish(confirmed_choice),
-            KeyCode::Char('e' | 'E') if active_lang() == Lang::Tr => {
-                Action::Finish(confirmed_choice)
-            }
+            KeyCode::Char('y' | 'Y') => confirm_action(modal),
+            KeyCode::Char('e' | 'E') if active_lang() == Lang::Tr => confirm_action(modal),
             KeyCode::Char('n' | 'N' | 'q' | 'Q') | KeyCode::Esc => {
                 state.confirming = None;
                 Action::Redraw
@@ -1064,6 +1180,10 @@ fn handle_key(state: &mut UiState, key: KeyEvent) -> Action {
             }
             _ => Action::Ignore,
         };
+    }
+
+    if state.selecting_engine {
+        return handle_engine_picker_key(state, key);
     }
 
     if state.selecting_dns {
@@ -1090,6 +1210,10 @@ fn handle_key(state: &mut UiState, key: KeyEvent) -> Action {
         _ if key.kind != KeyEventKind::Press => return Action::Ignore,
         KeyCode::Char('r' | 'R') => return Action::Refresh,
         KeyCode::Char('g' | 'G') => return Action::ToggleLanguage,
+        KeyCode::Char('e' | 'E') => {
+            state.open_engine_picker();
+            return Action::Redraw;
+        }
         KeyCode::Char('d' | 'D') => {
             state.open_dns_picker();
             return Action::Redraw;
@@ -1103,6 +1227,13 @@ fn handle_key(state: &mut UiState, key: KeyEvent) -> Action {
                 .find(|(_, item)| matches!(item.choice, Choice::SwitchEngine(_)))
             {
                 state.selected = index;
+                if item.choice == Choice::SwitchEngine(EngineMode::Packet) {
+                    if !state.packet_mode_supported {
+                        return Action::Ignore;
+                    }
+                    state.confirming = Some(ConfirmModal::PacketMode);
+                    return Action::Redraw;
+                }
                 return Action::Finish(item.choice.clone());
             }
             return Action::Ignore;
@@ -1157,6 +1288,13 @@ fn handle_key(state: &mut UiState, key: KeyEvent) -> Action {
                 state.confirming = Some(ConfirmModal::ResetNetwork);
                 return Action::Redraw;
             }
+            if choice == Choice::SwitchEngine(EngineMode::Packet) {
+                if !state.packet_mode_supported {
+                    return Action::Ignore;
+                }
+                state.confirming = Some(ConfirmModal::PacketMode);
+                return Action::Redraw;
+            }
             if choice == Choice::SelectDns {
                 state.open_dns_picker();
                 return Action::Redraw;
@@ -1175,6 +1313,14 @@ fn handle_key(state: &mut UiState, key: KeyEvent) -> Action {
                 if choice == Choice::ResetNetwork {
                     state.selected = index;
                     state.confirming = Some(ConfirmModal::ResetNetwork);
+                    return Action::Redraw;
+                }
+                if choice == Choice::SwitchEngine(EngineMode::Packet) {
+                    if !state.packet_mode_supported {
+                        return Action::Ignore;
+                    }
+                    state.selected = index;
+                    state.confirming = Some(ConfirmModal::PacketMode);
                     return Action::Redraw;
                 }
                 if choice == Choice::SelectDns {
@@ -1474,6 +1620,7 @@ fn render(frame: &mut Frame<'_>, state: &UiState, color: bool) {
         let body_text = match modal {
             ConfirmModal::Uninstall => uninstall_confirm_body(),
             ConfirmModal::ResetNetwork => reset_network_confirm_body(),
+            ConfirmModal::PacketMode => i18n::packet_mode_warning_body_for(active_lang()),
         };
         let body_lines = wrap_words(body_text, wrap_width);
         let confirm_plan =
@@ -1537,6 +1684,13 @@ fn render(frame: &mut Frame<'_>, state: &UiState, color: bool) {
             footer_y = footer_y.saturating_sub(1);
             render_divider(frame, row(footer_y), ctx);
         }
+        return;
+    }
+
+    if state.selecting_engine {
+        render_engine_picker_card(
+            frame, area, card_width, padding, inset, state, palette, color,
+        );
         return;
     }
 
@@ -1888,6 +2042,9 @@ fn is_warning_notice(text: &str) -> bool {
         "kaydedilemedi",
         "kısmi",
         "atlandı",
+        "anti-cheat",
+        "anticheat",
+        "hile koruması",
     ]
     .into_iter()
     .any(|needle| lower.contains(needle))
@@ -2009,11 +2166,12 @@ fn render_confirm_modal(
     let right_margin = pad.len();
     let accent = match modal {
         ConfirmModal::Uninstall => ctx.palette.danger_bold,
-        ConfirmModal::ResetNetwork => ctx.palette.warn_bold,
+        ConfirmModal::ResetNetwork | ConfirmModal::PacketMode => ctx.palette.warn_bold,
     };
     let header_title = match modal {
         ConfirmModal::Uninstall => tr("Confirm uninstall", "Kaldırmayı onayla"),
         ConfirmModal::ResetNetwork => tr("Confirm network reset", "Ağ sıfırlamayı onayla"),
+        ConfirmModal::PacketMode => i18n::packet_mode_warning_title_for(active_lang()),
     };
 
     let needed_tight = 1 + body_lines.len() + 1;
@@ -2074,6 +2232,10 @@ fn render_confirm_modal(
             ConfirmModal::ResetNetwork => (
                 tr("Reset network", "Ağı sıfırla"),
                 tr("Reset", "Sıfırla"),
+            ),
+            ConfirmModal::PacketMode => (
+                tr("Enable Packet Mode", "Paket Modunu Aç"),
+                tr("Enable", "Etkinleştir"),
             ),
         };
         let cancel_label = tr("Cancel", "İptal");
@@ -2472,6 +2634,288 @@ fn render_custom_dns_editor_card(
         footer_y = footer_y.saturating_sub(1);
         render_divider(frame, row(footer_y), ctx);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_engine_picker_card(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    card_width: u16,
+    padding: Padding,
+    inset: bool,
+    state: &UiState,
+    palette: Palette,
+    color: bool,
+) {
+    let lang = active_lang();
+    let item_count = engine_picker_item_count(state.packet_mode_supported);
+    let macos_note_rows = u16::from(!state.packet_mode_supported);
+    // borders(2) + header(1) + top_div(1) + title(1) + gap(1) + items + macos_note + gap(1) + hint(1) + bot_div(1) + footer(1)
+    let ideal_height = 10u16
+        .saturating_add(u16::try_from(item_count).unwrap_or(3))
+        .saturating_add(macos_note_rows);
+    let card_height = ideal_height.min(area.height).max(5);
+    let card_area = centered_rect(area, card_width, card_height);
+    let block = Block::bordered()
+        .border_type(if color {
+            BorderType::Rounded
+        } else {
+            BorderType::Plain
+        })
+        .border_style(palette.border)
+        .padding(padding);
+    let inner = block.inner(card_area);
+    frame.render_widget(block, card_area);
+
+    if inner.is_empty() {
+        return;
+    }
+
+    let ctx = RenderCtx { palette, inset };
+    let mut y = inner.y;
+    let bottom = inner.y.saturating_add(inner.height);
+    let row = |row_y: u16| Rect::new(inner.x, row_y, inner.width, 1);
+
+    if y < bottom {
+        render_header(frame, row(y), ctx, false);
+        y = y.saturating_add(1);
+    }
+    if y + 2 < bottom {
+        render_divider(frame, row(y), ctx);
+        y = y.saturating_add(1);
+    }
+
+    let show_footer = inner.height >= 5;
+    let show_bot_divider = inner.height >= 10;
+    let footer_reserve = u16::from(show_footer) + u16::from(show_bot_divider);
+    let body_bottom = bottom.saturating_sub(footer_reserve).max(y);
+
+    let pad = if inset { " " } else { "" };
+    let width = usize::from(inner.width);
+    let right_margin = usize::from(inset);
+    let selected = state.engine_selected.min(item_count.saturating_sub(1));
+
+    if y < body_bottom {
+        let current_name = match state.current_engine {
+            EngineMode::Tun => "TUN",
+            EngineMode::Proxy => "Proxy",
+            EngineMode::Packet => "Packet",
+        };
+        let heading = format!(
+            "{} · {current_name}",
+            tr("Choose engine mode", "Motor modunu seç")
+        );
+        let budget = width.saturating_sub(pad.len() + 2 + right_margin);
+        let title_line = Line::from(vec![
+            Span::raw(pad),
+            Span::styled("● ", palette.status_accent),
+            Span::styled(truncate_text(&heading, budget), palette.active_title),
+        ]);
+        frame.render_widget(title_line, row(y));
+        y = y.saturating_add(1);
+    }
+
+    let list_rows_needed = u16::try_from(item_count)
+        .unwrap_or(3)
+        .saturating_add(macos_note_rows);
+    if body_bottom.saturating_sub(y) >= list_rows_needed + 2 && y < body_bottom {
+        y = y.saturating_add(1);
+    }
+
+    let active_tag_str = tr(" [Active]", " [Etkin]");
+    let prefix_cols = if inset { 3usize } else { 2usize };
+
+    for index in 0..item_count {
+        if y >= body_bottom {
+            break;
+        }
+        let Some(mode) = engine_picker_mode(index, state.packet_mode_supported) else {
+            break;
+        };
+        let is_selected = index == selected;
+        let is_active = mode == state.current_engine;
+        let prefix = if is_selected {
+            if inset {
+                " ▸ "
+            } else {
+                "▸ "
+            }
+        } else if inset {
+            "   "
+        } else {
+            "  "
+        };
+        let badge = key_badge(index);
+        let (title, title_style) = match mode {
+            EngineMode::Tun => (
+                tr("TUN Mode (Recommended)", "TUN Modu (Önerilen)"),
+                if is_selected {
+                    palette.active_title
+                } else {
+                    palette.inactive_title
+                },
+            ),
+            EngineMode::Proxy => (
+                tr("Proxy Mode (Lightweight)", "Proxy Modu (Hafif)"),
+                if is_selected {
+                    palette.active_title
+                } else {
+                    palette.inactive_title
+                },
+            ),
+            EngineMode::Packet => (
+                i18n::packet_mode_title_for(lang),
+                if is_selected {
+                    palette.warn_bold
+                } else {
+                    palette.status_warn
+                },
+            ),
+        };
+        let active_tag = if is_active { active_tag_str } else { "" };
+        let used = prefix_cols + badge.len() + 1 + active_tag.chars().count() + right_margin;
+        let budget = width.saturating_sub(used);
+
+        let mut spans = vec![
+            Span::styled(
+                prefix,
+                if is_selected {
+                    palette.active_marker
+                } else {
+                    palette.inactive_title
+                },
+            ),
+            Span::styled(
+                badge,
+                if is_selected {
+                    palette.active_badge
+                } else {
+                    palette.inactive_badge
+                },
+            ),
+            Span::raw(" "),
+            Span::styled(truncate_text(title, budget), title_style),
+        ];
+        if is_active {
+            spans.push(Span::styled(active_tag, palette.status_active));
+        }
+
+        let line = if is_selected {
+            Line::from(spans).style(palette.active_row)
+        } else {
+            Line::from(spans)
+        };
+        frame.render_widget(line, row(y));
+        y = y.saturating_add(1);
+    }
+
+    if !state.packet_mode_supported && y < body_bottom {
+        let indent = if inset { "   " } else { "  " };
+        let note_budget = width.saturating_sub(indent.len() + right_margin);
+        let note = truncate_text(i18n::packet_mode_macos_note_for(lang), note_budget);
+        let line = Line::from(vec![
+            Span::raw(indent),
+            Span::styled(note, palette.inactive_hint),
+        ]);
+        frame.render_widget(line, row(y));
+        y = y.saturating_add(1);
+    }
+
+    if y < body_bottom {
+        let hint_y = body_bottom.saturating_sub(1);
+        let indent = if inset { "       " } else { "      " };
+        let budget = width.saturating_sub(indent.len() + right_margin);
+        let raw_hint = match engine_picker_mode(selected, state.packet_mode_supported) {
+            Some(EngineMode::Tun) => tr(
+                "All apps & games (Roblox, Discord voice) - anti-cheat safe.",
+                "Tüm uygulama ve oyunlar (Roblox, Discord ses) - hile koruması uyumlu.",
+            ),
+            Some(EngineMode::Proxy) => tr(
+                "Browsers & apps - no Admin, lightweight, VPN-friendly.",
+                "Tarayıcı ve uygulamalar - Yönetici gerektirmez, hafif, VPN uyumlu.",
+            ),
+            Some(EngineMode::Packet) => i18n::packet_mode_short_desc_for(lang),
+            None => "",
+        };
+        let hint_style = if matches!(
+            engine_picker_mode(selected, state.packet_mode_supported),
+            Some(EngineMode::Packet)
+        ) {
+            palette.status_warn
+        } else {
+            palette.active_hint
+        };
+        let hint = truncate_text(raw_hint, budget);
+        let line = Line::from(vec![Span::raw(indent), Span::styled(hint, hint_style)]);
+        frame.render_widget(line, row(hint_y));
+    }
+
+    let mut footer_y = bottom;
+    if show_footer && footer_y > y {
+        footer_y = footer_y.saturating_sub(1);
+        render_engine_footer(frame, row(footer_y), item_count, ctx);
+    }
+    if show_bot_divider && footer_y > y {
+        footer_y = footer_y.saturating_sub(1);
+        render_divider(frame, row(footer_y), ctx);
+    }
+}
+
+fn render_engine_footer(frame: &mut Frame<'_>, area: Rect, item_count: usize, ctx: RenderCtx) {
+    if area.is_empty() {
+        return;
+    }
+    let pad = if ctx.inset { " " } else { "" };
+    let key = ctx.palette.footer_key;
+    let text = ctx.palette.footer_text;
+    let width = usize::from(area.width);
+    let range = range_label(item_count);
+    let is_tr = active_lang() == Lang::Tr;
+
+    let line = if is_tr && width >= pad.len() * 2 + 39 + range.len() {
+        Line::from(vec![
+            Span::raw(pad),
+            Span::styled("↑↓", key),
+            Span::styled(" gez · ", text),
+            Span::styled(range, key),
+            Span::styled(" seç · ", text),
+            Span::styled("enter", key),
+            Span::styled(" uygula · ", text),
+            Span::styled("esc", key),
+            Span::styled(" geri", text),
+        ])
+    } else if !is_tr && width >= pad.len() * 2 + 40 + range.len() {
+        Line::from(vec![
+            Span::raw(pad),
+            Span::styled("↑↓", key),
+            Span::styled(" move · ", text),
+            Span::styled(range, key),
+            Span::styled(" pick · ", text),
+            Span::styled("enter", key),
+            Span::styled(" apply · ", text),
+            Span::styled("esc", key),
+            Span::styled(" back", text),
+        ])
+    } else if width >= pad.len() * 2 + 19 + range.len() {
+        Line::from(vec![
+            Span::raw(pad),
+            Span::styled("↑↓", key),
+            Span::styled(" · ", text),
+            Span::styled(range, key),
+            Span::styled(" · ", text),
+            Span::styled("enter", key),
+            Span::styled(" · ", text),
+            Span::styled("esc", key),
+        ])
+    } else {
+        Line::from(vec![
+            Span::raw(pad),
+            Span::styled("enter", key),
+            Span::styled(" · ", text),
+            Span::styled("esc", key),
+        ])
+    };
+    frame.render_widget(line, area);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2906,11 +3350,12 @@ fn render_confirm_footer(
     let text = ctx.palette.footer_text;
     let accent = match modal {
         ConfirmModal::Uninstall => ctx.palette.danger_bold,
-        ConfirmModal::ResetNetwork => ctx.palette.warn_bold,
+        ConfirmModal::ResetNetwork | ConfirmModal::PacketMode => ctx.palette.warn_bold,
     };
     let (en_action, tr_action) = match modal {
         ConfirmModal::Uninstall => (" uninstall  ·  ", " kaldır  ·  "),
         ConfirmModal::ResetNetwork => (" reset  ·  ", " sıfırla  ·  "),
+        ConfirmModal::PacketMode => (" enable  ·  ", " aç  ·  "),
     };
     let width = usize::from(area.width);
     let is_tr = active_lang() == Lang::Tr;
@@ -3349,10 +3794,32 @@ fn render_minimal(
                     tr("Reset net? [y/n]", "Ağ sıfırlansın mı? [e/h]"),
                     palette.warn_bold,
                 ),
+                ConfirmModal::PacketMode => (
+                    tr("Packet? [y/n]", "Paket? [e/h]"),
+                    palette.warn_bold,
+                ),
             };
             let prompt = truncate_text(prompt_text, usize::from(area.width));
             frame.render_widget(
                 Line::styled(prompt, accent),
+                Rect::new(area.x, area.y + 1, area.width, 1),
+            );
+        }
+        return;
+    }
+
+    if state.selecting_engine {
+        if area.height >= 2 {
+            let prompt = format!(
+                "{} [{}]",
+                tr("Engine", "Motor"),
+                range_label(engine_picker_item_count(state.packet_mode_supported))
+            );
+            frame.render_widget(
+                Line::styled(
+                    truncate_text(&prompt, usize::from(area.width)).into_owned(),
+                    palette.active_title,
+                ),
                 Rect::new(area.x, area.y + 1, area.width, 1),
             );
         }
@@ -3905,6 +4372,10 @@ mod tests {
             },
             selected: 0,
             confirming: None,
+            selecting_engine: false,
+            engine_selected: 0,
+            current_engine: EngineMode::Proxy,
+            packet_mode_supported: true,
             selecting_dns: false,
             dns_selected: 0,
             editing_custom_dns: false,
@@ -4112,6 +4583,10 @@ mod tests {
             },
             selected: 0,
             confirming: None,
+            selecting_engine: false,
+            engine_selected: 0,
+            current_engine: EngineMode::Tun,
+            packet_mode_supported: true,
             selecting_dns: false,
             dns_selected: 0,
             editing_custom_dns: false,
@@ -4360,6 +4835,10 @@ mod tests {
             },
             selected: 0,
             confirming: None,
+            selecting_engine: false,
+            engine_selected: 0,
+            current_engine: EngineMode::Proxy,
+            packet_mode_supported: true,
             selecting_dns: false,
             dns_selected: 0,
             editing_custom_dns: false,
@@ -4453,6 +4932,10 @@ mod tests {
             },
             selected: 0,
             confirming: None,
+            selecting_engine: false,
+            engine_selected: 0,
+            current_engine: EngineMode::Proxy,
+            packet_mode_supported: true,
             selecting_dns: false,
             dns_selected: 0,
             editing_custom_dns: false,
@@ -6018,5 +6501,108 @@ mod tests {
             handle_key(&mut tr_state, press(KeyCode::Char('y'))),
             Action::Finish(Choice::ResetNetwork)
         );
+    }
+
+    #[test]
+    fn engine_picker_and_packet_mode_warning_confirmation_in_en_tr_and_macos() {
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        // Windows/Linux: 'e' opens engine picker with 3rd opt-in Packet Mode choice.
+        let mut state = UiState::new(&status_running_live(), None);
+        state.packet_mode_supported = true;
+        assert_eq!(handle_key(&mut state, press(KeyCode::Char('e'))), Action::Redraw);
+        assert!(state.selecting_engine);
+
+        let picker_text = buffer_text(&render_state(80, 24, &state, true));
+        assert!(picker_text.contains("Choose engine mode"));
+        assert!(picker_text.contains("TUN Mode (Recommended)"));
+        assert!(picker_text.contains("Proxy Mode (Lightweight)"));
+        assert!(picker_text.contains("Packet Mode (Last Resort)"));
+        assert!(picker_text.contains("[3]"));
+
+        // Selecting [3] Packet Mode MUST open warning confirmation modal, not activate directly.
+        assert_eq!(handle_key(&mut state, press(KeyCode::Char('3'))), Action::Redraw);
+        assert!(!state.selecting_engine);
+        assert_eq!(state.confirming, Some(ConfirmModal::PacketMode));
+
+        let warn_text = buffer_text(&render_state(80, 24, &state, true));
+        assert!(warn_text.contains("Confirm Packet Mode (Last Resort)"));
+        assert!(warn_text.contains("Vanguard"));
+        assert!(warn_text.contains("FACEIT"));
+        assert!(warn_text.contains("EAC"));
+        assert!(warn_text.contains("BattlEye"));
+        assert!(warn_text.contains("PUA"));
+        assert!(warn_text.contains("[y] Enable Packet Mode"));
+        assert!(warn_text.contains("[n / Esc] Cancel"));
+
+        // Compact 46x18 and tiny 26x4 render cleanly without panic.
+        let compact_warn = buffer_text(&render_state(46, 18, &state, true));
+        assert!(compact_warn.contains("Confirm Packet Mode"));
+        let tiny_warn = buffer_text(&render_state(26, 4, &state, true));
+        assert!(tiny_warn.contains("Packet? [y/n]"));
+
+        // Enter must be ignored so users cannot accidentally bypass the warning.
+        assert_eq!(handle_key(&mut state, press(KeyCode::Enter)), Action::Ignore);
+        assert_eq!(state.confirming, Some(ConfirmModal::PacketMode));
+
+        // 'n' cancels cleanly without activating.
+        assert_eq!(handle_key(&mut state, press(KeyCode::Char('n'))), Action::Redraw);
+        assert_eq!(state.confirming, None);
+
+        // Re-open via 'e', navigate to Packet Mode, Enter opens modal, explicit 'y' activates.
+        assert_eq!(handle_key(&mut state, press(KeyCode::Char('e'))), Action::Redraw);
+        assert_eq!(handle_key(&mut state, press(KeyCode::End)), Action::Redraw);
+        assert_eq!(state.engine_selected, 2);
+        assert_eq!(handle_key(&mut state, press(KeyCode::Enter)), Action::Redraw);
+        assert_eq!(state.confirming, Some(ConfirmModal::PacketMode));
+        assert_eq!(
+            handle_key(&mut state, press(KeyCode::Char('y'))),
+            Action::Finish(Choice::SwitchEngine(EngineMode::Packet))
+        );
+
+        // macOS (packet_mode_supported = false): Packet Mode hidden/disabled with note, '3' ignored.
+        let mut mac_state = UiState::new(&status_running_live(), None);
+        mac_state.packet_mode_supported = false;
+        assert_eq!(handle_key(&mut mac_state, press(KeyCode::Char('e'))), Action::Redraw);
+        let mac_text = buffer_text(&render_state(80, 24, &mac_state, true));
+        assert!(mac_text.contains("TUN Mode (Recommended)"));
+        assert!(mac_text.contains("Proxy Mode (Lightweight)"));
+        assert!(mac_text.contains("unavailable on macOS"));
+        assert!(!mac_text.contains("[3]"));
+        assert_eq!(
+            handle_key(&mut mac_state, press(KeyCode::Char('3'))),
+            Action::Ignore
+        );
+        assert_eq!(mac_state.confirming, None);
+        assert_eq!(
+            handle_key(&mut mac_state, press(KeyCode::Char('1'))),
+            Action::Finish(Choice::SwitchEngine(EngineMode::Tun))
+        );
+
+        // Turkish parity check for engine picker & Packet Mode confirmation.
+        {
+            let _guard = vdpi::i18n::push_thread_lang(Some(Lang::Tr));
+            let mut tr_state = UiState::new(&status_running_live(), None);
+            tr_state.packet_mode_supported = true;
+            assert_eq!(handle_key(&mut tr_state, press(KeyCode::Char('e'))), Action::Redraw);
+            let tr_picker = buffer_text(&render_state(80, 24, &tr_state, true));
+            assert!(tr_picker.contains("Motor modunu seç"));
+            assert!(tr_picker.contains("Paket Modu (Son Çare)"));
+
+            assert_eq!(handle_key(&mut tr_state, press(KeyCode::Char('3'))), Action::Redraw);
+            assert_eq!(tr_state.confirming, Some(ConfirmModal::PacketMode));
+            let tr_warn = buffer_text(&render_state(80, 24, &tr_state, true));
+            assert!(tr_warn.contains("Paket Modunu Onayla (Son Çare)"));
+            assert!(tr_warn.contains("[e] Paket Modunu Aç"));
+
+            assert_eq!(handle_key(&mut tr_state, press(KeyCode::Char('h'))), Action::Redraw);
+            assert_eq!(tr_state.confirming, None);
+
+            tr_state.confirming = Some(ConfirmModal::PacketMode);
+            assert_eq!(
+                handle_key(&mut tr_state, press(KeyCode::Char('e'))),
+                Action::Finish(Choice::SwitchEngine(EngineMode::Packet))
+            );
+        }
     }
 }

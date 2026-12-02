@@ -145,6 +145,10 @@ public enum L10n {
         public var stageDeepStorm: String { t("Deep Storm", "Derin Fırtına") }
         public var stageSlowSni: String { t("Slow SNI", "Yavaş SNI") }
         public var stagePassthrough: String { t("Passthrough", "Doğrudan Geçiş") }
+        public var stageMicroPacedSni: String { t("Micro-Paced SNI", "Mikro Aralıklı SNI") }
+        public var stageRecordFloodOob: String { t("Record Flood + OOB", "Kayıt Seli + OOB") }
+        public var stageReverseTlsHeader: String { t("TLS Header Split", "TLS Başlık Bölme") }
+        public var stageHybridMax: String { t("Hybrid Max", "Hibrit Maksimum") }
 
         // MARK: - Pending Change Field Labels
 
@@ -297,6 +301,61 @@ public enum L10n {
         public var diagnosticsTitle: String { t("Diagnostics", "Tanılama") }
         public var engineLogsTitle: String { t("Engine Logs", "Motor Günlükleri") }
         public var diagnosticsSectionChecks: String { t("Checks", "Kontroller") }
+        public var autoProbeSectionTitle: String { t("Auto-Probe (5s)", "Otomatik Test (5sn)") }
+        public var autoProbeButton: String { t("Auto-Probe (5s)", "Otomatik Test (5sn)") }
+        public var autoProbeRunningTitle: String { t("Running Auto-Probe (5s)", "Otomatik Test Çalışıyor (5sn)") }
+        public var autoProbeRunningSubtitle: String {
+            t(
+                "Testing desync stages 1-11 against blocked targets.",
+                "Engelli hedeflere karşı 1-11. desync aşamaları test ediliyor."
+            )
+        }
+        public var autoProbeDescription: String {
+            t(
+                "Finds and caches the fastest working desync stage (1-11) for your current ISP in 5 seconds.",
+                "Mevcut İSS ağınız için en hızlı çalışan desync aşamasını (1-11) 5 saniyede bulur ve önbelleğe alır."
+            )
+        }
+        public var autoProbeFailedTitle: String { t("Auto-Probe Failed", "Otomatik Test Başarısız") }
+        public var autoProbeErrorNoResults: String {
+            t(
+                "Auto-Probe returned no host results.",
+                "Otomatik test herhangi bir hedef sonucu döndürmedi."
+            )
+        }
+        public var autoProbeNoWorkingStage: String {
+            t("No working stage found", "Çalışan aşama bulunamadı")
+        }
+        public var autoProbeDirectBlocked: String {
+            t("Direct TLS blocked by DPI", "Doğrudan TLS DPI tarafından engellendi")
+        }
+        public func autoProbeReachableCount(reachable: Int, total: Int) -> String {
+            isTurkish ? "\(reachable)/\(total) erişilebilir" : "\(reachable)/\(total) reachable"
+        }
+        public func autoProbeHostAccessibility(
+            host: String,
+            reachable: Bool,
+            stageText: String?,
+            latencyMs: UInt64,
+            detail: String
+        ) -> String {
+            if isTurkish {
+                let status = reachable ? "Erişilebilir" : "Başarısız"
+                let stagePart = stageText.map { ", \($0)" } ?? ""
+                return "\(host), \(status)\(stagePart), \(latencyMs) milisaniye, \(detail)"
+            }
+            let status = reachable ? "Reachable" : "Failed"
+            let stagePart = stageText.map { ", \($0)" } ?? ""
+            return "\(host), \(status)\(stagePart), \(latencyMs) milliseconds, \(detail)"
+        }
+        public func reportAutoProbeHeader(reachable: Int, total: Int, elapsedMs: UInt64) -> String {
+            isTurkish
+                ? "Otomatik Test (\(reachable)/\(total) erişilebilir, \(elapsedMs) ms):"
+                : "Auto-Probe (\(reachable)/\(total) reachable, \(elapsedMs) ms):"
+        }
+        public func reportAutoProbeStage(_ stageText: String) -> String {
+            isTurkish ? "Kazanan Aşama: \(stageText)" : "Winning Stage: \(stageText)"
+        }
         public var rerunButton: String { t("Re-run", "Tekrar Çalıştır") }
         public var accessibilityShareDiagnostics: String {
             t("Share diagnostics report", "Tanılama raporunu paylaş")

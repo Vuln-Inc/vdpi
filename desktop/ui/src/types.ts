@@ -6,7 +6,7 @@ export type NavTab =
   | "installation"
   | "settings";
 
-export type EngineMode = "tun" | "proxy";
+export type EngineMode = "tun" | "proxy" | "packet";
 export type ServiceState = "running" | "stopped" | "not_installed";
 export type SplitTunnelMode = "all" | "exclude" | "include";
 export type VpnCoexistence = "auto_yield" | "warn" | "off";
@@ -34,7 +34,11 @@ export type ServiceOperation =
   | "resetting_network"
   | "starting_session"
   | "stopping_session"
-  | "updating_app";
+  | "updating_app"
+  | "installing_packet_driver"
+  | "removing_packet_driver"
+  | "probing_network"
+  | "saving_lan_share";
 
 export type AppUpdateStage =
   | "checking"
@@ -60,7 +64,12 @@ export type ActionErrorCode =
   | "bundled_cli_missing"
   | "wintun_missing"
   | "wintun_invalid"
-  | "already_up_to_date";
+  | "already_up_to_date"
+  | "packet_unsupported"
+  | "packet_driver_missing"
+  | "packet_driver_invalid"
+  | "packet_warning_not_accepted"
+  | "lan_share_failed";
 
 export interface LiveTelemetry {
   running: boolean;
@@ -98,6 +107,60 @@ export interface WintunStatus {
   message: string | null;
 }
 
+export interface PacketDriverStatus {
+  supported: boolean;
+  backend: string;
+  requiresDriverDownload: boolean;
+  installed: boolean;
+  verified: boolean;
+  driverActive: boolean;
+  anticheatWarning: boolean;
+  version: string;
+  installDir: string | null;
+  message: string | null;
+}
+
+export interface PacketDriverProgress {
+  stage: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  message: string;
+}
+
+export interface LanShareStatus {
+  enabled: boolean;
+  lanIp: string | null;
+  httpPort?: number;
+  proxyPort?: number;
+  socksPort: number | null;
+  dnsPort: number;
+}
+
+export interface LanShareUpdate {
+  enabled: boolean;
+}
+
+export interface AutoProbeHostResult {
+  host: string;
+  directOk: boolean;
+  desyncOk: boolean;
+  bestStage: string | null;
+  latencyMs: number | null;
+  detail: string;
+}
+
+export interface AutoProbeReport {
+  ranAtMs: number;
+  elapsedMs: number;
+  dpiDetected: boolean;
+  dnsPoisoned: boolean;
+  recommendedEngine: EngineMode;
+  recommendedMode: string | null;
+  summary: string;
+  hosts: AutoProbeHostResult[];
+}
+
 export interface DesktopStatusSnapshot {
   snapshotSeq?: number;
   appVersion: string;
@@ -108,6 +171,8 @@ export interface DesktopStatusSnapshot {
   live: LiveTelemetry | null;
   vpnConflict: string | null;
   wintun: WintunStatus;
+  packetDriver?: PacketDriverStatus;
+  lanShare?: LanShareStatus;
   splitTunnelMode: SplitTunnelMode;
   splitTunnelCount: number;
   configPath: string;
@@ -162,6 +227,8 @@ export interface DesktopSettingsPayload {
   includeDomains: string[];
   splitTunnelMode: SplitTunnelMode;
   splitTunnelApps: string[];
+  lanShare?: boolean;
+  packetWarningAccepted?: boolean;
   gui: GuiPreferences;
 }
 

@@ -5,18 +5,33 @@ const en = {
   engineLabel: "Engine",
   engineTun: "TUN",
   engineProxy: "Proxy",
+  enginePacket: "Packet",
   engineDescTun:
     "Full-PC virtual adapter covering all apps, games, Discord voice (UDP), and DNS without proxy setup.",
   engineDescProxy:
     "Local HTTP/SOCKS5 proxy on 127.0.0.1 for web browsers and proxy-aware TCP apps (does not cover Discord voice or most games).",
   engineDescProxyWintunMissing:
     "Local HTTP/SOCKS5 proxy on 127.0.0.1 for web browsers and proxy-aware TCP apps. Add wintun.dll to the app folder to enable Full-PC (TUN) mode.",
+  engineDescPacket:
+    "Optional last-resort raw-packet engine for strict ISPs. Windows uses on-demand WinDivert (conflicts with kernel anti-cheats); Linux uses native NFQUEUE.",
   engineTunDisabledWintun:
     "Add wintun.dll to the app folder to enable Full-PC (TUN) mode",
+  enginePacketDisabledUnsupported: "Packet Mode is not supported on macOS",
+  enginePacketDisabledDriverMissing:
+    "Download and verify WinDivert in Installation to enable Packet Mode",
   engineSwitchingTo: "Switching engine to {engine}...",
   engineSwitching: "Switching engine...",
   proxyGamesHint:
     "Proxy mode covers browsers; use TUN mode for desktop games like Roblox and Discord voice.",
+
+  // Active Packet Mode anti-cheat warning
+  packetAnticheatPill: "WinDivert active - anti-cheat warning",
+  packetAnticheatBannerTitle: "WinDivert active - kernel anti-cheat conflict",
+  packetAnticheatNotice:
+    "WinDivert active - switch to TUN or pause before launching Vanguard / FACEIT",
+  packetAnticheatDesc:
+    "Packet Mode currently has the WinDivert kernel driver loaded. Switch back to TUN or pause protection before launching games with Vanguard, FACEIT, EAC, or BattlEye. WinDivert unloads automatically when paused or switched.",
+  btnSwitchToTunSafe: "Switch to TUN",
 
   // Headlines
   headlineChecking: "Checking status...",
@@ -38,6 +53,9 @@ const en = {
   subtitleAutoResumes: "Auto-resumes on VPN disconnect",
   subtitleTunAdapter: "TUN adapter",
   subtitleLocalProxy: "Local proxy",
+  subtitlePacketEngine: "Packet mode (raw desync)",
+  subtitlePacketWinDivert: "Packet mode · WinDivert",
+  subtitlePacketNfqueue: "Packet mode · NFQUEUE",
   subtitleWaitingTelemetry: "Waiting for live telemetry...",
   subtitleVia: "{iface} via {nic}",
   subtitleProtectionPaused: "Protection paused",
@@ -159,7 +177,7 @@ const en = {
   catSplit: "Split",
   catSystem: "System",
 
-  // Adaptive stages
+  // Adaptive stages (11-stage adaptive userspace desync)
   stageCombo: "Combo",
   stageOobSni: "OOB SNI",
   stageMultiOob: "Multi + OOB",
@@ -167,20 +185,30 @@ const en = {
   stageDeepStorm: "Deep Storm",
   stageSlowSni: "Slow SNI",
   stagePassthrough: "Passthrough",
+  stageLowTtlFake: "Low-TTL Decoy",
+  stageLowTtlMultiRecord: "Low-TTL + Multi",
+  stageMicroFragment: "Micro Fragment",
+  stagePaddedSplit: "Padded Split",
+  stageNumbered: "Stage {stage}",
+  stageSummaryCount: "11-stage adaptive",
 
   // Engine switch dialog
   confirmProxyTitle: "Switch engine to Proxy?",
   confirmTunTitle: "Switch engine to TUN?",
+  confirmPacketTitle: "Switch engine to Packet Mode?",
   confirmProxyDesc:
     "Switching engines restarts protection and will briefly interrupt active games, voice calls, and ongoing connections. Proxy mode only covers web browsers (not Discord voice or most games).{adminNote}",
   confirmTunDesc:
     "Switching engines restarts protection and will briefly interrupt active games, voice calls, and ongoing connections while the full-PC TUN adapter starts.{adminNote}",
+  confirmPacketDesc:
+    "Switching engines restarts protection and briefly interrupts active connections. On Windows, Packet Mode loads WinDivert, which conflicts with Vanguard, FACEIT, EAC, and BattlEye.{adminNote}",
   confirmAdminWindows:
     " A Windows administrator prompt may appear to restart the background service.",
   confirmAdminMac:
     " A macOS administrator password prompt may appear to restart the background service.",
   confirmProxyBtn: "Switch to Proxy",
   confirmTunBtn: "Switch to TUN",
+  confirmPacketBtn: "Switch to Packet",
   cancel: "Cancel",
 } as const;
 
@@ -192,18 +220,33 @@ const tr: OverviewDict = {
   engineLabel: "Motor",
   engineTun: "TUN",
   engineProxy: "Proxy",
+  enginePacket: "Paket",
   engineDescTun:
     "Proxy ayarı gerektirmeden tüm uygulamaları, oyunları, Discord sesini (UDP) ve DNS'i kapsayan tam PC sanal bağdaştırıcısı.",
   engineDescProxy:
     "Web tarayıcıları ve proxy destekli TCP uygulamaları için 127.0.0.1 üzerinde yerel HTTP/SOCKS5 proxy (Discord sesini ve çoğu oyunu kapsamaz).",
   engineDescProxyWintunMissing:
     "Web tarayıcıları ve proxy destekli TCP uygulamaları için 127.0.0.1 üzerinde yerel HTTP/SOCKS5 proxy. Tam PC (TUN) modunu etkinleştirmek için uygulama klasörüne wintun.dll ekleyin.",
+  engineDescPacket:
+    "Katı İSS'ler için isteğe bağlı son çare ham paket motoru. Windows isteğe bağlı WinDivert kullanır (çekirdek anti-cheat yazılımlarıyla çakışır); Linux yerleşik NFQUEUE kullanır.",
   engineTunDisabledWintun:
     "Tam PC (TUN) modunu etkinleştirmek için uygulama klasörüne wintun.dll ekleyin",
+  enginePacketDisabledUnsupported: "Paket Modu macOS'ta desteklenmez",
+  enginePacketDisabledDriverMissing:
+    "Paket Modunu etkinleştirmek için Kurulum sekmesinden WinDivert sürücüsünü indirip doğrulayın",
   engineSwitchingTo: "{engine} motoruna geçiliyor...",
   engineSwitching: "Motor değiştiriliyor...",
   proxyGamesHint:
     "Proxy modu tarayıcıları kapsar; Roblox gibi masaüstü oyunlar ve Discord sesli sohbet için TUN modunu kullanın.",
+
+  // Active Packet Mode anti-cheat warning
+  packetAnticheatPill: "WinDivert etkin - anti-cheat uyarısı",
+  packetAnticheatBannerTitle: "WinDivert etkin - çekirdek anti-cheat çakışması",
+  packetAnticheatNotice:
+    "WinDivert etkin - Vanguard / FACEIT açmadan önce TUN moduna geçin veya duraklatın",
+  packetAnticheatDesc:
+    "Paket Modunda şu anda WinDivert çekirdek sürücüsü yüklü. Vanguard, FACEIT, EAC veya BattlEye kullanan oyunları açmadan önce TUN moduna geçin veya korumayı duraklatın. Duraklatıldığında veya mod değiştirildiğinde WinDivert otomatik kaldırılır.",
+  btnSwitchToTunSafe: "TUN Moduna Geç",
 
   // Headlines
   headlineChecking: "Durum kontrol ediliyor...",
@@ -225,6 +268,9 @@ const tr: OverviewDict = {
   subtitleAutoResumes: "VPN kesilince otomatik devam eder",
   subtitleTunAdapter: "TUN bağdaştırıcısı",
   subtitleLocalProxy: "Yerel proxy",
+  subtitlePacketEngine: "Paket modu (ham ayrıştırma)",
+  subtitlePacketWinDivert: "Paket modu · WinDivert",
+  subtitlePacketNfqueue: "Paket modu · NFQUEUE",
   subtitleWaitingTelemetry: "Canlı telemetri bekleniyor...",
   subtitleVia: "{iface} ({nic})",
   subtitleProtectionPaused: "Koruma duraklatıldı",
@@ -346,7 +392,7 @@ const tr: OverviewDict = {
   catSplit: "Bölünmüş Tünel",
   catSystem: "Sistem",
 
-  // Adaptive stages
+  // Adaptive stages (11-stage adaptive userspace desync)
   stageCombo: "Kombo",
   stageOobSni: "OOB SNI",
   stageMultiOob: "Çoklu + OOB",
@@ -354,20 +400,30 @@ const tr: OverviewDict = {
   stageDeepStorm: "Derin Akış",
   stageSlowSni: "Yavaş SNI",
   stagePassthrough: "Doğrudan",
+  stageLowTtlFake: "Düşük TTL Sahte",
+  stageLowTtlMultiRecord: "Düşük TTL + Çoklu",
+  stageMicroFragment: "Mikro Parça",
+  stagePaddedSplit: "Dolgulu Bölme",
+  stageNumbered: "Aşama {stage}",
+  stageSummaryCount: "11 aşamalı uyarlamalı",
 
   // Engine switch dialog
   confirmProxyTitle: "Motor Proxy olarak değiştirilsin mi?",
   confirmTunTitle: "Motor TUN olarak değiştirilsin mi?",
+  confirmPacketTitle: "Motor Paket Moduna geçirilsin mi?",
   confirmProxyDesc:
     "Motor değiştirmek korumayı yeniden başlatır; etkin oyunlar, sesli aramalar ve mevcut bağlantılar kısa süreliğine kesilir. Proxy modu yalnızca web tarayıcılarını kapsar (Discord sesini veya çoğu oyunu değil).{adminNote}",
   confirmTunDesc:
     "Motor değiştirmek korumayı yeniden başlatır; tam PC TUN bağdaştırıcısı başlarken etkin oyunlar, sesli aramalar ve mevcut bağlantılar kısa süreliğine kesilir.{adminNote}",
+  confirmPacketDesc:
+    "Motor değiştirmek korumayı yeniden başlatır ve etkin bağlantıları kısa süreliğine keser. Windows'ta Paket Modu, Vanguard, FACEIT, EAC ve BattlEye ile çakışan WinDivert sürücüsünü yükler.{adminNote}",
   confirmAdminWindows:
     " Arka plan servisini yeniden başlatmak için Windows yönetici onayı istenebilir.",
   confirmAdminMac:
     " Arka plan servisini yeniden başlatmak için macOS yönetici parolası istenebilir.",
   confirmProxyBtn: "Proxy'ye Geç",
   confirmTunBtn: "TUN'a Geç",
+  confirmPacketBtn: "Paket Moduna Geç",
   cancel: "İptal",
 };
 
@@ -404,6 +460,26 @@ export function formatStageLabelLocalized(
     case "DirectPassthrough":
     case "Passthrough":
       return tOverview(lang, "stagePassthrough");
+    case "LowTtlFake":
+    case "LowTtlDecoy":
+    case "TtlFake":
+    case "Low-TTL Decoy":
+      return tOverview(lang, "stageLowTtlFake");
+    case "LowTtlMultiRecord":
+    case "LowTtlMulti":
+    case "TtlMultiRecord":
+    case "Low-TTL + Multi":
+      return tOverview(lang, "stageLowTtlMultiRecord");
+    case "MicroFragment":
+    case "MicroSniSplit":
+    case "SingleByteSni":
+    case "Micro Fragment":
+      return tOverview(lang, "stageMicroFragment");
+    case "PaddedSplit":
+    case "TlsPaddingSplit":
+    case "ClientHelloPadding":
+    case "Padded Split":
+      return tOverview(lang, "stagePaddedSplit");
     default:
       return stage;
   }
@@ -428,12 +504,12 @@ export function localizeActivityMessage(
       break;
   }
 
-  const activeMatch = /^Protection active \((TUN|Proxy)\)$/.exec(message);
+  const activeMatch = /^Protection active \((TUN|Proxy|Packet)\)$/.exec(message);
   if (activeMatch) {
     return `Koruma etkin (${activeMatch[1]})`;
   }
 
-  const switchedMatch = /^Engine switched to (TUN|Proxy)$/.exec(message);
+  const switchedMatch = /^Engine switched to (TUN|Proxy|Packet)$/.exec(message);
   if (switchedMatch) {
     return `Motor ${switchedMatch[1]} olarak değiştirildi`;
   }

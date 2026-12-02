@@ -5,9 +5,9 @@
 # vdpi
 
 Engelli siteleri ve çevrimiçi oyunları kendi cihazınızda açın.  
-vdpi, masaüstü ve mobilde yerel olarak çalışır. Trafiğiniz uzak bir VPN sunucusu yerine doğrudan internete gider.
+vdpi masaüstü ve mobilde %100 yerel olarak çalışır, dış aktarma sunucusu veya uzak sunucu kullanmaz. Trafiğiniz doğrudan internete gider.
 
-[![Sürüm](https://img.shields.io/badge/Release-v0.6.6-38bdf8?style=for-the-badge&logo=github)](https://github.com/Vuln-Inc/vdpi/releases/latest)
+[![Sürüm](https://img.shields.io/badge/Release-v0.7.0-38bdf8?style=for-the-badge&logo=github)](https://github.com/Vuln-Inc/vdpi/releases/latest)
 [![Lisans: MIT](https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge)](./LICENSE)
 [![Platformlar](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-818cf8?style=for-the-badge)](#kurulum)
 
@@ -37,13 +37,15 @@ Birçok internet sağlayıcısı ilk paketinizdeki site adını okur ve bağlant
 
 Klasik bir VPN tüm trafiği uzak bir sunucudan geçirerek bunu aşar. Bu ek aktarım gecikme ekler ve genelde ücretli bir hesap gerektirir.
 
-vdpi, ilk bağlantı paketinin gönderim şeklini değiştirerek sağlayıcı filtresinin eşleşmesini durdurur. Ayrıca DNS sorgularınızı şifreleyerek adres yönlendirmelerini önler. Trafiğiniz doğrudan siteye gittiği için internet hızınız normal kalır.
+vdpi tamamen cihazınızda yerel olarak çalışır ve dış aktarma sunucusu kullanmaz. Tüm 5 platformda (Windows, macOS, Linux, Android ve iOS) 11 aşamalı uyarlanabilir kullanıcı alanı desync motoru ve UDP/QUIC düşük TTL ön patlatma (pre-burst) kullanarak sağlayıcı filtresinin bağlantıyı eşleştirmesini durdurur. Ayrıca DNS sorgularınızı şifreleyerek adres yönlendirmelerini önler. Trafiğiniz doğrudan siteye gittiği için internet hızınız normal kalır.
 
 ### Günlük Kullanım
 
+- Hızlı 5 saniyelik Otomatik Tarama (`vdpi probe`) çalıştırarak internet sağlayıcınızda çalışan desync stratejisini otomatik olarak bulun ve kaydedin.
 - Hangi uygulamaların vdpi kullanacağını seçin. Örneğin yalnızca Discord ve Roblox profillerini seçerseniz bu uygulamalar açılırken tarayıcınız banka ve yerel siteler için normal bağlantıyı kullanır.
+- İsteğe bağlı LAN ve Konsol Paylaşımı (`--lan-share`) ile ev ağınızdaki oyun konsollarına veya akıllı TV cihazlarına koruma paylaşın. Yalnızca yerel RFC1918 alt ağlarından gelen bağlantıları kabul eder.
 - Mevcut VPN uygulamanızı kullanmaya devam edin. Mullvad veya ProtonVPN bağlandığında vdpi otomatik olarak duraklar, böylece iki araç ağ yolları için çakışmaz. VPN kapandığında vdpi kendiliğinden devam eder.
-- Hile korumalı oyunları sorunsuz oynayın. Windows paketleri imzalı Wintun 0.14.1 sürücüsü ile gelir, bu sayede oyun hile koruma yazılımları sanal ağ bağdaştırıcısını kabul eder.
+- Hile korumalı oyunları sorunsuz oynayın. Varsayılan Windows TUN modu imzalı Wintun 0.14.1 sürücüsünü kullanır, bu sayede oyun hile koruma yazılımları sanal ağ bağdaştırıcısını kabul eder.
 - Türkçe veya İngilizce kullanın. vdpi sistem dilinizde açılır ve Ayarlar ekranından dil değiştirmenize izin verir.
 
 ---
@@ -148,23 +150,36 @@ Windows üzerinde `cargo install vdpi` ile kurarsanız Proxy modu hemen çalış
 
 ## Nasıl Çalışır
 
-vdpi masaüstünde iki mod sunar. Uygulama üst çubuğundan veya terminalden istediğiniz zaman geçiş yapabilirsiniz.
+vdpi masaüstünde üç motor modu sunar. Masaüstü Uygulaması üst çubuğundan veya terminalden istediğiniz zaman geçiş yapabilirsiniz.
 
-### Proxy Modu (Varsayılan)
+### TUN Modu (Varsayılan, Önerilen)
 
-Proxy modu, web tarayıcılarını ve Discord gibi sohbet uygulamalarını bilgisayarınızdaki yerel bir vekil üzerinden yönlendirir.
+TUN modu bilgisayarınızda sanal bir ağ bağdaştırıcısı oluşturur, böylece tüm uygulama ve oyunlar otomatik olarak vdpi üzerinden geçer.
 
-- Normal bir kullanıcı hesabıyla çalışır, bu yüzden Windows veya macOS parola istemez.
+- Oyun hile koruma yazılımlarıyla uyumludur. Windows imzalı Wintun 0.14.1 sürücüsünü, macOS yerleşik `utun` arayüzünü ve Linux `/dev/net/tun` arayüzünü kullanır.
+- Roblox veya Discord sesli sohbet gibi sistem vekilini yok sayan uygulamaları da kapsar.
+- İşletim sisteminiz sanal ağ bağdaştırıcısı oluşturmak için yetki istediğinden ilk kurulumda bir kez yönetici onayı ister.
+
+### Proxy Modu (Hafif, Sürücüsüz)
+
+Proxy modu web tarayıcılarını ve Discord gibi sohbet uygulamalarını sanal bağdaştırıcı veya sürücü kurmadan bilgisayarınızdaki yerel vekil üzerinden yönlendirir.
+
+- macOS ve Linux üzerinde (ve Windows ön plan modunda) normal kullanıcı hesabıyla çalışır, yönetici parolası istemez.
 - Ağ bağdaştırıcınıza dokunmaz ve vdpi kapandığında tarayıcılar doğrudan internete döner.
 
-### TUN Modu (Oyunlar ve Tüm Uygulamalar)
+### Paket Modu (İsteğe Bağlı Son Çare - Windows ve Linux)
 
-Birçok oyun sistem vekili ayarını yok sayar. TUN modu bilgisayarınızda sanal bir ağ bağdaştırıcısı oluşturur, böylece tüm uygulama ve oyunlar vdpi üzerinden geçer.
+Paket modu Windows üzerinde WinDivert, Linux üzerinde NFQUEUE kullanarak ham TCP ve UDP paketlerini doğrudan düzenler. TUN modu 11 aşamalı uyarlanabilir desync ve UDP/QUIC düşük TTL ön patlatmayı kullanıcı alanında yaptığı için çoğu kullanıcı bu moda ihtiyaç duymaz.
 
-- Roblox veya Valorant gibi oyunları oynarken ya da Discord sesli sohbet Proxy modunda açılmadığında TUN modunu kullanın.
-- İşletim sisteminiz sanal ağ bağdaştırıcısı oluşturmak için yetki istediğinden ilk geçişte yönetici onayı ister.
+> [!WARNING]
+> **Paket Modu Uyarısı**
+>
+> - Paket Modunu yalnızca TUN ve Proxy modları internet sağlayıcınızda işe yaramazsa kullanın.
+> - Windows üzerinde Paket Modu imzalı WinDivert v2.2.2-A sürücüsünü yalnızca gerektiğinde indirir ve SHA-256 doğrulamasından geçirir. WinDivert varsayılan vdpi sürümlerine asla dahil edilmez.
+> - WinDivert çekirdek düzeyi hile korumalarıyla (Riot Vanguard, FACEIT AC ve zaman zaman EAC veya BattlEye) çakışır ve antivirüs yazılımlarında PUA uyarılarına yol açabilir.
+> - Korumayı duraklattığınızda, durdurduğunuzda veya TUN moduna geri döndüğünüzde WinDivert sürücüsü otomatik olarak durdurulur ve bellekten kaldırılır.
 
-Mod değiştirmek için Masaüstü Uygulaması üst çubuğundaki Proxy veya TUN düğmesine tıklayın. Terminalde `vdpi engine tun` veya `vdpi engine proxy` komutunu çalıştırın.
+Mod değiştirmek için Masaüstü Uygulaması üst çubuğundaki TUN, Proxy veya Packet düğmesine tıklayın. Terminalde `vdpi engine tun`, `vdpi engine proxy` veya `vdpi engine packet` komutunu çalıştırın.
 
 ---
 
@@ -173,15 +188,18 @@ Mod değiştirmek için Masaüstü Uygulaması üst çubuğundaki Proxy veya TUN
 Bu terminal komutları günlük kullanımı kapsar:
 
 ```bash
-vdpi              # Etkileşimli terminal menüsünü aç
-vdpi start        # Mevcut terminal penceresinde çalıştır
-vdpi install      # Bilgisayar açıldığında otomatik başlat
-vdpi pause        # Korumayı duraklat (devam etmek için vdpi resume)
-vdpi dns          # Şifreli DNS sunucusunu görüntüle veya değiştir
-vdpi split        # Hangi uygulamaların vdpi kullanacağını seç
-vdpi doctor       # Engelli siteleri ve DNS bağlantısını test et
-vdpi update       # Son sürümü güvenli şekilde indir ve güncelle
-vdpi uninstall    # vdpi kurulumunu kaldır ve ağ ayarlarını sıfırla
+vdpi                       # Etkileşimli terminal menüsünü aç
+vdpi start                 # Mevcut terminal penceresinde çalıştır
+vdpi start --lan-share     # Yerel RFC1918 alt ağlarında koruma paylaş (konsollar, akıllı TV)
+vdpi probe                 # Çalışan ISS stratejisini bulmak için 5 saniyelik Otomatik Tarama
+vdpi engine tun            # Masaüstü motorunu değiştir (tun, proxy veya packet)
+vdpi install               # Bilgisayar açıldığında otomatik başlat
+vdpi pause                 # Korumayı duraklat (devam etmek için vdpi resume)
+vdpi dns                   # Şifreli DNS sunucusunu görüntüle veya değiştir
+vdpi split                 # Hangi uygulamaların vdpi kullanacağını seç
+vdpi doctor                # Engelli siteleri ve DNS bağlantısını test et
+vdpi update                # Son sürümü güvenli şekilde indir ve güncelle
+vdpi uninstall             # vdpi kurulumunu kaldır ve ağ ayarlarını sıfırla
 ```
 
 ---
@@ -190,7 +208,7 @@ vdpi uninstall    # vdpi kurulumunu kaldır ve ağ ayarlarını sıfırla
 
 Teknik ayrıntılar için docs klasörünü okuyun:
 
-- [Motor Modları (TUN ve Proxy)](docs/engines.md)
+- [Motor Modları (TUN, Proxy ve Packet)](docs/engines.md)
 - [VPN Uyumluluğu ve Özel Kurallar](docs/vpn-and-bypass.md)
 - [Tam CLI ve config.toml Başvurusu](docs/cli.md)
 - [Tanılama ve Sorun Giderme](docs/diagnostics.md)
@@ -203,4 +221,5 @@ Teknik ayrıntılar için docs klasörünü okuyun:
 ## Lisans
 
 [MIT Lisansı](./LICENSE) ile yayımlanmıştır. Telif hakkı (c) 2026 [Vuln-Inc](https://github.com/Vuln-Inc).  
-Windows arşivleri, WireGuard LLC tarafından sağlanan değiştirilmemiş imzalı Wintun 0.14.1 sürücüsünü Wintun / GPLv2 lisansı ile içerir ([wintun.net](https://www.wintun.net/)).
+Windows arşivleri, WireGuard LLC tarafından sağlanan değiştirilmemiş imzalı Wintun 0.14.1 sürücüsünü Wintun / GPLv2 lisansı ile içerir ([wintun.net](https://www.wintun.net/)).  
+İsteğe bağlı Windows Paket Modu, değiştirilmemiş imzalı WinDivert 2.2.2-A sürücüsünü gerektiğinde LGPLv3 / GPLv2 lisansı ile indirir ([reqrypt.org/windivert.html](https://reqrypt.org/windivert.html)). Varsayılan sürümlere dahil edilmez.

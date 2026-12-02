@@ -16,9 +16,20 @@ import {
 } from "./dns";
 import { INSTALLATION_STRINGS, tInstallation } from "./installation";
 import { ONBOARDING_STRINGS, tOnboarding } from "./onboarding";
-import { OVERVIEW_STRINGS } from "./overview";
-import { SETTINGS_STRINGS } from "./settings";
-import { SHELL_STRINGS } from "./shell";
+import {
+  formatStageLabelLocalized,
+  localizeActivityMessage,
+  OVERVIEW_STRINGS,
+  tOverview,
+} from "./overview";
+import { SETTINGS_STRINGS, tSettings } from "./settings";
+import {
+  localizeActionErrorCode,
+  localizeActionMessage,
+  localizeServiceOperation,
+  SHELL_STRINGS,
+  tShell,
+} from "./shell";
 import { SPLIT_STRINGS, tSplit } from "./split";
 
 function extractPlaceholders(template: string): string[] {
@@ -208,6 +219,115 @@ describe("i18n dictionary completeness", () => {
     expect(tOnboarding("tr", "stepLabel", { current: 1, total: 4 })).toBe(
       "Adım 1 / 4",
     );
+  });
+
+  it("provides v0.7.0 EN/TR strings and helpers without em dashes", () => {
+    // Onboarding 3-mode & Packet Mode warning copy
+    expect(tOnboarding("en", "enginePacketBadge")).toBe("Last resort");
+    expect(tOnboarding("tr", "enginePacketBadge")).toBe("Son çare");
+    expect(tOnboarding("en", "enginePacketWarning")).toContain("WinDivert");
+    expect(tOnboarding("tr", "enginePacketWarning")).toContain("Vanguard");
+    expect(tOnboarding("en", "startModesSummary")).toContain("TUN");
+    expect(tOnboarding("tr", "startPacketWarningNote")).toContain("FACEIT");
+
+    // Installation Packet Mode card, driver statuses & PacketModeWarningModal
+    expect(tInstallation("en", "enginePacketBadge")).toBe("Last resort");
+    expect(tInstallation("tr", "enginePacketBadge")).toBe("Son çare");
+    expect(tInstallation("en", "packetModalTitle")).not.toContain("\u2014");
+    expect(tInstallation("tr", "packetModalTitle")).not.toContain("\u2014");
+    expect(tInstallation("en", "packetModalBullet2Desc")).toContain("BattlEye");
+    expect(tInstallation("tr", "packetModalBullet3Desc")).toContain("SHA-256");
+    expect(
+      tInstallation("en", "packetDriverBackendWin", { version: "2.2.2-A" }),
+    ).toBe("WinDivert 2.2.2-A (Windows)");
+    expect(
+      tInstallation("tr", "packetDriverBackendWin", { version: "2.2.2-A" }),
+    ).toBe("WinDivert 2.2.2-A (Windows)");
+
+    // Overview Packet engine, anti-cheat notice & 11-stage adaptive labels
+    expect(tOverview("en", "enginePacket")).toBe("Packet");
+    expect(tOverview("tr", "enginePacket")).toBe("Paket");
+    expect(tOverview("en", "packetAnticheatNotice")).toContain("WinDivert");
+    expect(tOverview("tr", "packetAnticheatNotice")).toContain("Vanguard");
+    expect(formatStageLabelLocalized("en", "LowTtlFake")).toBe("Low-TTL Decoy");
+    expect(formatStageLabelLocalized("tr", "LowTtlFake")).toBe("Düşük TTL Sahte");
+    expect(formatStageLabelLocalized("en", "LowTtlMultiRecord")).toBe(
+      "Low-TTL + Multi",
+    );
+    expect(formatStageLabelLocalized("tr", "MicroFragment")).toBe("Mikro Parça");
+    expect(formatStageLabelLocalized("tr", "PaddedSplit")).toBe("Dolgulu Bölme");
+    expect(localizeActivityMessage("tr", "Protection active (Packet)")).toBe(
+      "Koruma etkin (Packet)",
+    );
+
+    // Settings LAN & Console Share card
+    expect(tSettings("en", "lanShareHeading")).toBe("LAN & Console Share");
+    expect(tSettings("tr", "lanShareHeading")).toBe("LAN ve Konsol Paylaşımı");
+    expect(
+      tSettings("en", "lanShareGuidePs5Steps", { ip: "192.168.1.50", port: 8080 }),
+    ).toContain("192.168.1.50");
+    expect(tSettings("tr", "lanShareSecurityNote")).toContain("RFC1918");
+
+    // Diagnostics 5-second Auto-Probe & Packet fallback suggestion
+    expect(tDiagnostics("en", "btnRunAutoProbe")).toBe("Run 5s Auto-Probe");
+    expect(tDiagnostics("tr", "btnRunAutoProbe")).toBe("5 sn Otomatik Tara");
+    expect(
+      tDiagnostics("en", "autoProbeStageValue", { stage: 8, label: "Low-TTL Decoy" }),
+    ).toBe("Stage 8 - Low-TTL Decoy");
+    expect(
+      tDiagnostics("tr", "autoProbeStageValue", {
+        stage: 8,
+        label: "Düşük TTL Sahte",
+      }),
+    ).toBe("Aşama 8 - Düşük TTL Sahte");
+    expect(tDiagnostics("en", "autoProbeRecPacketFallbackTitle")).not.toContain(
+      "\u2014",
+    );
+
+    // Shell ActionErrorCode & ServiceOperation helpers
+    for (const code of [
+      "packet_driver_missing",
+      "packet_driver_invalid",
+      "packet_unsupported",
+    ] as const) {
+      const enMsg = localizeActionErrorCode("en", code);
+      const trMsg = localizeActionErrorCode("tr", code);
+      expect(enMsg).toBeTruthy();
+      expect(trMsg).toBeTruthy();
+      expect(enMsg).not.toContain("\u2014");
+      expect(trMsg).not.toContain("\u2014");
+    }
+
+    for (const op of [
+      "installing",
+      "upgrading",
+      "repairing",
+      "uninstalling",
+      "resuming",
+      "pausing",
+      "switching_engine",
+      "saving_config",
+      "resetting_network",
+      "starting_session",
+      "stopping_session",
+      "updating_app",
+      "downloading_packet_driver",
+      "removing_packet_driver",
+      "probing",
+    ] as const) {
+      const enOp = localizeServiceOperation("en", op);
+      const trOp = localizeServiceOperation("tr", op);
+      expect(enOp).toBeTruthy();
+      expect(trOp).toBeTruthy();
+      expect(enOp).not.toContain("\u2014");
+      expect(trOp).not.toContain("\u2014");
+    }
+
+    expect(tShell("en", "statusPacketActive")).toBe("Packet · Active");
+    expect(tShell("tr", "statusPacketActive")).toBe("Paket · Etkin");
+    expect(
+      localizeActionMessage("tr", "Switched engine to Packet mode and restarted background service."),
+    ).toContain("Packet");
   });
 });
 

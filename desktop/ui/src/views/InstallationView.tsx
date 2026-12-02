@@ -36,6 +36,7 @@ import type {
   DesktopStatusSnapshot,
   EngineMode,
   NavTab,
+  PacketDriverProgress,
   ServiceState,
   UpdateCheckPayload,
 } from "../types";
@@ -46,6 +47,7 @@ export interface InstallationViewProps {
   updateInfo: UpdateCheckPayload | null;
   checkingUpdates: boolean;
   appUpdateProgress?: AppUpdateProgress | null;
+  packetDriverProgress?: PacketDriverProgress | null;
   busyAction: string | null;
   installError: {
     message: string;
@@ -58,6 +60,8 @@ export interface InstallationViewProps {
   onUpgradeService: () => void | Promise<void>;
   onRepairService: (engine?: EngineMode) => void | Promise<void>;
   onUninstallService: () => void | Promise<void>;
+  onInstallPacketDriver?: () => void | Promise<void>;
+  onRemovePacketDriver?: () => void | Promise<void>;
   onResetNetwork?: () => void | Promise<void>;
   onCheckUpdates: (manual?: boolean) => void | Promise<void>;
   onInstallAppUpdate?: () => void | Promise<void>;
@@ -239,7 +243,7 @@ const SCOPED_STYLES = `
   color: var(--ink-secondary, #A1A6B0);
 }
 
-/* Engine mode 2-column radiogroup */
+/* Engine mode 2-column / 3-column radiogroup */
 :where(.install-mode-grid) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -248,10 +252,57 @@ const SCOPED_STYLES = `
   min-width: 0;
 }
 
-@media (max-width: 820px) {
-  :where(.install-mode-grid) {
+:where(.install-mode-grid--three) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 959px) {
+  :where(.install-mode-grid--three) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  :where(.install-mode-grid--three > .install-mode-card:last-child:nth-child(3)) {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 720px) {
+  :where(.install-mode-grid),
+  :where(.install-mode-grid--three) {
     grid-template-columns: 1fr;
   }
+
+  :where(.install-mode-grid--three > .install-mode-card:last-child:nth-child(3)) {
+    grid-column: auto;
+  }
+}
+
+:where(.install-packet-warn) {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 4px 0 0;
+  font-size: var(--text-xs, 11px);
+  line-height: 1.45;
+  color: var(--status-warning-fg, #FF9F0A);
+}
+
+:where(.install-packet-warn svg) {
+  margin-top: 1.5px;
+  flex-shrink: 0;
+}
+
+:where(.install-packet-driver-row) {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+:where(.install-packet-driver-actions) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 :where(.install-mode-card) {
@@ -839,6 +890,21 @@ function areAppUpdateProgressEqual(
   );
 }
 
+function arePacketDriverProgressEqual(
+  a: PacketDriverProgress | null | undefined,
+  b: PacketDriverProgress | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.stage === b.stage &&
+    a.downloadedBytes === b.downloadedBytes &&
+    a.totalBytes === b.totalBytes &&
+    a.percent === b.percent &&
+    a.message === b.message
+  );
+}
+
 function areInstallationPropsEqual(
   prev: Readonly<InstallationViewProps>,
   next: Readonly<InstallationViewProps>,
@@ -850,11 +916,17 @@ function areInstallationPropsEqual(
       prev.appUpdateProgress,
       next.appUpdateProgress,
     ) ||
+    !arePacketDriverProgressEqual(
+      prev.packetDriverProgress,
+      next.packetDriverProgress,
+    ) ||
     prev.onInstallService !== next.onInstallService ||
     prev.onSwitchEngine !== next.onSwitchEngine ||
     prev.onUpgradeService !== next.onUpgradeService ||
     prev.onRepairService !== next.onRepairService ||
     prev.onUninstallService !== next.onUninstallService ||
+    prev.onInstallPacketDriver !== next.onInstallPacketDriver ||
+    prev.onRemovePacketDriver !== next.onRemovePacketDriver ||
     prev.onResetNetwork !== next.onResetNetwork ||
     prev.onCheckUpdates !== next.onCheckUpdates ||
     prev.onInstallAppUpdate !== next.onInstallAppUpdate ||
@@ -933,7 +1005,19 @@ function areInstallationPropsEqual(
     prevStatus.live?.version === nextStatus.live?.version &&
     prevStatus.wintun.required === nextStatus.wintun.required &&
     prevStatus.wintun.ready === nextStatus.wintun.ready &&
-    prevStatus.wintun.message === nextStatus.wintun.message
+    prevStatus.wintun.message === nextStatus.wintun.message &&
+    prevStatus.packetDriver?.supported === nextStatus.packetDriver?.supported &&
+    prevStatus.packetDriver?.backend === nextStatus.packetDriver?.backend &&
+    prevStatus.packetDriver?.requiresDriverDownload ===
+      nextStatus.packetDriver?.requiresDriverDownload &&
+    prevStatus.packetDriver?.installed === nextStatus.packetDriver?.installed &&
+    prevStatus.packetDriver?.verified === nextStatus.packetDriver?.verified &&
+    prevStatus.packetDriver?.driverActive ===
+      nextStatus.packetDriver?.driverActive &&
+    prevStatus.packetDriver?.anticheatWarning ===
+      nextStatus.packetDriver?.anticheatWarning &&
+    prevStatus.packetDriver?.version === nextStatus.packetDriver?.version &&
+    prevStatus.packetDriver?.message === nextStatus.packetDriver?.message
   );
 }
 
@@ -943,6 +1027,7 @@ function InstallationViewComponent({
   updateInfo,
   checkingUpdates,
   appUpdateProgress,
+  packetDriverProgress,
   busyAction,
   installError,
   onInstallService,
@@ -950,6 +1035,8 @@ function InstallationViewComponent({
   onUpgradeService,
   onRepairService,
   onUninstallService,
+  onInstallPacketDriver,
+  onRemovePacketDriver,
   onResetNetwork,
   onCheckUpdates,
   onInstallAppUpdate,
@@ -965,6 +1052,7 @@ function InstallationViewComponent({
   const mountedRef = useRef(true);
   const proxyRadioRef = useRef<HTMLButtonElement>(null);
   const tunRadioRef = useRef<HTMLButtonElement>(null);
+  const packetRadioRef = useRef<HTMLButtonElement>(null);
   const primaryInstallBtnRef = useRef<HTMLButtonElement>(null);
   const engineHeadingRef = useRef<HTMLHeadingElement>(null);
   const userSelectedEngineRef = useRef(false);
@@ -1151,9 +1239,30 @@ function InstallationViewComponent({
     pendingOp === "resetting_network" ||
     effectiveBusy === "reset-network" ||
     effectiveBusy === "resetting_network";
+  const isDownloadingPacketDriver =
+    pendingOp === "installing_packet_driver" ||
+    normalizedBusy === "install-packet-driver" ||
+    normalizedBusy === "installing_packet_driver";
+  const isRemovingPacketDriver =
+    pendingOp === "removing_packet_driver" ||
+    normalizedBusy === "remove-packet-driver" ||
+    normalizedBusy === "removing_packet_driver";
 
   const isAnyServiceBusy = Boolean(
     normalizedBusy || pendingOp || isResettingNetwork,
+  );
+
+  const packetDriver = status?.packetDriver ?? null;
+  const packetModeSupported =
+    packetDriver?.supported !== false && platform !== "macos";
+  const isLinuxPacketBackend =
+    platform === "linux" || packetDriver?.backend === "nfqueue";
+  const packetDriverVersion = packetDriver?.version?.trim() || "2.2.2-A";
+  const packetDriverInstalled = Boolean(packetDriver?.installed);
+  const packetDriverVerified = Boolean(packetDriver?.verified);
+  const packetDriverActive = Boolean(packetDriver?.driverActive);
+  const packetDriverAnticheatWarn = Boolean(
+    packetDriver?.anticheatWarning ?? platform === "windows",
   );
 
   const wintunNotReady = Boolean(
@@ -1259,7 +1368,7 @@ function InstallationViewComponent({
   const installingProgressText =
     platform === "windows"
       ? tInstallation(lang, "progressInstallingWindows")
-      : selectedEngine === "tun"
+      : selectedEngine === "tun" || selectedEngine === "packet"
         ? platform === "macos"
           ? tInstallation(lang, "progressInstallingMacTun")
           : tInstallation(lang, "progressInstallingLinuxTun")
@@ -1277,34 +1386,40 @@ function InstallationViewComponent({
             ? tInstallation(lang, "progressSwitchingEngine")
             : null;
 
-  const engineSwitchOptions = useMemo<readonly SegmentedOption<EngineMode>[]>(
-    () => [
-      {
-        value: "proxy",
-        label: tInstallation(lang, "switchEngineProxy"),
-      },
+  const engineSwitchOptions = useMemo<readonly SegmentedOption<EngineMode>[]>(() => {
+    const options: SegmentedOption<EngineMode>[] = [
       {
         value: "tun",
         label: tInstallation(lang, "switchEngineTun"),
         disabled: tunSwitchBlocked,
       },
-    ],
-    [lang, tunSwitchBlocked],
-  );
+      {
+        value: "proxy",
+        label: tInstallation(lang, "switchEngineProxy"),
+      },
+    ];
+    if (packetModeSupported) {
+      options.push({
+        value: "packet",
+        label: tInstallation(lang, "switchEnginePacket"),
+      });
+    }
+    return options;
+  }, [lang, packetModeSupported, tunSwitchBlocked]);
 
   const switchEngineAdminNote =
     platform === "windows"
       ? tInstallation(lang, "switchEngineAdminWindows")
       : platform === "macos"
         ? tInstallation(lang, "switchEngineAdminMac")
-        : pendingSwitchEngine === "tun"
+        : pendingSwitchEngine === "tun" || pendingSwitchEngine === "packet"
           ? tInstallation(lang, "switchEngineAdminLinux")
           : "";
 
   const selectEngineChoice = (next: EngineMode) => {
     userSelectedEngineRef.current = true;
     setSelectedEngine(next);
-    if (next === "proxy") {
+    if (next !== "tun") {
       setWintunRecheckFeedback(null);
     }
   };
@@ -1324,38 +1439,54 @@ function InstallationViewComponent({
     void onInstallService(engineToUse);
   };
 
+  const focusEngineRadio = (mode: EngineMode) => {
+    if (mode === "tun") {
+      tunRadioRef.current?.focus();
+    } else if (mode === "packet") {
+      packetRadioRef.current?.focus();
+    } else {
+      proxyRadioRef.current?.focus();
+    }
+  };
+
   const handleRadioKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
     current: EngineMode,
   ) => {
-    if (
-      event.key === "ArrowRight" ||
-      event.key === "ArrowDown" ||
-      event.key === "ArrowLeft" ||
-      event.key === "ArrowUp"
-    ) {
+    const modes: EngineMode[] = packetModeSupported
+      ? ["tun", "proxy", "packet"]
+      : ["tun", "proxy"];
+    const currentIdx = Math.max(0, modes.indexOf(current));
+
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
       event.preventDefault();
-      const next: EngineMode = current === "proxy" ? "tun" : "proxy";
+      const next = modes[(currentIdx + 1) % modes.length];
       selectEngineChoice(next);
-      if (next === "proxy") {
-        proxyRadioRef.current?.focus();
-      } else {
-        tunRadioRef.current?.focus();
-      }
+      focusEngineRadio(next);
+      return;
+    }
+
+    if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const next = modes[(currentIdx - 1 + modes.length) % modes.length];
+      selectEngineChoice(next);
+      focusEngineRadio(next);
       return;
     }
 
     if (event.key === "Home") {
       event.preventDefault();
-      selectEngineChoice("proxy");
-      proxyRadioRef.current?.focus();
+      const first = modes[0];
+      selectEngineChoice(first);
+      focusEngineRadio(first);
       return;
     }
 
     if (event.key === "End") {
       event.preventDefault();
-      selectEngineChoice("tun");
-      tunRadioRef.current?.focus();
+      const last = modes[modes.length - 1];
+      selectEngineChoice(last);
+      focusEngineRadio(last);
       return;
     }
 
@@ -1374,6 +1505,12 @@ function InstallationViewComponent({
       return;
     }
     if (nextEngine === "tun" && wintunNotReady) {
+      return;
+    }
+    if (nextEngine === "packet") {
+      // Packet Mode always routes directly to App's mandatory PacketModeWarningModal.
+      onClearInstallError();
+      void onSwitchEngine(nextEngine);
       return;
     }
     if (isServiceActive) {
@@ -1798,6 +1935,8 @@ function InstallationViewComponent({
   const proxyDescId = `${idPrefix}-mode-proxy-desc`;
   const tunTitleId = `${idPrefix}-mode-tun-title`;
   const tunDescId = `${idPrefix}-mode-tun-desc`;
+  const packetTitleId = `${idPrefix}-mode-packet-title`;
+  const packetDescId = `${idPrefix}-mode-packet-desc`;
   const installedEngineLabelId = `${idPrefix}-installed-engine-mode-label`;
   const installedEngineHintId = `${idPrefix}-installed-engine-mode-hint`;
 
@@ -2177,46 +2316,15 @@ function InstallationViewComponent({
               </p>
 
               <div
-                className="install-mode-grid"
+                className={
+                  packetModeSupported
+                    ? "install-mode-grid install-mode-grid--three"
+                    : "install-mode-grid"
+                }
                 role="radiogroup"
                 aria-label={tInstallation(lang, "engineGroupAria")}
                 aria-describedby={engineGroupLabelId}
               >
-                <button
-                  ref={proxyRadioRef}
-                  type="button"
-                  role="radio"
-                  aria-checked={selectedEngine === "proxy"}
-                  aria-labelledby={proxyTitleId}
-                  aria-describedby={proxyDescId}
-                  tabIndex={selectedEngine === "proxy" ? 0 : -1}
-                  className="install-mode-card"
-                  disabled={isAnyServiceBusy}
-                  onClick={() => selectEngineChoice("proxy")}
-                  onKeyDown={(e) => handleRadioKeyDown(e, "proxy")}
-                >
-                  <div className="install-mode-card__top">
-                    <span className="install-mode-card__title-wrap">
-                      <span
-                        className="install-mode-card__radio"
-                        aria-hidden="true"
-                      />
-                      <span
-                        id={proxyTitleId}
-                        className="install-mode-card__title"
-                      >
-                        {tInstallation(lang, "engineProxyTitle")}
-                      </span>
-                    </span>
-                    <span className="pill pill-accent">
-                      {tInstallation(lang, "engineProxyBadge")}
-                    </span>
-                  </div>
-                  <p id={proxyDescId} className="install-mode-card__desc">
-                    {tInstallation(lang, "engineProxyDesc")}
-                  </p>
-                </button>
-
                 <button
                   ref={tunRadioRef}
                   type="button"
@@ -2243,7 +2351,7 @@ function InstallationViewComponent({
                         {tInstallation(lang, "engineTunTitle")}
                       </span>
                     </span>
-                    <span className="pill pill-neutral">
+                    <span className="pill pill-accent">
                       {tInstallation(lang, "engineTunBadge")}
                     </span>
                   </div>
@@ -2251,6 +2359,79 @@ function InstallationViewComponent({
                     {tInstallation(lang, "engineTunDesc")}
                   </p>
                 </button>
+
+                <button
+                  ref={proxyRadioRef}
+                  type="button"
+                  role="radio"
+                  aria-checked={selectedEngine === "proxy"}
+                  aria-labelledby={proxyTitleId}
+                  aria-describedby={proxyDescId}
+                  tabIndex={selectedEngine === "proxy" ? 0 : -1}
+                  className="install-mode-card"
+                  disabled={isAnyServiceBusy}
+                  onClick={() => selectEngineChoice("proxy")}
+                  onKeyDown={(e) => handleRadioKeyDown(e, "proxy")}
+                >
+                  <div className="install-mode-card__top">
+                    <span className="install-mode-card__title-wrap">
+                      <span
+                        className="install-mode-card__radio"
+                        aria-hidden="true"
+                      />
+                      <span
+                        id={proxyTitleId}
+                        className="install-mode-card__title"
+                      >
+                        {tInstallation(lang, "engineProxyTitle")}
+                      </span>
+                    </span>
+                    <span className="pill pill-neutral">
+                      {tInstallation(lang, "engineProxyBadge")}
+                    </span>
+                  </div>
+                  <p id={proxyDescId} className="install-mode-card__desc">
+                    {tInstallation(lang, "engineProxyDesc")}
+                  </p>
+                </button>
+
+                {packetModeSupported ? (
+                  <button
+                    ref={packetRadioRef}
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedEngine === "packet"}
+                    aria-labelledby={packetTitleId}
+                    aria-describedby={packetDescId}
+                    tabIndex={selectedEngine === "packet" ? 0 : -1}
+                    className="install-mode-card"
+                    data-testid="install-mode-packet"
+                    disabled={isAnyServiceBusy}
+                    onClick={() => selectEngineChoice("packet")}
+                    onKeyDown={(e) => handleRadioKeyDown(e, "packet")}
+                  >
+                    <div className="install-mode-card__top">
+                      <span className="install-mode-card__title-wrap">
+                        <span
+                          className="install-mode-card__radio"
+                          aria-hidden="true"
+                        />
+                        <span
+                          id={packetTitleId}
+                          className="install-mode-card__title"
+                        >
+                          {tInstallation(lang, "enginePacketTitle")}
+                        </span>
+                      </span>
+                      <span className="pill pill-warn">
+                        {tInstallation(lang, "enginePacketBadge")}
+                      </span>
+                    </div>
+                    <p id={packetDescId} className="install-mode-card__desc">
+                      {tInstallation(lang, "enginePacketDesc")}
+                    </p>
+                  </button>
+                ) : null}
               </div>
 
               {showSetupWintunWarning ? (
@@ -2585,7 +2766,9 @@ function InstallationViewComponent({
                     <span className="install-meta-value">
                       {activeEngine === "tun"
                         ? tInstallation(lang, "engineLabelTun")
-                        : tInstallation(lang, "engineLabelProxy")}
+                        : activeEngine === "packet"
+                          ? tInstallation(lang, "engineLabelPacket")
+                          : tInstallation(lang, "engineLabelProxy")}
                     </span>
                   )}
                 </div>
@@ -2679,6 +2862,183 @@ function InstallationViewComponent({
           </>
         )}
       </section>
+
+      {/* 4b. Packet Driver Management Card (Windows / Linux only) */}
+      {status !== null && packetModeSupported ? (
+        <section
+          className="install-card"
+          aria-labelledby={`${idPrefix}-packet-driver-heading`}
+          data-testid="packet-driver-card"
+        >
+          <div className="install-card__header">
+            <div className="install-card__heading">
+              <span className="install-card__icon" aria-hidden="true">
+                <IconShield size={16} />
+              </span>
+              <h2
+                id={`${idPrefix}-packet-driver-heading`}
+                className="install-card__title"
+              >
+                {tInstallation(lang, "packetDriverSectionTitle")}
+              </h2>
+            </div>
+            <span
+              className={
+                isLinuxPacketBackend
+                  ? "pill pill-success"
+                  : packetDriverActive
+                    ? "pill pill-warn"
+                    : packetDriverInstalled && packetDriverVerified
+                      ? "pill pill-success"
+                      : packetDriverInstalled
+                        ? "pill pill-danger"
+                        : "pill pill-neutral"
+              }
+            >
+              {isLinuxPacketBackend
+                ? tInstallation(lang, "packetDriverStatusNativeNfqueue")
+                : packetDriverActive
+                  ? tInstallation(lang, "packetDriverStatusActive")
+                  : packetDriverInstalled && packetDriverVerified
+                    ? tInstallation(lang, "packetDriverStatusVerified")
+                    : packetDriverInstalled
+                      ? tInstallation(lang, "packetDriverStatusInvalid")
+                      : tInstallation(lang, "packetDriverStatusNotDownloaded")}
+            </span>
+          </div>
+
+          <div className="install-path-list">
+            <div className="install-path-row install-packet-driver-row">
+              <div className="install-path-row__copy">
+                <span className="install-path-row__label">
+                  {isLinuxPacketBackend
+                    ? tInstallation(lang, "packetDriverBackendLinux")
+                    : tInstallation(lang, "packetDriverBackendWin", {
+                        version: packetDriverVersion,
+                      })}
+                </span>
+                <p className="install-card__subtitle">
+                  {isLinuxPacketBackend
+                    ? tInstallation(lang, "packetDriverStatusNativeNfqueue")
+                    : packetDriverActive
+                      ? tInstallation(lang, "packetDriverHintActive")
+                      : packetDriverInstalled && packetDriverVerified
+                        ? tInstallation(lang, "packetDriverHintVerified")
+                        : tInstallation(lang, "packetDriverHintNotDownloaded")}
+                </p>
+                {!isLinuxPacketBackend && packetDriverAnticheatWarn ? (
+                  <p className="install-packet-warn">
+                    <IconAlert size={12} />
+                    <span>{tInstallation(lang, "packetModalBullet2Desc")}</span>
+                  </p>
+                ) : null}
+                {isDownloadingPacketDriver && packetDriverProgress ? (
+                  <div
+                    className="app-update-progress"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="packet-driver-progress"
+                    style={{ marginTop: "6px" }}
+                  >
+                    <div className="app-update-progress__meta">
+                      <span className="app-update-progress__stage">
+                        {packetDriverProgress.message ||
+                          tInstallation(lang, "packetDriverProgressDownloading")}
+                      </span>
+                      {typeof packetDriverProgress.percent === "number" ? (
+                        <span className="app-update-progress__stats tabular-nums">
+                          {Math.max(
+                            0,
+                            Math.min(100, Math.round(packetDriverProgress.percent)),
+                          )}
+                          %
+                        </span>
+                      ) : null}
+                    </div>
+                    <div
+                      className="app-update-progress__track"
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={
+                        typeof packetDriverProgress.percent === "number"
+                          ? Math.round(packetDriverProgress.percent)
+                          : undefined
+                      }
+                    >
+                      <div
+                        className={
+                          typeof packetDriverProgress.percent === "number"
+                            ? "app-update-progress__fill"
+                            : "app-update-progress__fill app-update-progress__fill--indeterminate"
+                        }
+                        style={
+                          typeof packetDriverProgress.percent === "number"
+                            ? {
+                                width: `${Math.max(0, Math.min(100, packetDriverProgress.percent))}%`,
+                              }
+                            : undefined
+                        }
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              {!isLinuxPacketBackend &&
+              (onInstallPacketDriver || onRemovePacketDriver) ? (
+                <div className="install-packet-driver-actions">
+                  {onInstallPacketDriver &&
+                  (!packetDriverInstalled || !packetDriverVerified) ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={isAnyServiceBusy}
+                      aria-busy={isDownloadingPacketDriver}
+                      data-testid="btn-download-packet-driver"
+                      onClick={() => {
+                        void onInstallPacketDriver();
+                      }}
+                    >
+                      {isDownloadingPacketDriver ? (
+                        <span className="spinner" aria-hidden="true" />
+                      ) : null}
+                      <span>
+                        {isDownloadingPacketDriver
+                          ? tInstallation(lang, "btnDownloadingPacketDriver")
+                          : tInstallation(lang, "btnDownloadPacketDriver")}
+                      </span>
+                    </button>
+                  ) : null}
+                  {onRemovePacketDriver && packetDriverInstalled ? (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      disabled={isAnyServiceBusy}
+                      aria-busy={isRemovingPacketDriver}
+                      data-testid="btn-remove-packet-driver"
+                      onClick={() => {
+                        void onRemovePacketDriver();
+                      }}
+                    >
+                      {isRemovingPacketDriver ? (
+                        <span className="spinner" aria-hidden="true" />
+                      ) : (
+                        <IconTrash size={13} />
+                      )}
+                      <span>
+                        {isRemovingPacketDriver
+                          ? tInstallation(lang, "btnRemovingPacketDriver")
+                          : tInstallation(lang, "btnRemovePacketDriver")}
+                      </span>
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </section>
+      ) : null}
 
       {/* 5. Paths & Local Data Card */}
       <section
@@ -2802,21 +3162,29 @@ function InstallationViewComponent({
         title={
           pendingSwitchEngine === "proxy"
             ? tInstallation(lang, "switchEngineProxyTitle")
-            : tInstallation(lang, "switchEngineTunTitle")
+            : pendingSwitchEngine === "packet"
+              ? tInstallation(lang, "switchEnginePacketTitle")
+              : tInstallation(lang, "switchEngineTunTitle")
         }
         description={
           pendingSwitchEngine === "proxy"
             ? tInstallation(lang, "switchEngineProxyDesc", {
                 adminNote: switchEngineAdminNote,
               })
-            : tInstallation(lang, "switchEngineTunDesc", {
-                adminNote: switchEngineAdminNote,
-              })
+            : pendingSwitchEngine === "packet"
+              ? tInstallation(lang, "switchEnginePacketDesc", {
+                  adminNote: switchEngineAdminNote,
+                })
+              : tInstallation(lang, "switchEngineTunDesc", {
+                  adminNote: switchEngineAdminNote,
+                })
         }
         confirmLabel={
           pendingSwitchEngine === "proxy"
             ? tInstallation(lang, "switchEngineProxyConfirm")
-            : tInstallation(lang, "switchEngineTunConfirm")
+            : pendingSwitchEngine === "packet"
+              ? tInstallation(lang, "switchEnginePacketConfirm")
+              : tInstallation(lang, "switchEngineTunConfirm")
         }
         cancelLabel={tInstallation(lang, "cancel")}
         onConfirm={() => {

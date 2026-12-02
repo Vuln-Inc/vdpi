@@ -1,6 +1,6 @@
 [package]
 name = "vdpi-desktop"
-version = "0.6.6"
+version = "0.7.0"
 edition = "2021"
 authors = ["Vuln-Inc"]
 description = "Native desktop GUI for vdpi anti-DPI engine"
@@ -34,6 +34,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 vdpi = { path = "../../core" }
 vdpi-core = { path = "../../core/engine", features = ["cli"] }
+vdpi-packet = { path = "../../core/packet" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = [

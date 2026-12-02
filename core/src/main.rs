@@ -8,8 +8,8 @@ use tracing::warn;
 use tracing::{debug, info};
 use vdpi::bypass::BypassPolicy;
 use vdpi::config::{
-    CliArgs, Command, ConfigCommand, EngineMode, RuntimeConfig, SplitCommand, SplitTunnelConfig,
-    SplitTunnelMode,
+    CliArgs, Command, ConfigCommand, EngineMode, PacketDriverCommand, RuntimeConfig, SplitCommand,
+    SplitTunnelConfig, SplitTunnelMode,
 };
 use vdpi::config_file::{
     get_config_key, load_file_config, load_file_config_or_default, render_config_toml,
@@ -144,13 +144,16 @@ fn run_main() -> Result<()> {
     seed_i18n_language_pref(&file_cfg, user_lang_cfg.as_ref(), cli.config_path.is_some());
     configure_session_shutdown_watchers(cli.stop_file.clone(), cli.parent_pid);
     let explicit_config_path = cli.config_path.clone();
-    let explicit_engine = if cli.tun {
+    let explicit_engine = if cli.packet {
+        Some(EngineMode::Packet)
+    } else if cli.tun {
         Some(EngineMode::Tun)
     } else if cli.proxy {
         Some(EngineMode::Proxy)
     } else {
         None
     };
+    let ack_packet_disclaimer = cli.ack_packet_disclaimer;
     let is_service_flag = cli.service;
     let cli_for_reset = cli.clone();
     let mut command = cli.command.clone();
@@ -160,6 +163,9 @@ fn run_main() -> Result<()> {
         &raw_args,
         is_service_flag && loaded_config_path.is_some(),
     );
+    if ack_packet_disclaimer {
+        cfg.packet_warning_accepted = true;
+    }
 
     #[cfg(target_os = "windows")]
     if cfg.windows_service && matches!(command, Some(Command::Start) | None) {
@@ -226,11 +232,11 @@ fn run_main() -> Result<()> {
                 launcher::Choice::Run => {
                     if status.service_state == ServiceState::Running || status.live_engine.is_some()
                     {
-                        if cfg.engine == EngineMode::Tun {
+                        if cfg.engine == EngineMode::Tun || cfg.engine == EngineMode::Packet {
                             notice = Some(
                                 launcher::tr(
-                                    "Background service is already running. Pause it first before starting foreground TUN mode.",
-                                    "Arka plan servisi zaten çalışıyor. Ön plan TUN modunu başlatmadan önce duraklatın.",
+                                    "Background service is already running. Pause it first before starting foreground TUN/Packet mode.",
+                                    "Arka plan servisi zaten çalışıyor. Ön plan TUN/Paket modunu başlatmadan önce duraklatın.",
                                 )
                                 .to_string(),
                             );
@@ -248,6 +254,17 @@ fn run_main() -> Result<()> {
                             continue;
                         }
                     }
+                    if cfg.engine == EngineMode::Packet {
+                        if let Err(err) = ensure_packet_mode_allowed(
+                            &mut cfg,
+                            ack_packet_disclaimer,
+                            false,
+                        ) {
+                            notice = Some(sanitize_notice(&format!("{err:#}")));
+                            explicit_launcher = true;
+                            continue;
+                        }
+                    }
                     #[cfg(target_os = "windows")]
                     if cfg.engine == EngineMode::Tun {
                         if let Err(msg) = preflight_windows_wintun_dll() {
@@ -257,15 +274,23 @@ fn run_main() -> Result<()> {
                         }
                     }
                     #[cfg(target_os = "windows")]
-                    if cfg.engine == EngineMode::Tun
+                    if matches!(cfg.engine, EngineMode::Tun | EngineMode::Packet)
                         && !vdpi::platform::windows_service::is_elevated()
                     {
                         let cwd = std::env::current_dir().ok();
-                        let elevated_args = build_elevated_tun_run_args(
-                            &cfg,
-                            explicit_config_path.as_deref(),
-                            cwd.as_deref(),
-                        );
+                        let elevated_args = if cfg.engine == EngineMode::Packet {
+                            build_elevated_packet_run_args(
+                                &cfg,
+                                explicit_config_path.as_deref(),
+                                cwd.as_deref(),
+                            )
+                        } else {
+                            build_elevated_tun_run_args(
+                                &cfg,
+                                explicit_config_path.as_deref(),
+                                cwd.as_deref(),
+                            )
+                        };
                         match vdpi::platform::windows_service::relaunch_elevated_and_wait(
                             &elevated_args,
                         ) {
@@ -273,7 +298,7 @@ fn run_main() -> Result<()> {
                             Err(err) => {
                                 notice = Some(sanitize_notice(&format!(
                                     "{}: {err:#}",
-                                    launcher::tr("TUN start failed", "TUN başlatma başarısız")
+                                    launcher::tr("Engine start failed", "Motor başlatma başarısız")
                                 )));
                                 explicit_launcher = true;
                                 continue;
@@ -281,22 +306,35 @@ fn run_main() -> Result<()> {
                         }
                     }
                     #[cfg(any(target_os = "macos", target_os = "linux"))]
-                    if cfg.engine == EngineMode::Tun && !vdpi::service::is_unix_root() {
+                    if matches!(cfg.engine, EngineMode::Tun | EngineMode::Packet)
+                        && !vdpi::service::is_unix_root()
+                    {
                         let cwd = std::env::current_dir().ok();
-                        let elevated_args = build_elevated_tun_run_args(
-                            &cfg,
-                            explicit_config_path.as_deref(),
-                            cwd.as_deref(),
-                        );
-                        match vdpi::service::relaunch_unix_sudo_and_wait(
-                            &elevated_args,
-                            "run vdpi in TUN mode",
-                        ) {
+                        let (elevated_args, desc) = if cfg.engine == EngineMode::Packet {
+                            (
+                                build_elevated_packet_run_args(
+                                    &cfg,
+                                    explicit_config_path.as_deref(),
+                                    cwd.as_deref(),
+                                ),
+                                "run vdpi in Packet mode",
+                            )
+                        } else {
+                            (
+                                build_elevated_tun_run_args(
+                                    &cfg,
+                                    explicit_config_path.as_deref(),
+                                    cwd.as_deref(),
+                                ),
+                                "run vdpi in TUN mode",
+                            )
+                        };
+                        match vdpi::service::relaunch_unix_sudo_and_wait(&elevated_args, desc) {
                             Ok(()) => return Ok(()),
                             Err(err) => {
                                 notice = Some(sanitize_notice(&format!(
                                     "{}: {err:#}",
-                                    launcher::tr("TUN start failed", "TUN başlatma başarısız")
+                                    launcher::tr("Engine start failed", "Motor başlatma başarısız")
                                 )));
                                 explicit_launcher = true;
                                 continue;
@@ -411,6 +449,7 @@ fn run_main() -> Result<()> {
                 launcher::Choice::PauseService => {
                     match vdpi::service::pause_service_quiet() {
                         Ok(()) => {
+                            stop_packet_driver_best_effort();
                             notice = Some(
                                 launcher::tr(
                                     "Service paused - system proxies restored.",
@@ -466,11 +505,26 @@ fn run_main() -> Result<()> {
                             continue;
                         }
                     }
+                    if target == EngineMode::Packet {
+                        if let Err(err) = ensure_packet_mode_allowed_for_target(
+                            target,
+                            &mut cfg,
+                            ack_packet_disclaimer,
+                            false,
+                        ) {
+                            notice = Some(sanitize_notice(&format!("{err:#}")));
+                            explicit_launcher = true;
+                            continue;
+                        }
+                    }
                     let is_installed = status.installed.is_some()
                         || status.service_state != ServiceState::NotInstalled;
                     if is_installed {
                         match switch_service_engine_quiet(target, &cfg) {
                             Ok(()) => {
+                                if target != EngineMode::Packet {
+                                    stop_packet_driver_best_effort();
+                                }
                                 cfg.engine = target;
                                 session_engine_override = None;
                                 if status.service_state == ServiceState::Running {
@@ -484,6 +538,10 @@ fn run_main() -> Result<()> {
                                     EngineMode::Proxy => launcher::tr(
                                         "Switched to Proxy mode.",
                                         "Proxy moduna geçildi.",
+                                    ),
+                                    EngineMode::Packet => launcher::tr(
+                                        "Switched to Packet mode.",
+                                        "Paket moduna geçildi.",
                                     ),
                                 };
                                 notice = Some(msg.to_string());
@@ -499,6 +557,9 @@ fn run_main() -> Result<()> {
                             }
                         }
                     } else {
+                        if target != EngineMode::Packet {
+                            stop_packet_driver_best_effort();
+                        }
                         cfg.engine = target;
                         session_engine_override = Some(target);
                         let user_path = user_config_path();
@@ -506,6 +567,9 @@ fn run_main() -> Result<()> {
                             .and_then(|(_, mut fc)| {
                                 fc.schema_version = Some(CONFIG_SCHEMA_VERSION);
                                 fc.engine = Some(target);
+                                if target == EngineMode::Packet && cfg.packet_warning_accepted {
+                                    fc.packet_warning_accepted = Some(true);
+                                }
                                 save_config_with_ownership(&user_path, &fc)
                             });
                         let base_msg = match target {
@@ -516,6 +580,10 @@ fn run_main() -> Result<()> {
                             EngineMode::Proxy => launcher::tr(
                                 "Engine set to Proxy mode.",
                                 "Motor Proxy moduna ayarlandı.",
+                            ),
+                            EngineMode::Packet => launcher::tr(
+                                "Engine set to Packet mode.",
+                                "Motor Paket moduna ayarlandı.",
                             ),
                         };
                         notice = Some(match save_res {
@@ -730,6 +798,7 @@ fn run_main() -> Result<()> {
                 launcher::Choice::Uninstall => {
                     match uninstall_service_quiet() {
                         Ok(()) => {
+                            stop_packet_driver_best_effort();
                             launcher::clear_preference();
                             session_engine_override = None;
                             session_dns_override = None;
@@ -763,6 +832,15 @@ fn run_main() -> Result<()> {
     match command {
         Some(Command::Install { upgrade }) => {
             init_tracing(&cfg);
+            let target_engine = explicit_engine.unwrap_or(cfg.engine);
+            if !upgrade && target_engine == EngineMode::Packet {
+                ensure_packet_mode_allowed_for_target(
+                    target_engine,
+                    &mut cfg,
+                    ack_packet_disclaimer,
+                    false,
+                )?;
+            }
             install_service_with_engine_override(&cfg, upgrade, explicit_engine)?;
             launcher::clear_preference();
             Ok(())
@@ -771,13 +849,17 @@ fn run_main() -> Result<()> {
         Some(Command::Config { .. }) => unreachable!("handled by config command"),
         Some(Command::Uninstall { purge }) => {
             init_tracing(&cfg);
+            stop_packet_driver_best_effort();
             uninstall_service_with_options(purge)?;
+            stop_packet_driver_best_effort();
             launcher::clear_preference();
             Ok(())
         }
         Some(Command::Pause) => {
             init_tracing(&cfg);
-            vdpi::service::pause_service()
+            let res = vdpi::service::pause_service();
+            stop_packet_driver_best_effort();
+            res
         }
         Some(Command::Resume) => {
             init_tracing(&cfg);
@@ -786,7 +868,21 @@ fn run_main() -> Result<()> {
         Some(Command::Engine { mode }) => {
             init_tracing(&cfg);
             match mode {
-                Some(target) => switch_service_engine(target, &cfg),
+                Some(target) => {
+                    if target == EngineMode::Packet {
+                        ensure_packet_mode_allowed_for_target(
+                            target,
+                            &mut cfg,
+                            ack_packet_disclaimer,
+                            false,
+                        )?;
+                    }
+                    let res = switch_service_engine(target, &cfg);
+                    if target != EngineMode::Packet {
+                        stop_packet_driver_best_effort();
+                    }
+                    res
+                }
                 None => {
                     let status = vdpi::service::probe_control_center_status(&cfg);
                     if let Some(live) = status.live_engine {
@@ -826,7 +922,11 @@ fn run_main() -> Result<()> {
             init_tracing(&cfg);
             handle_reset_network_command(json, no_elevate)
         }
-        Some(Command::Status { .. }) | Some(Command::Doctor) | Some(Command::Update { .. }) => {
+        Some(Command::Status { .. })
+        | Some(Command::Doctor)
+        | Some(Command::Probe { .. })
+        | Some(Command::PacketDriver { .. })
+        | Some(Command::Update { .. }) => {
             init_tracing(&cfg);
             let rt = build_cli_runtime()?;
             rt.block_on(async move {
@@ -840,6 +940,10 @@ fn run_main() -> Result<()> {
                         .await
                     }
                     Some(Command::Doctor) => run_doctor(cfg).await,
+                    Some(Command::Probe { json }) => handle_probe_command(&cfg, json).await,
+                    Some(Command::PacketDriver { json, action }) => {
+                        handle_packet_driver_command(action, json).await
+                    }
                     Some(Command::Update { check, force }) => {
                         vdpi::update::run_update(check, force, &cfg).await
                     }
@@ -848,8 +952,12 @@ fn run_main() -> Result<()> {
             })
         }
         Some(Command::Start) | None => {
-            if !is_managed_service_process(&cfg) {
+            let managed_service = is_managed_service_process(&cfg);
+            if !managed_service {
                 check_foreground_service_conflict(&cfg, vdpi::service::detect_service_state())?;
+            }
+            if cfg.engine == EngineMode::Packet {
+                ensure_packet_mode_allowed(&mut cfg, ack_packet_disclaimer, managed_service)?;
             }
             #[cfg(target_os = "windows")]
             if cfg.engine == EngineMode::Tun {
@@ -874,6 +982,15 @@ fn run_main() -> Result<()> {
                 && !unattended
                 && !is_service_mode(&cfg)
                 && try_auto_elevate_current_cli("run vdpi in TUN mode", true)?
+            {
+                return Ok(());
+            }
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            if cfg.engine == EngineMode::Packet
+                && !is_process_elevated()
+                && !unattended
+                && !is_service_mode(&cfg)
+                && try_auto_elevate_packet_cli("run vdpi in Packet mode")?
             {
                 return Ok(());
             }
@@ -961,12 +1078,315 @@ fn check_foreground_service_conflict(
             "Background service is already running. Pause it first (`vdpi pause`) before starting foreground TUN mode."
         );
     }
+    if cfg.engine == EngineMode::Packet {
+        anyhow::bail!(
+            "Background service is already running. Pause it first (`vdpi pause`) before starting foreground Packet mode."
+        );
+    }
     if cfg.system_proxy {
         anyhow::bail!(
             "Background service is already running. Pause it first (`vdpi pause`) or run with `--no-system-proxy`."
         );
     }
     Ok(())
+}
+
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
+const PACKET_MODE_DISCLAIMER: &str = "\
+=== Packet Mode (Advanced / Last-Resort) Disclaimer ===
+Packet Mode uses a kernel-level packet filter (Windows WinDivert v2.2.2 fetched
+on demand and SHA-256 verified, or Linux NFQUEUE). Try TUN or Proxy mode first;
+only enable Packet Mode on strict ISPs where TUN and Proxy cannot bypass DPI.
+
+Important warnings before continuing:
+  - Kernel Anti-Cheat: On Windows, WinDivert loads a signed kernel packet driver
+    that can conflict with or trigger Riot Vanguard, FACEIT AC, Easy Anti-Cheat
+    (EAC), or BattlEye. Do not play games with kernel anti-cheat while Packet
+    Mode is active. vdpi stops and unloads the WinDivert driver whenever you
+    pause, stop, uninstall, or switch back to TUN/Proxy.
+  - Antivirus / PUA: Security software (including Windows Defender) may flag
+    WinDivert as a Potentially Unwanted Application (PUA / HackTool) because it
+    can inspect and inject raw packets.
+  - Last-Resort Scope: Packet Mode modifies outbound handshakes directly in the
+    kernel path and requires Administrator / root privileges.
+";
+
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PacketDisclaimerOutcome {
+    Allowed,
+    RequireConfirmation,
+    BlockedNonInteractive,
+}
+
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
+fn evaluate_packet_disclaimer_gate(
+    engine: EngineMode,
+    ack_flag: bool,
+    warning_accepted: bool,
+    managed_service: bool,
+    interactive_tty: bool,
+) -> PacketDisclaimerOutcome {
+    if engine != EngineMode::Packet {
+        return PacketDisclaimerOutcome::Allowed;
+    }
+    if ack_flag || warning_accepted {
+        return PacketDisclaimerOutcome::Allowed;
+    }
+    if managed_service || !interactive_tty {
+        return PacketDisclaimerOutcome::BlockedNonInteractive;
+    }
+    PacketDisclaimerOutcome::RequireConfirmation
+}
+
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
+fn is_packet_disclaimer_confirmation(input: &str) -> bool {
+    matches!(
+        input.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes" | "i understand"
+    )
+}
+
+fn ensure_packet_mode_allowed(
+    cfg: &mut RuntimeConfig,
+    ack_flag: bool,
+    managed_service: bool,
+) -> Result<()> {
+    ensure_packet_mode_allowed_for_target(cfg.engine, cfg, ack_flag, managed_service)
+}
+
+fn ensure_packet_mode_allowed_for_target(
+    target_engine: EngineMode,
+    cfg: &mut RuntimeConfig,
+    ack_flag: bool,
+    managed_service: bool,
+) -> Result<()> {
+    if target_engine != EngineMode::Packet {
+        return Ok(());
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (cfg, ack_flag, managed_service);
+        anyhow::bail!(
+            "Packet Mode is not supported on {}. Use TUN or Proxy mode instead.",
+            platform_name()
+        );
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let cap = vdpi_packet::packet_capability();
+        if !cap.supported {
+            anyhow::bail!(
+                "{}",
+                cap.reason.unwrap_or_else(|| {
+                    "Packet Mode is not supported on this platform. Use TUN or Proxy mode instead."
+                        .to_string()
+                })
+            );
+        }
+
+        use std::io::{IsTerminal, Write};
+        let interactive_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+        match evaluate_packet_disclaimer_gate(
+            target_engine,
+            ack_flag,
+            cfg.packet_warning_accepted,
+            managed_service,
+            interactive_tty,
+        ) {
+            PacketDisclaimerOutcome::Allowed => {
+                cfg.packet_warning_accepted = true;
+                Ok(())
+            }
+            PacketDisclaimerOutcome::BlockedNonInteractive => {
+                eprintln!("{PACKET_MODE_DISCLAIMER}");
+                anyhow::bail!(
+                    "Packet Mode requires explicit acknowledgement of the anti-cheat and AV/PUA disclaimer. \
+                     Re-run with `--ack-packet-disclaimer` or set `packet_warning_accepted = true` in config.toml."
+                );
+            }
+            PacketDisclaimerOutcome::RequireConfirmation => {
+                eprintln!("{PACKET_MODE_DISCLAIMER}");
+                eprint!("Type 'I UNDERSTAND' (or 'yes') to enable Packet Mode [N]: ");
+                let _ = std::io::stderr().flush();
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                if !is_packet_disclaimer_confirmation(&line) {
+                    anyhow::bail!("Packet Mode cancelled by user (disclaimer not accepted).");
+                }
+                cfg.packet_warning_accepted = true;
+                Ok(())
+            }
+        }
+    }
+}
+
+fn stop_packet_driver_best_effort() {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if let Err(err) = vdpi_packet::stop_packet_driver_service() {
+            debug!(error = %err, "packet driver service stop returned non-fatal error");
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn format_auto_probe_report(report: &vdpi_tun::doctor::AutoProbeReport) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "=== vdpi Auto-Probe ({} ms) ===",
+        report.elapsed_ms
+    );
+    for host in &report.hosts {
+        let tag = if host.reachable { "[PASS]" } else { "[FAIL]" };
+        let stage = match (host.winning_stage, host.stage_label.as_deref()) {
+            (Some(num), Some(label)) => format!("Stage {num} ({label})"),
+            (Some(num), None) => format!("Stage {num}"),
+            (None, Some(label)) => label.to_string(),
+            (None, None) => {
+                if host.direct_blocked {
+                    "blocked".to_string()
+                } else {
+                    "direct".to_string()
+                }
+            }
+        };
+        let blocked_note = if host.direct_blocked {
+            " [DPI detected]"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "  {tag} {:24} -> {:22} ({:4} ms){blocked_note} - {}",
+            host.host, stage, host.latency_ms, host.detail
+        );
+    }
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Recommended Mode : {}", report.recommended_mode);
+    if let (Some(num), Some(label)) = (report.winning_stage, report.stage_label.as_deref()) {
+        let _ = writeln!(out, "Winning Stage    : Stage {num} ({label})");
+    }
+    let _ = writeln!(out, "Summary          : {}", report.detail);
+    out
+}
+
+async fn handle_probe_command(cfg: &RuntimeConfig, json: bool) -> Result<()> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let report = vdpi_tun::doctor::run_auto_probe(cfg).await;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            print!("{}", format_auto_probe_report(&report));
+        }
+        Ok(())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (cfg, json);
+        anyhow::bail!(
+            "auto-probe is not supported via CLI on {}",
+            platform_name()
+        )
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn format_packet_driver_status(status: &vdpi_packet::PacketDriverStatus) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(out, "=== Packet Mode Driver Status ===");
+    let _ = writeln!(out, "  Supported           : {}", status.supported);
+    let _ = writeln!(out, "  Backend             : {}", status.backend);
+    let _ = writeln!(out, "  Version             : {}", status.version);
+    let _ = writeln!(
+        out,
+        "  Download Required   : {}",
+        status.requires_driver_download
+    );
+    let _ = writeln!(out, "  Installed           : {}", status.installed);
+    let _ = writeln!(out, "  Verified (SHA-256)  : {}", status.verified);
+    let _ = writeln!(out, "  Driver Active       : {}", status.driver_active);
+    let _ = writeln!(out, "  Anti-Cheat Warning  : {}", status.anticheat_warning);
+    if let Some(ref dir) = status.install_dir {
+        let _ = writeln!(out, "  Install Directory   : {}", dir.display());
+    }
+    if let Some(ref msg) = status.message {
+        let _ = writeln!(out, "  Note                : {msg}");
+    }
+    out
+}
+
+async fn handle_packet_driver_command(action: PacketDriverCommand, json: bool) -> Result<()> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        match action {
+            PacketDriverCommand::Status => {
+                let status = vdpi_packet::inspect_packet_driver_status(None);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&status)?);
+                } else {
+                    print!("{}", format_packet_driver_status(&status));
+                }
+                Ok(())
+            }
+            PacketDriverCommand::Install => {
+                let cap = vdpi_packet::packet_capability();
+                if !cap.supported {
+                    let msg = cap.reason.unwrap_or_else(|| {
+                        "Packet Mode driver is not supported on this platform.".to_string()
+                    });
+                    anyhow::bail!("{msg}");
+                }
+                let status = vdpi_packet::ensure_packet_driver_installed(None, |progress| {
+                    if !json {
+                        if let Some(total) = progress.total_bytes.filter(|&t| t > 0) {
+                            let pct = progress.downloaded_bytes.saturating_mul(100) / total;
+                            eprintln!("[{}] {}% - {}", progress.stage, pct, progress.message);
+                        } else {
+                            eprintln!("[{}] {}", progress.stage, progress.message);
+                        }
+                    }
+                })
+                .await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&status)?);
+                } else {
+                    print!("{}", format_packet_driver_status(&status));
+                }
+                Ok(())
+            }
+            PacketDriverCommand::Remove => {
+                vdpi_packet::remove_packet_driver(None)?;
+                let status = vdpi_packet::inspect_packet_driver_status(None);
+                if json {
+                    let payload = serde_json::json!({
+                        "removed": true,
+                        "status": status,
+                    });
+                    println!("{}", serde_json::to_string_pretty(&payload)?);
+                } else {
+                    println!("Packet Mode driver stopped and removed cleanly.");
+                    print!("{}", format_packet_driver_status(&status));
+                }
+                Ok(())
+            }
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (action, json);
+        anyhow::bail!(
+            "packet-driver is not supported on {}",
+            platform_name()
+        )
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1333,12 +1753,50 @@ fn build_elevated_tun_run_args(
     let mut tun_cfg = cfg.clone();
     tun_cfg.engine = EngineMode::Tun;
     let mut args = vdpi::service::build_service_cli_args(&tun_cfg);
+    if tun_cfg.lan_share && !args.iter().any(|a| a == "--lan-share") {
+        args.push("--lan-share".to_string());
+    }
+    if !tun_cfg.udp_desync_preburst && !args.iter().any(|a| a == "--no-udp-preburst") {
+        args.push("--no-udp-preburst".to_string());
+    }
     if let Some(path) = explicit_config_path {
         let abs = absolutize_arg_path(&path.to_string_lossy(), cwd);
         args.push("--config".to_string());
         args.push(abs);
     }
     if tun_cfg.quiet {
+        args.push("--quiet".to_string());
+    }
+    args.push("start".to_string());
+    args
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
+fn build_elevated_packet_run_args(
+    cfg: &RuntimeConfig,
+    explicit_config_path: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Vec<String> {
+    let mut proxy_base = cfg.clone();
+    proxy_base.engine = EngineMode::Proxy;
+    let mut args = vdpi::service::build_service_cli_args(&proxy_base);
+    args.retain(|a| a != "--proxy" && a != "--tun" && a != "--packet");
+    args.insert(0, "--packet".to_string());
+    if cfg.packet_warning_accepted {
+        args.push("--ack-packet-disclaimer".to_string());
+    }
+    if cfg.lan_share && !args.iter().any(|a| a == "--lan-share") {
+        args.push("--lan-share".to_string());
+    }
+    if !cfg.udp_desync_preburst && !args.iter().any(|a| a == "--no-udp-preburst") {
+        args.push("--no-udp-preburst".to_string());
+    }
+    if let Some(path) = explicit_config_path {
+        let abs = absolutize_arg_path(&path.to_string_lossy(), cwd);
+        args.push("--config".to_string());
+        args.push(abs);
+    }
+    if cfg.quiet {
         args.push("--quiet".to_string());
     }
     args.push("start".to_string());
@@ -1410,7 +1868,7 @@ fn prepare_elevated_cli_args(
                 Some((n, _)) => (n, true),
                 None => (long, false),
             };
-            if name == "tun" || name == "proxy" {
+            if name == "tun" || name == "proxy" || name == "packet" {
                 has_engine_flag = true;
             }
             let takes_value = matches!(
@@ -1524,6 +1982,34 @@ fn try_auto_elevate_current_cli(action_description: &str, force_tun: bool) -> Re
         vdpi::platform::windows_service::relaunch_elevated_and_wait(&args)?;
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        vdpi::service::relaunch_unix_sudo_and_wait(&args, action_description)?;
+    }
+    Ok(true)
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn try_auto_elevate_packet_cli(action_description: &str) -> Result<bool> {
+    use std::io::IsTerminal;
+
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Ok(false);
+    }
+    let raw_os_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let cwd = std::env::current_dir().ok();
+    let mut args = prepare_elevated_cli_args(&raw_os_args, cwd.as_deref(), false)?;
+    if !args.iter().any(|a| a == "--packet" || a == "--tun" || a == "--proxy") {
+        args.insert(0, "--packet".to_string());
+    }
+    if !args.iter().any(|a| a == "--ack-packet-disclaimer") {
+        args.insert(0, "--ack-packet-disclaimer".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = action_description;
+        vdpi::platform::windows_service::relaunch_elevated_and_wait(&args)?;
+    }
+    #[cfg(target_os = "linux")]
     {
         vdpi::service::relaunch_unix_sudo_and_wait(&args, action_description)?;
     }
@@ -1649,6 +2135,9 @@ fn runtime_to_file_config(cfg: &RuntimeConfig) -> FileConfig {
         split_tunnel_apps: Some(cfg.split_tunnel.apps.clone()),
         vpn_coexistence: Some(cfg.vpn_coexistence),
         tun_ipv6: Some(cfg.tun_ipv6),
+        lan_share: Some(cfg.lan_share),
+        udp_desync_preburst: Some(cfg.udp_desync_preburst),
+        packet_warning_accepted: Some(cfg.packet_warning_accepted),
         chunk_size: Some(cfg.chunk_size),
         bind: Some(cfg.addr),
         port: Some(cfg.port),
@@ -2521,6 +3010,10 @@ fn handle_config_apply_file(
         }
     }
 
+    if engine_changed && new_engine != EngineMode::Packet {
+        stop_packet_driver_best_effort();
+    }
+
     if restarted {
         println!(
             "Applied configuration to {} and restarted vdpi service.",
@@ -2580,6 +3073,9 @@ fn build_config_show_json(
         "env_proxy": cfg.env_proxy,
         "vpn_coexistence": cfg.vpn_coexistence.as_str(),
         "tun_ipv6": cfg.tun_ipv6,
+        "lan_share": cfg.lan_share,
+        "udp_desync_preburst": cfg.udp_desync_preburst,
+        "packet_warning_accepted": cfg.packet_warning_accepted,
         "language": file_cfg.language,
     })
 }
@@ -2753,6 +3249,15 @@ fn dashboard_engine_from_live(
                 .filter(|&p| p != 0)
                 .map(|p| std::net::SocketAddr::new(live.addr, p)),
             system_proxy: system_proxy_fallback,
+        },
+        EngineMode::Packet => tui_dashboard::DashboardEngine::Packet {
+            backend: live
+                .tun_interface
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "packet".to_string()),
+            anticheat_active: cfg!(target_os = "windows"),
+            vpn_conflict: live.vpn_conflict.clone(),
         },
     }
 }
@@ -3264,6 +3769,14 @@ fn format_live_engine_line(live: &vdpi::service::LiveEngineStatus) -> String {
                 std::net::SocketAddr::new(live.addr, live.port)
             )
         }
+        EngineMode::Packet => {
+            let backend = live
+                .tun_interface
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("packet");
+            format!("Engine: packet (active, {backend})")
+        }
     }
 }
 
@@ -3336,7 +3849,7 @@ fn get_or_init_cli_runtime(
 
 fn wait_for_live_engine(cfg: &RuntimeConfig, target: EngineMode) {
     let wait_ms = match target {
-        EngineMode::Tun => 2500,
+        EngineMode::Tun | EngineMode::Packet => 2500,
         EngineMode::Proxy => 1200,
     };
     let deadline = Instant::now() + Duration::from_millis(wait_ms);
@@ -3493,6 +4006,19 @@ async fn run_daemon(
             );
         }
     }
+    if cfg.engine == EngineMode::Packet {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            return desktop_packet::run_packet_daemon(cfg, dashboard_tracing).await;
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            anyhow::bail!(
+                "Packet mode is not supported on {} CLI; use --proxy instead",
+                platform_name()
+            );
+        }
+    }
 
     #[cfg(target_os = "windows")]
     if vdpi::platform::windows_service::is_elevated() {
@@ -3508,15 +4034,46 @@ async fn run_daemon(
     if let Some(cache_path) = vdpi::desync::default_desktop_cache_path() {
         ctx.attach_cache_file(cache_path).await;
     }
-    let bound = bind_listeners(&ctx)?;
-
-    let primary_addr = bound.primary_addr;
-    let socks_addr = bound.socks_addr;
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    // Spawn the HTTP/PAC/SOCKS server BEFORE activating OS system proxy so
-    // `/vdpi.pac` is already accepting requests when WinINET refreshes.
-    let server_task = tokio::spawn(serve_until_shutdown(bound, ctx.clone(), shutdown_rx.clone()));
+    let (primary_addr, socks_addr, server_task): (
+        std::net::SocketAddr,
+        Option<std::net::SocketAddr>,
+        tokio::task::JoinHandle<Result<()>>,
+    ) = if cfg.lan_share {
+        let bound_lan = lan_share::bind_lan_proxy_listeners(&ctx)?;
+        let primary_addr = bound_lan.primary_addr;
+        let socks_addr = bound_lan.socks_addr;
+        let task = tokio::spawn(lan_share::serve_lan_proxy_listeners(
+            bound_lan,
+            ctx.clone(),
+            shutdown_rx.clone(),
+        ));
+        (primary_addr, socks_addr, task)
+    } else {
+        let bound = bind_listeners(&ctx)?;
+        let primary_addr = bound.primary_addr;
+        let socks_addr = bound.socks_addr;
+        // Spawn the HTTP/PAC/SOCKS server BEFORE activating OS system proxy so
+        // `/vdpi.pac` is already accepting requests when WinINET refreshes.
+        let task = tokio::spawn(serve_until_shutdown(bound, ctx.clone(), shutdown_rx.clone()));
+        (primary_addr, socks_addr, task)
+    };
+
+    let (lan_dns_addr, lan_dns_task) = if cfg.lan_share {
+        match lan_share::start_local_dns_server(ctx.clone(), true, shutdown_rx.clone()).await {
+            Ok((addr, task)) => (Some(addr), Some(task)),
+            Err(err) => {
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                warn!(error = %err, "LAN Share encrypted DNS listener unavailable; proxy sharing remains active");
+                #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+                debug!(error = %err, "LAN Share encrypted DNS listener unavailable");
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let (proxy_spec, mut proxy_session, proxy_summary, mut proxy_vpn_guard, mut proxy_last_warned) = {
@@ -3612,6 +4169,9 @@ async fn run_daemon(
             Err(err) => {
                 let _ = shutdown_tx.send(true);
                 let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+                if let Some(task) = lan_dns_task {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+                }
                 return Err(err);
             }
         }
@@ -3628,7 +4188,13 @@ async fn run_daemon(
 
     if !cfg.quiet {
         if !use_dashboard {
-            print_startup_banner(&cfg, primary_addr, socks_addr, proxy_summary.as_deref());
+            print_startup_banner(
+                &cfg,
+                primary_addr,
+                socks_addr,
+                proxy_summary.as_deref(),
+                lan_dns_addr,
+            );
         }
         info!(
             platform = platform_name(),
@@ -3886,7 +4452,13 @@ async fn run_daemon(
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             eprintln!("vdpi dashboard unavailable ({err}); running in headless mode");
             if !cfg.quiet {
-                print_startup_banner(&cfg, primary_addr, socks_addr, proxy_summary.as_deref());
+                print_startup_banner(
+                    &cfg,
+                    primary_addr,
+                    socks_addr,
+                    proxy_summary.as_deref(),
+                    lan_dns_addr,
+                );
             }
             wait_for_shutdown_signal().await;
         }
@@ -3902,6 +4474,11 @@ async fn run_daemon(
     clear_runtime_state(std::process::id());
 
     let server_wait = tokio::time::timeout(Duration::from_secs(2), server_task);
+    let dns_wait = async {
+        if let Some(task) = lan_dns_task {
+            let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        }
+    };
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
         let proxy_wait = async {
@@ -3909,11 +4486,11 @@ async fn run_daemon(
                 let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
             }
         };
-        let (_, _) = tokio::join!(proxy_wait, server_wait);
+        let (_, _, _) = tokio::join!(proxy_wait, server_wait, dns_wait);
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
-        let _ = server_wait.await;
+        let (_, _) = tokio::join!(server_wait, dns_wait);
     }
     if let Err(err) = ctx.flush_persisted_cache().await {
         debug!(error = %err, "failed to flush adaptive cache on shutdown");
@@ -5055,6 +5632,46 @@ mod desktop_tun {
             None,
         );
 
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let (lan_proxy_addr, lan_socks_addr, lan_proxy_task) = if cfg.lan_share {
+            match super::lan_share::bind_lan_proxy_listeners(&ctx) {
+                Ok(bound_lan) => {
+                    let primary = bound_lan.primary_addr;
+                    let socks = bound_lan.socks_addr;
+                    let task = tokio::spawn(super::lan_share::serve_lan_proxy_listeners(
+                        bound_lan,
+                        ctx.clone(),
+                        shutdown_rx.clone(),
+                    ));
+                    (Some(primary), socks, Some(task))
+                }
+                Err(err) => {
+                    warn!(error = %err, "LAN Share proxy listener failed to bind in TUN mode");
+                    (None, None, None)
+                }
+            }
+        } else {
+            (None, None, None)
+        };
+        let (lan_dns_addr, lan_dns_task) = if cfg.lan_share {
+            match super::lan_share::start_local_dns_server(
+                ctx.clone(),
+                true,
+                shutdown_rx.clone(),
+            )
+            .await
+            {
+                Ok((addr, task)) => (Some(addr), Some(task)),
+                Err(err) => {
+                    warn!(error = %err, "LAN Share encrypted DNS listener unavailable in TUN mode");
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        };
+
         let use_dashboard = dashboard_tracing.is_some();
         if !cfg.quiet {
             if !use_dashboard {
@@ -5064,6 +5681,9 @@ mod desktop_tun {
                     initial_nic.as_deref(),
                     initial_vpn.as_deref(),
                     health_addr,
+                    lan_proxy_addr,
+                    lan_socks_addr,
+                    lan_dns_addr,
                 );
             }
             info!(
@@ -5075,11 +5695,11 @@ mod desktop_tun {
                 chunk_size = cfg.chunk_size,
                 doh = vdpi_core::dns::is_effective_doh_target(&cfg.dns_addr, cfg.enable_doh),
                 vpn_coexistence = cfg.vpn_coexistence.as_str(),
+                lan_share = cfg.lan_share,
+                udp_desync_preburst = cfg.udp_desync_preburst,
                 "vdpi desktop TUN engine active"
             );
         }
-
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let health_meta_reader = Arc::clone(&health_meta);
         let health_binder_reader = Arc::clone(&binder);
@@ -5631,6 +6251,9 @@ mod desktop_tun {
                         initial_nic.as_deref(),
                         initial_vpn.as_deref(),
                         health_addr,
+                        lan_proxy_addr,
+                        lan_socks_addr,
+                        lan_dns_addr,
                     );
                 }
                 let mut fallback_rx = shutdown_rx.clone();
@@ -5672,18 +6295,28 @@ mod desktop_tun {
                 }
             };
         let _ = tokio::time::timeout(Duration::from_secs(2), health_task).await;
+        if let Some(task) = lan_proxy_task {
+            let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        }
+        if let Some(task) = lan_dns_task {
+            let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        }
         if let Err(err) = ctx.flush_persisted_cache().await {
             debug!(error = %err, "failed to flush adaptive cache on TUN shutdown");
         }
         supervisor_result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn print_tun_startup_banner(
         cfg: &RuntimeConfig,
         iface: &str,
         physical_nic: Option<&str>,
         vpn_conflict: Option<&str>,
         health_addr: SocketAddr,
+        lan_proxy_addr: Option<SocketAddr>,
+        lan_socks_addr: Option<SocketAddr>,
+        lan_dns_addr: Option<SocketAddr>,
     ) {
         println!(
             "\n  __   ____| |_ __ (_)\n  \\ \\ / / _` | '_ \\| |\n   \\ V / (_| | |_) | |\n    \\_/ \\__,_| .__/|_|\n             |_|        v{} ({})\n",
@@ -5707,6 +6340,714 @@ mod desktop_tun {
         if let Some(vpn) = vpn_conflict {
             println!("  VPN Status          : {vpn}");
         }
+        if cfg.lan_share {
+            super::lan_share::print_lan_share_lines(lan_proxy_addr, lan_socks_addr, lan_dns_addr);
+        }
+        println!();
+    }
+}
+
+mod lan_share {
+    use anyhow::{Context, Result};
+    use socket2::{Domain, Protocol, SockRef, Socket, Type};
+    use std::io::ErrorKind;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket as StdUdpSocket};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::net::{TcpListener, UdpSocket};
+    use tokio::sync::{watch, Semaphore};
+    use tokio::task::JoinSet;
+    use tracing::{debug, info, warn};
+    use vdpi::desync::EngineContext;
+    use vdpi::server::dispatch_autodetect;
+
+    const LAN_PROXY_MAX_SESSIONS: usize = 2048;
+    const LAN_DNS_MAX_INFLIGHT: usize = 128;
+    const LAN_DNS_QUERY_TIMEOUT: Duration = Duration::from_secs(4);
+    const LAN_PRIMARY_FALLBACK_PORTS: &[u16] = &[18080, 18081, 18082, 28080, 38080, 48080];
+    const LAN_SOCKS_FALLBACK_PORTS: &[u16] = &[11080, 11081, 11082, 21080, 31080, 41080];
+    const LOCAL_DNS_CANDIDATE_PORTS: &[u16] = &[53, 5353, 15353, 0];
+
+    pub struct BoundLanListeners {
+        pub primary_listener: TcpListener,
+        pub primary_addr: SocketAddr,
+        pub socks_listener: Option<TcpListener>,
+        pub socks_addr: Option<SocketAddr>,
+    }
+
+    /// Returns `true` only for loopback, RFC1918 private IPv4 (`10/8`, `172.16/12`,
+    /// `192.168/16`), IPv4 link-local (`169.254/16`), IPv6 ULA (`fc00::/7`), and IPv6
+    /// link-local (`fe80::/10`). Public internet peers are always rejected.
+    pub fn is_rfc1918_or_loopback(ip: IpAddr) -> bool {
+        match ip.to_canonical() {
+            IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+            IpAddr::V6(v6) => {
+                if v6.is_loopback() {
+                    return true;
+                }
+                let seg0 = v6.segments()[0];
+                (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+            }
+        }
+    }
+
+    /// Detects the host's primary RFC1918 IPv4 LAN address without sending network traffic.
+    pub fn detect_lan_ipv4() -> Option<Ipv4Addr> {
+        let sock = StdUdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+        sock.connect((Ipv4Addr::new(1, 1, 1, 1), 80)).ok()?;
+        match sock.local_addr().ok()?.ip() {
+            IpAddr::V4(v4) if v4.is_private() => Some(v4),
+            _ => None,
+        }
+    }
+
+    pub fn print_lan_share_lines(
+        proxy_addr: Option<SocketAddr>,
+        socks_addr: Option<SocketAddr>,
+        dns_addr: Option<SocketAddr>,
+    ) {
+        let lan_ip = detect_lan_ipv4()
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|| "<this-device-lan-ip>".to_string());
+        if let Some(p) = proxy_addr {
+            println!(
+                "  LAN Share Proxy     : {lan_ip}:{} (RFC1918 private LAN peers only)",
+                p.port()
+            );
+        }
+        if let Some(s) = socks_addr {
+            println!("  LAN Share SOCKS5    : {lan_ip}:{}", s.port());
+        }
+        if let Some(d) = dns_addr {
+            println!("  LAN Share DNS       : {lan_ip}:{} (UDP -> encrypted DoH)", d.port());
+        }
+    }
+
+    fn bind_tcp_socket(addr: SocketAddr) -> std::io::Result<TcpListener> {
+        let domain = if addr.is_ipv4() {
+            Domain::IPV4
+        } else {
+            Domain::IPV6
+        };
+        let sock = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
+        #[cfg(not(windows))]
+        sock.set_reuse_address(true)?;
+        sock.set_nonblocking(true)?;
+        sock.bind(&addr.into())?;
+        sock.listen(1024)?;
+        let std_listener: std::net::TcpListener = sock.into();
+        TcpListener::from_std(std_listener)
+    }
+
+    fn bind_tcp_with_rotation(
+        ip: IpAddr,
+        requested_port: u16,
+        extra_fallbacks: &[u16],
+        exclude_port: Option<u16>,
+    ) -> std::io::Result<(TcpListener, SocketAddr)> {
+        if requested_port == 0 {
+            let listener = bind_tcp_socket(SocketAddr::new(ip, 0))?;
+            let addr = listener.local_addr()?;
+            return Ok((listener, addr));
+        }
+
+        let mut candidates = Vec::with_capacity(28);
+        candidates.push(requested_port);
+        for delta in 1u16..=20 {
+            if let Some(p) = requested_port.checked_add(delta) {
+                if p != 0 && !candidates.contains(&p) {
+                    candidates.push(p);
+                }
+            }
+        }
+        for &p in extra_fallbacks {
+            if p != 0 && !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+        candidates.push(0);
+
+        let mut last_err = None;
+        for port in candidates {
+            if port != 0 && exclude_port == Some(port) {
+                continue;
+            }
+            match bind_tcp_socket(SocketAddr::new(ip, port)) {
+                Ok(listener) => {
+                    let bound = listener.local_addr()?;
+                    return Ok((listener, bound));
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied) => {
+                    last_err = Some(e);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            std::io::Error::new(ErrorKind::AddrInUse, "all LAN proxy candidate ports unavailable")
+        }))
+    }
+
+    pub fn bind_lan_proxy_listeners(ctx: &EngineContext) -> Result<BoundLanListeners> {
+        let bind_ip = if ctx.config.addr.is_loopback() {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        } else {
+            ctx.config.addr
+        };
+        let (primary_listener, primary_addr) = bind_tcp_with_rotation(
+            bind_ip,
+            ctx.config.port,
+            LAN_PRIMARY_FALLBACK_PORTS,
+            None,
+        )
+        .with_context(|| {
+            format!(
+                "failed to bind LAN Share proxy listener on {bind_ip}:{}",
+                ctx.config.port
+            )
+        })?;
+
+        let (socks_listener, socks_addr) = if let Some(sp) = ctx.config.socks_port {
+            match bind_tcp_with_rotation(
+                bind_ip,
+                sp,
+                LAN_SOCKS_FALLBACK_PORTS,
+                Some(primary_addr.port()),
+            ) {
+                Ok((l, a)) => (Some(l), Some(a)),
+                Err(err) => {
+                    warn!(error = %err, "could not bind dedicated LAN Share SOCKS5 port");
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        };
+
+        Ok(BoundLanListeners {
+            primary_listener,
+            primary_addr,
+            socks_listener,
+            socks_addr,
+        })
+    }
+
+    fn ipv4_companion(listener: &TcpListener, addr: SocketAddr) -> Option<SocketAddr> {
+        (addr.is_ipv6()
+            && addr.ip().is_unspecified()
+            && SockRef::from(listener)
+                .only_v6()
+                .is_ok_and(|only_v6| !only_v6))
+        .then(|| SocketAddr::from((Ipv4Addr::UNSPECIFIED, addr.port())))
+    }
+
+    async fn serve_lan_tcp_loop(
+        listener: TcpListener,
+        ctx: EngineContext,
+        mut stop: watch::Receiver<bool>,
+        slots: Arc<Semaphore>,
+    ) {
+        let mut sessions = JoinSet::new();
+        let shutdown = async { drop(stop.wait_for(|stopped| *stopped).await) };
+        tokio::pin!(shutdown);
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut shutdown => break,
+                Some(_) = sessions.join_next() => {}
+                accepted = listener.accept() => {
+                    match accepted {
+                        Ok((stream, peer)) => {
+                            if !is_rfc1918_or_loopback(peer.ip()) {
+                                debug!(%peer, "rejected non-RFC1918 peer on LAN Share listener");
+                                continue;
+                            }
+                            let Ok(slot) = slots.clone().try_acquire_owned() else {
+                                continue;
+                            };
+                            let conn_ctx = ctx.clone();
+                            sessions.spawn(async move {
+                                let _slot = slot;
+                                if let Err(err) = dispatch_autodetect(stream, conn_ctx).await {
+                                    debug!(%peer, error = %err, "LAN Share proxy connection closed");
+                                }
+                            });
+                        }
+                        Err(err) => {
+                            warn!(error = %err, "LAN Share listener accept error");
+                            tokio::select! {
+                                _ = &mut shutdown => break,
+                                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        drop(listener);
+        sessions.shutdown().await;
+    }
+
+    pub async fn serve_lan_proxy_listeners(
+        listeners: BoundLanListeners,
+        mut ctx: EngineContext,
+        shutdown_rx: watch::Receiver<bool>,
+    ) -> Result<()> {
+        let primary_addr = listeners
+            .primary_listener
+            .local_addr()
+            .unwrap_or(listeners.primary_addr);
+        let socks_addr = listeners
+            .socks_listener
+            .as_ref()
+            .and_then(|l| l.local_addr().ok())
+            .or(listeners.socks_addr);
+        ctx.listener_addrs = [
+            Some(primary_addr),
+            socks_addr,
+            ipv4_companion(&listeners.primary_listener, primary_addr),
+            listeners
+                .socks_listener
+                .as_ref()
+                .zip(socks_addr)
+                .and_then(|(l, a)| ipv4_companion(l, a)),
+        ];
+
+        info!(
+            primary = %primary_addr,
+            socks = ?socks_addr,
+            "vdpi LAN Share proxy listening (RFC1918 private LAN peers only)"
+        );
+
+        let slots = Arc::new(Semaphore::new(LAN_PROXY_MAX_SESSIONS));
+        let primary_loop = serve_lan_tcp_loop(
+            listeners.primary_listener,
+            ctx.clone(),
+            shutdown_rx.clone(),
+            Arc::clone(&slots),
+        );
+        let socks_loop = async move {
+            if let Some(listener) = listeners.socks_listener {
+                serve_lan_tcp_loop(listener, ctx, shutdown_rx, slots).await;
+            }
+        };
+        tokio::join!(primary_loop, socks_loop);
+        Ok(())
+    }
+
+    pub async fn start_local_dns_server(
+        ctx: EngineContext,
+        lan_share: bool,
+        shutdown_rx: watch::Receiver<bool>,
+    ) -> Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+        let bind_ip = if lan_share {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        };
+
+        let mut bound_socket = None;
+        let mut last_err = None;
+        for &port in LOCAL_DNS_CANDIDATE_PORTS {
+            match UdpSocket::bind(SocketAddr::new(bind_ip, port)).await {
+                Ok(sock) => {
+                    bound_socket = Some(sock);
+                    break;
+                }
+                Err(err)
+                    if matches!(err.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied) =>
+                {
+                    last_err = Some(err);
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        let socket = bound_socket.ok_or_else(|| {
+            last_err
+                .map(anyhow::Error::from)
+                .unwrap_or_else(|| anyhow::anyhow!("failed to bind local encrypted DNS socket"))
+        })?;
+        let local_addr = socket.local_addr()?;
+        info!(
+            addr = %local_addr,
+            lan_share,
+            "vdpi encrypted local DNS forwarder listening"
+        );
+
+        let socket = Arc::new(socket);
+        let task = tokio::spawn(async move {
+            let inflight = Arc::new(Semaphore::new(LAN_DNS_MAX_INFLIGHT));
+            let mut stop = shutdown_rx;
+            let mut buf = vec![0u8; 4096];
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = stop.changed() => {
+                        if changed.is_err() || *stop.borrow() {
+                            break;
+                        }
+                    }
+                    recv = socket.recv_from(&mut buf) => {
+                        match recv {
+                            Ok((len, peer)) if len >= 12 => {
+                                if lan_share && !is_rfc1918_or_loopback(peer.ip()) {
+                                    debug!(%peer, "dropped non-RFC1918 DNS query on LAN Share listener");
+                                    continue;
+                                }
+                                let Ok(permit) = inflight.clone().try_acquire_owned() else {
+                                    continue;
+                                };
+                                let query = buf[..len].to_vec();
+                                let sock_clone = Arc::clone(&socket);
+                                let dns_ctx = ctx.clone();
+                                tokio::spawn(async move {
+                                    let _permit = permit;
+                                    match tokio::time::timeout(
+                                        LAN_DNS_QUERY_TIMEOUT,
+                                        dns_ctx.dns.resolve_wire_query(&query, dns_ctx.config.block_quic),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok((reply, _))) => {
+                                            let _ = sock_clone.send_to(&reply, peer).await;
+                                        }
+                                        Ok(Err(err)) => {
+                                            debug!(%peer, error = %err, "local encrypted DNS wire query failed");
+                                        }
+                                        Err(_) => {
+                                            debug!(%peer, "local encrypted DNS wire query timed out");
+                                        }
+                                    }
+                                });
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                debug!(error = %err, "local encrypted DNS recv error");
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        Ok((local_addr, task))
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod desktop_packet {
+    use super::{lan_share, stop_packet_driver_best_effort, wait_for_shutdown_signal, DashboardTracing};
+    use crate::tui_dashboard::{self, DashboardEngine, DashboardInfo};
+    use anyhow::Result;
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::watch;
+    use tracing::{debug, info, warn};
+    use vdpi::config::{EngineMode, RuntimeConfig};
+    use vdpi::desync::EngineContext;
+    use vdpi::health::{
+        bind_loopback_health_listener, serve_health_until_shutdown, HealthMetaFn,
+        HealthRuntimeMeta, DEFAULT_TUN_HEALTH_PORT,
+    };
+    use vdpi::platform::platform_name;
+    use vdpi::service::{clear_runtime_state, write_runtime_state_with_meta};
+    use vdpi_packet::{
+        ensure_packet_driver_installed, inspect_packet_driver_status, packet_capability,
+        run_packet_engine, stop_packet_driver_service, PacketEngineConfig, PacketEngineStats,
+    };
+
+    pub(super) async fn run_packet_daemon(
+        cfg: RuntimeConfig,
+        dashboard_tracing: Option<DashboardTracing>,
+    ) -> Result<()> {
+        let cap = packet_capability();
+        if !cap.supported {
+            anyhow::bail!(
+                "{}",
+                cap.reason.unwrap_or_else(|| {
+                    "Packet Mode is not supported on this platform. Use TUN or Proxy mode instead."
+                        .to_string()
+                })
+            );
+        }
+
+        let driver_status = inspect_packet_driver_status(None);
+        if cap.requires_driver_download && (!driver_status.installed || !driver_status.verified) {
+            if !cfg.quiet {
+                eprintln!(
+                    "Packet Mode driver ({}) not installed yet; downloading and verifying SHA-256...",
+                    cap.backend
+                );
+            }
+            let quiet = cfg.quiet;
+            ensure_packet_driver_installed(None, move |progress| {
+                if !quiet {
+                    if let Some(total) = progress.total_bytes.filter(|&t| t > 0) {
+                        let pct = progress.downloaded_bytes.saturating_mul(100) / total;
+                        eprintln!("[{}] {}% - {}", progress.stage, pct, progress.message);
+                    } else {
+                        eprintln!("[{}] {}", progress.stage, progress.message);
+                    }
+                }
+            })
+            .await?;
+        }
+
+        let ctx = EngineContext::new(cfg.clone())?;
+        if let Some(cache_path) = vdpi::desync::default_desktop_cache_path() {
+            ctx.attach_cache_file(cache_path).await;
+        }
+
+        let health_listener = bind_loopback_health_listener(DEFAULT_TUN_HEALTH_PORT)?;
+        let health_addr = health_listener.local_addr()?;
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let (dns_addr, dns_task) =
+            match lan_share::start_local_dns_server(ctx.clone(), cfg.lan_share, shutdown_rx.clone())
+                .await
+            {
+                Ok((addr, task)) => (Some(addr), Some(task)),
+                Err(err) => {
+                    warn!(error = %err, "encrypted local DNS listener unavailable in Packet mode");
+                    (None, None)
+                }
+            };
+
+        let (lan_proxy_addr, lan_socks_addr, lan_proxy_task) = if cfg.lan_share {
+            match lan_share::bind_lan_proxy_listeners(&ctx) {
+                Ok(bound_lan) => {
+                    let primary = bound_lan.primary_addr;
+                    let socks = bound_lan.socks_addr;
+                    let task = tokio::spawn(lan_share::serve_lan_proxy_listeners(
+                        bound_lan,
+                        ctx.clone(),
+                        shutdown_rx.clone(),
+                    ));
+                    (Some(primary), socks, Some(task))
+                }
+                Err(err) => {
+                    warn!(error = %err, "LAN Share proxy listener failed to bind in Packet mode");
+                    (None, None, None)
+                }
+            }
+        } else {
+            (None, None, None)
+        };
+
+        let backend_name = cap.backend.clone();
+        let meta_backend = backend_name.clone();
+        let meta_dns = cfg.dns_addr.clone();
+        let meta_fn: HealthMetaFn = Arc::new(move || HealthRuntimeMeta {
+            engine: EngineMode::Packet,
+            tun_interface: Some(meta_backend.clone()),
+            physical_nic: None,
+            vpn_conflict: None,
+            dns_addr: Some(meta_dns.clone()),
+        });
+        let health_task = tokio::spawn(serve_health_until_shutdown(
+            health_listener,
+            ctx.clone(),
+            meta_fn,
+            shutdown_rx.clone(),
+        ));
+
+        write_runtime_state_with_meta(
+            health_addr,
+            None,
+            EngineMode::Packet,
+            Some(backend_name.clone()),
+            None,
+        );
+
+        let packet_cfg = PacketEngineConfig {
+            desync_tcp: true,
+            desync_udp: cfg.udp_desync_preburst,
+            bad_checksum_fake: true,
+            low_ttl_fake: 3,
+            split_pos: cfg.chunk_size.clamp(1, 32),
+            fake_repeats: 2,
+            block_quic: cfg.block_quic,
+            bypass_ips: Vec::new(),
+            driver_dir: None,
+        };
+        let packet_stats = Arc::new(PacketEngineStats::default());
+        let (packet_done_tx, mut packet_done_rx) = watch::channel(false);
+        let engine_stats = Arc::clone(&packet_stats);
+        let engine_shutdown_rx = shutdown_rx.clone();
+        let engine_shutdown_tx = shutdown_tx.clone();
+        let mut packet_task = tokio::spawn(async move {
+            let res = run_packet_engine(packet_cfg, engine_stats, engine_shutdown_rx).await;
+            let _ = packet_done_tx.send(true);
+            let _ = engine_shutdown_tx.send(true);
+            res
+        });
+
+        let use_dashboard = dashboard_tracing.is_some();
+        if !cfg.quiet {
+            if !use_dashboard {
+                print_packet_startup_banner(
+                    &cfg,
+                    &backend_name,
+                    health_addr,
+                    dns_addr,
+                    lan_proxy_addr,
+                    lan_socks_addr,
+                );
+            }
+            info!(
+                platform = platform_name(),
+                engine = "packet",
+                backend = %backend_name,
+                mode = ?cfg.mode,
+                chunk_size = cfg.chunk_size,
+                udp_desync = cfg.udp_desync_preburst,
+                block_quic = cfg.block_quic,
+                lan_share = cfg.lan_share,
+                "vdpi Packet Mode engine active"
+            );
+        }
+
+        let combined_shutdown = async move {
+            tokio::select! {
+                _ = wait_for_shutdown_signal() => {}
+                _ = async {
+                    let _ = packet_done_rx.wait_for(|done| *done).await;
+                } => {}
+            }
+        };
+
+        if let Some(dashboard) = dashboard_tracing {
+            let dash_info = DashboardInfo {
+                engine: DashboardEngine::Packet {
+                    backend: backend_name.clone(),
+                    anticheat_active: cfg!(target_os = "windows"),
+                    vpn_conflict: None,
+                },
+                mode: cfg.mode,
+                enable_doh: vdpi_core::dns::is_effective_doh_target(&cfg.dns_addr, cfg.enable_doh),
+                dns_addr: Some(cfg.dns_addr.clone()),
+            };
+            if let Err(err) = tui_dashboard::run_dashboard(
+                dash_info,
+                ctx.clone(),
+                dashboard.logs,
+                shutdown_tx.clone(),
+                combined_shutdown,
+            )
+            .await
+            {
+                dashboard
+                    .passthrough_stderr
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                eprintln!("vdpi dashboard unavailable ({err}); running in headless mode");
+                if !cfg.quiet {
+                    print_packet_startup_banner(
+                        &cfg,
+                        &backend_name,
+                        health_addr,
+                        dns_addr,
+                        lan_proxy_addr,
+                        lan_socks_addr,
+                    );
+                }
+                let mut fallback_rx = shutdown_rx.clone();
+                tokio::select! {
+                    _ = wait_for_shutdown_signal() => {}
+                    _ = async {
+                        let _ = fallback_rx.wait_for(|stopped| *stopped).await;
+                    } => {}
+                }
+            }
+        } else {
+            combined_shutdown.await;
+        }
+
+        info!("received shutdown signal; stopping vdpi Packet Mode engine and unloading driver");
+        let _ = shutdown_tx.send(true);
+        clear_runtime_state(std::process::id());
+
+        let engine_result = match tokio::time::timeout(Duration::from_secs(5), &mut packet_task).await
+        {
+            Ok(Ok(res)) => res,
+            Ok(Err(join_err)) => Err(anyhow::anyhow!("Packet Mode engine task panicked: {join_err}")),
+            Err(_) => {
+                warn!("timed out after 5s waiting for Packet Mode engine shutdown; aborting");
+                packet_task.abort();
+                let _ = tokio::time::timeout(Duration::from_millis(500), &mut packet_task).await;
+                Ok(())
+            }
+        };
+
+        // Always stop/unload WinDivert SCM service or clean up Linux NFQUEUE rules on exit.
+        match tokio::task::spawn_blocking(stop_packet_driver_service).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                warn!(error = %err, "failed to stop Packet Mode driver service on shutdown");
+            }
+            Err(_) => {
+                stop_packet_driver_best_effort();
+            }
+        }
+
+        let _ = tokio::time::timeout(Duration::from_secs(2), health_task).await;
+        if let Some(task) = dns_task {
+            let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        }
+        if let Some(task) = lan_proxy_task {
+            let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        }
+        if let Err(err) = ctx.flush_persisted_cache().await {
+            debug!(error = %err, "failed to flush adaptive cache on Packet Mode shutdown");
+        }
+
+        let snap = packet_stats.snapshot();
+        info!(
+            packets_inspected = snap.packets_inspected,
+            tcp_desynced = snap.tcp_desynced,
+            udp_desynced = snap.udp_desynced,
+            fakes_injected = snap.fakes_injected,
+            errors = snap.errors,
+            "vdpi Packet Mode engine stopped cleanly"
+        );
+
+        engine_result
+    }
+
+    fn print_packet_startup_banner(
+        cfg: &RuntimeConfig,
+        backend: &str,
+        health_addr: SocketAddr,
+        local_dns_addr: Option<SocketAddr>,
+        lan_proxy_addr: Option<SocketAddr>,
+        lan_socks_addr: Option<SocketAddr>,
+    ) {
+        println!(
+            "\n  __   ____| |_ __ (_)\n  \\ \\ / / _` | '_ \\| |\n   \\ V / (_| | |_) | |\n    \\_/ \\__,_| .__/|_|\n             |_|        v{} ({})\n",
+            env!("CARGO_PKG_VERSION"),
+            platform_name()
+        );
+        println!("  Engine              : Packet Mode ({backend}, advanced last-resort)");
+        println!("  Health Endpoint     : http://{health_addr}/vdpi-health");
+        if let Some(dns) = local_dns_addr {
+            println!("  Encrypted Local DNS : {dns} (UDP -> DoH)");
+        }
+        println!(
+            "  Desync Settings     : TCP split @ {}B + bad-checksum/low-TTL fakes, UDP desync={}",
+            cfg.chunk_size.clamp(1, 32),
+            cfg.udp_desync_preburst
+        );
+        println!(
+            "  DNS Resolution      : {}",
+            super::format_dns_resolution_line(&cfg.dns_addr, cfg.dns_port, cfg.enable_doh)
+        );
+        if cfg.lan_share {
+            lan_share::print_lan_share_lines(lan_proxy_addr, lan_socks_addr, local_dns_addr);
+        }
+        #[cfg(windows)]
+        println!(
+            "  Anti-Cheat Notice   : WinDivert driver is active; stop vdpi before launching Vanguard / FACEIT / EAC / BattlEye games."
+        );
         println!();
     }
 }
@@ -5727,6 +7068,7 @@ fn print_startup_banner(
     primary_addr: std::net::SocketAddr,
     socks_addr: Option<std::net::SocketAddr>,
     proxy_summary: Option<&str>,
+    lan_dns_addr: Option<std::net::SocketAddr>,
 ) {
     println!(
         "\n  __   ____| |_ __ (_)\n  \\ \\ / / _` | '_ \\| |\n   \\ V / (_| | |_) | |\n    \\_/ \\__,_| .__/|_|\n             |_|        v{} ({})\n",
@@ -5745,6 +7087,9 @@ fn print_startup_banner(
         "  DNS Resolution      : {}",
         format_dns_resolution_line(&cfg.dns_addr, cfg.dns_port, cfg.enable_doh)
     );
+    if cfg.lan_share {
+        lan_share::print_lan_share_lines(Some(primary_addr), socks_addr, lan_dns_addr);
+    }
     println!(
         "  System Integration  : {}\n",
         proxy_summary.unwrap_or("disabled (--no-system-proxy)")
@@ -7860,5 +9205,185 @@ split_tunnel_apps = ["discord.exe"]
         assert!(parsed.quiet);
         assert!(parsed.debug);
         assert!(matches!(parsed.command, Some(Command::Start)));
+    }
+
+    #[test]
+    fn packet_disclaimer_gate_and_text_enforce_anticheat_av_and_last_resort_rules() {
+        assert!(PACKET_MODE_DISCLAIMER.contains("Vanguard"));
+        assert!(PACKET_MODE_DISCLAIMER.contains("FACEIT"));
+        assert!(PACKET_MODE_DISCLAIMER.contains("EAC"));
+        assert!(PACKET_MODE_DISCLAIMER.contains("BattlEye"));
+        assert!(PACKET_MODE_DISCLAIMER.contains("PUA"));
+        assert!(PACKET_MODE_DISCLAIMER.to_ascii_lowercase().contains("last-resort"));
+        assert!(!PACKET_MODE_DISCLAIMER.contains('\u{2014}'));
+
+        // Non-packet engines are always allowed.
+        assert_eq!(
+            evaluate_packet_disclaimer_gate(EngineMode::Proxy, false, false, false, false),
+            PacketDisclaimerOutcome::Allowed
+        );
+        assert_eq!(
+            evaluate_packet_disclaimer_gate(EngineMode::Tun, false, false, false, false),
+            PacketDisclaimerOutcome::Allowed
+        );
+
+        // Packet mode allowed when --ack-packet-disclaimer OR config packet_warning_accepted is true.
+        assert_eq!(
+            evaluate_packet_disclaimer_gate(EngineMode::Packet, true, false, false, false),
+            PacketDisclaimerOutcome::Allowed
+        );
+        assert_eq!(
+            evaluate_packet_disclaimer_gate(EngineMode::Packet, false, true, true, false),
+            PacketDisclaimerOutcome::Allowed
+        );
+
+        // Packet mode requires confirmation on interactive TTY when not accepted.
+        assert_eq!(
+            evaluate_packet_disclaimer_gate(EngineMode::Packet, false, false, false, true),
+            PacketDisclaimerOutcome::RequireConfirmation
+        );
+
+        // Packet mode blocks in non-interactive or unaccepted managed-service mode.
+        assert_eq!(
+            evaluate_packet_disclaimer_gate(EngineMode::Packet, false, false, false, false),
+            PacketDisclaimerOutcome::BlockedNonInteractive
+        );
+        assert_eq!(
+            evaluate_packet_disclaimer_gate(EngineMode::Packet, false, false, true, true),
+            PacketDisclaimerOutcome::BlockedNonInteractive
+        );
+
+        assert!(is_packet_disclaimer_confirmation("I UNDERSTAND"));
+        assert!(is_packet_disclaimer_confirmation("  yes \n"));
+        assert!(is_packet_disclaimer_confirmation("y"));
+        assert!(!is_packet_disclaimer_confirmation(""));
+        assert!(!is_packet_disclaimer_confirmation("no"));
+    }
+
+    #[test]
+    fn lan_share_ip_filter_allows_only_rfc1918_and_loopback_peers() {
+        use std::net::IpAddr;
+
+        for allowed in [
+            "127.0.0.1",
+            "::1",
+            "10.0.0.5",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.42",
+            "169.254.10.20",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:192.168.1.50",
+            "::ffff:127.0.0.1",
+        ] {
+            let ip: IpAddr = allowed.parse().unwrap();
+            assert!(
+                lan_share::is_rfc1918_or_loopback(ip),
+                "expected {allowed} to be allowed on LAN Share"
+            );
+        }
+
+        for denied in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "172.32.0.1",
+            "192.169.1.1",
+            "100.64.0.1",
+            "2606:4700:4700::1111",
+            "::ffff:1.1.1.1",
+        ] {
+            let ip: IpAddr = denied.parse().unwrap();
+            assert!(
+                !lan_share::is_rfc1918_or_loopback(ip),
+                "expected public IP {denied} to be rejected on LAN Share"
+            );
+        }
+    }
+
+    #[test]
+    fn packet_mode_live_line_conflict_and_elevated_args_work() {
+        use std::net::{IpAddr, Ipv4Addr};
+
+        let pkt_cfg = RuntimeConfig {
+            engine: EngineMode::Packet,
+            lan_share: true,
+            udp_desync_preburst: false,
+            packet_warning_accepted: true,
+            ..RuntimeConfig::default()
+        };
+        assert!(check_foreground_service_conflict(&pkt_cfg, ServiceState::Running).is_err());
+        assert!(check_foreground_service_conflict(&pkt_cfg, ServiceState::Stopped).is_ok());
+
+        let pkt_live = vdpi::service::LiveEngineStatus {
+            addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port: 18089,
+            socks_port: None,
+            engine: EngineMode::Packet,
+            tun_interface: Some("windivert".to_string()),
+            physical_nic: None,
+            vpn_conflict: None,
+            version: None,
+            mode: None,
+            doh: None,
+            dns_addr: None,
+            block_quic: None,
+            active_connections: None,
+            total_connections: None,
+            learned_hosts: None,
+            isp_stage: None,
+            udp_flows_active: None,
+            quic_blocked: None,
+            dns_queries: None,
+            rss_kb: None,
+            bytes_rx: None,
+            bytes_tx: None,
+            tls_handshakes: None,
+            auto_heal_escalations: None,
+        };
+        assert_eq!(
+            format_live_engine_line(&pkt_live),
+            "Engine: packet (active, windivert)"
+        );
+
+        let cwd = std::env::temp_dir();
+        let args = build_elevated_packet_run_args(&pkt_cfg, Some(Path::new("p.toml")), Some(&cwd));
+        let mut argv = vec!["vdpi".to_string()];
+        argv.extend(args);
+        let parsed =
+            CliArgs::parse_from_iter(&argv).expect("elevated packet run args must parse cleanly");
+        assert!(parsed.packet);
+        assert!(parsed.ack_packet_disclaimer);
+        assert!(parsed.lan_share);
+        assert!(parsed.no_udp_preburst);
+        assert!(matches!(parsed.command, Some(Command::Start)));
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn format_auto_probe_report_renders_summary_without_em_dashes() {
+        let report = vdpi_tun::doctor::AutoProbeReport {
+            ok: true,
+            hosts: vec![vdpi_tun::doctor::AutoProbeHostResult {
+                host: "discord.com".to_string(),
+                reachable: true,
+                winning_stage: Some(2),
+                stage_label: Some("FineFragment".to_string()),
+                latency_ms: 145,
+                direct_blocked: true,
+                detail: "TLS ServerHello via Stage 2".to_string(),
+            }],
+            recommended_mode: "tun".to_string(),
+            elapsed_ms: 820,
+            winning_stage: Some(2),
+            stage_label: Some("FineFragment".to_string()),
+            detail: "DPI bypassed with Stage 2".to_string(),
+        };
+        let rendered = format_auto_probe_report(&report);
+        assert!(rendered.contains("discord.com"));
+        assert!(rendered.contains("DPI detected"));
+        assert!(rendered.contains("Recommended Mode : tun"));
+        assert!(rendered.contains("Stage 2 (FineFragment)"));
+        assert!(!rendered.contains('\u{2014}'));
     }
 }

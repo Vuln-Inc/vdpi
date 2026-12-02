@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use vdpi_core::desync::EngineContext;
 use vdpi_tun::config::TunProfile;
-use vdpi_tun::doctor::run_doctor;
+use vdpi_tun::doctor::{run_auto_probe, run_doctor};
 use vdpi_tun::events::EventRing;
 use vdpi_tun::pipeline::{run_tun_pipeline_with_route_watch, TunStats};
 
@@ -641,4 +641,33 @@ pub fn run_doctor_json(config_json: &str) -> String {
         ),
     );
     serde_json::to_string(&report).unwrap_or_else(|_| r#"{"ok":false,"checks":[]}"#.to_string())
+}
+
+pub fn run_auto_probe_json(config_json: &str) -> String {
+    const FALLBACK_JSON: &str = r#"{"ok":false,"hosts":[],"recommended_mode":"tun","elapsed_ms":0,"winning_stage":null,"stage_label":null,"detail":"auto-probe unavailable"}"#;
+    let cfg = IosConfig::from_json_str(config_json).unwrap_or_default();
+    let Ok(mgr) = manager() else {
+        return FALLBACK_JSON.to_string();
+    };
+    let mut runtime_cfg = cfg.into_runtime_config();
+    runtime_cfg.disable_system_dns_fallback = true;
+    mgr.events
+        .push("info", "probe", "running 5-second ISP auto-probe");
+    let report = mgr.runtime.block_on(run_auto_probe(&runtime_cfg));
+    let reachable = report.hosts.iter().filter(|h| h.reachable).count();
+    let stage_note = match (report.winning_stage, report.stage_label.as_deref()) {
+        (Some(num), Some(label)) => format!(", stage S{num} ({label})"),
+        (Some(num), None) => format!(", stage S{num}"),
+        _ => String::new(),
+    };
+    mgr.events.push(
+        if report.ok { "info" } else { "warn" },
+        "probe",
+        format!(
+            "auto-probe finished ({reachable}/{} reachable in {}ms{stage_note})",
+            report.hosts.len(),
+            report.elapsed_ms
+        ),
+    );
+    serde_json::to_string(&report).unwrap_or_else(|_| FALLBACK_JSON.to_string())
 }

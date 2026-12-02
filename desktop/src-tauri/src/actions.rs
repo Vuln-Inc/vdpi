@@ -26,8 +26,8 @@ use vdpi_core::dns::{
 };
 
 use crate::models::{
-    ActionErrorCodeDto, ActionResultDto, DnsConfigUpdateDto, EngineModeDto, UpdateCheckPayloadDto,
-    VpnCoexistenceDto,
+    ActionErrorCodeDto, ActionResultDto, DnsConfigUpdateDto, EngineModeDto, LanShareUpdateDto,
+    UpdateCheckPayloadDto, VpnCoexistenceDto,
 };
 use crate::sidecar::{self, SelfResetOutcome, SidecarOutcome};
 use crate::status::BundledVersionProbe;
@@ -193,6 +193,7 @@ const fn engine_mode_from_dto(mode: EngineModeDto) -> EngineMode {
     match mode {
         EngineModeDto::Tun => EngineMode::Tun,
         EngineModeDto::Proxy => EngineMode::Proxy,
+        EngineModeDto::Packet => EngineMode::Packet,
     }
 }
 
@@ -208,6 +209,7 @@ const fn engine_display_name(mode: EngineMode) -> &'static str {
     match mode {
         EngineMode::Tun => "TUN",
         EngineMode::Proxy => "Proxy",
+        EngineMode::Packet => "Packet",
     }
 }
 
@@ -215,6 +217,7 @@ const fn engine_cli_arg(mode: EngineMode) -> &'static str {
     match mode {
         EngineMode::Tun => "tun",
         EngineMode::Proxy => "proxy",
+        EngineMode::Packet => "packet",
     }
 }
 
@@ -222,6 +225,85 @@ const fn engine_install_flag(mode: EngineMode) -> &'static str {
     match mode {
         EngineMode::Tun => "--tun",
         EngineMode::Proxy => "--proxy",
+        EngineMode::Packet => "--packet",
+    }
+}
+
+const fn engine_requires_elevation(mode: EngineMode) -> bool {
+    matches!(mode, EngineMode::Tun | EngineMode::Packet)
+}
+
+/// Cleanly stops and unloads the Packet Mode kernel driver (WinDivert on Windows,
+/// NFQUEUE rules on Linux) on a best-effort basis so anti-cheat engines never see
+/// a lingering driver after pause, stop, uninstall, network reset, or mode switch.
+pub(crate) fn stop_packet_driver_best_effort() {
+    if let Err(err) = vdpi_packet::stop_packet_driver_service() {
+        tracing::warn!(
+            error = %redact_urls_in_text(&format!("{err:#}")),
+            "best-effort packet driver teardown reported an error"
+        );
+    }
+}
+
+fn evaluate_packet_driver_preflight(
+    status: &vdpi_packet::PacketDriverStatus,
+) -> Result<(), (ActionErrorCodeDto, String)> {
+    if !status.supported {
+        let reason = status
+            .message
+            .clone()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| {
+                "Packet Mode is not supported on this platform. Use TUN or Proxy mode instead."
+                    .to_string()
+            });
+        return Err((ActionErrorCodeDto::PacketUnsupported, reason));
+    }
+    if status.requires_driver_download {
+        if !status.installed {
+            let msg = status
+                .message
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| {
+                    "WinDivert packet driver is not installed. Download and install the packet driver first."
+                        .to_string()
+                });
+            return Err((ActionErrorCodeDto::PacketDriverMissing, msg));
+        }
+        if !status.verified {
+            let msg = status
+                .message
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| {
+                    "WinDivert packet driver failed SHA-256 verification. Remove and reinstall the packet driver."
+                        .to_string()
+                });
+            return Err((ActionErrorCodeDto::PacketDriverInvalid, msg));
+        }
+    }
+    Ok(())
+}
+
+fn check_packet_mode_preflight(engine: EngineMode) -> Result<(), (ActionErrorCodeDto, String)> {
+    if engine != EngineMode::Packet {
+        return Ok(());
+    }
+    let status = vdpi_packet::inspect_packet_driver_status(None);
+    evaluate_packet_driver_preflight(&status)
+}
+
+fn persist_user_packet_warning_accepted() {
+    let user_cfg_path = user_config_path();
+    let sys_cfg_path = system_config_path();
+    let fallback = (sys_cfg_path != user_cfg_path).then_some(sys_cfg_path.as_path());
+    if let Ok((_, mut file_cfg)) = load_seed_file_config(&user_cfg_path, fallback, false) {
+        if file_cfg.packet_warning_accepted != Some(true) {
+            file_cfg.schema_version = Some(CONFIG_SCHEMA_VERSION);
+            file_cfg.packet_warning_accepted = Some(true);
+            let _ = save_file_config_atomic(&user_cfg_path, &file_cfg);
+        }
     }
 }
 
@@ -343,7 +425,7 @@ fn engine_switch_needs_elevation(target: EngineMode) -> bool {
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        target == EngineMode::Tun || is_system_service_installed()
+        engine_requires_elevation(target) || is_system_service_installed()
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
@@ -361,7 +443,7 @@ fn install_needs_elevation_for_os(
     match os {
         "windows" => true,
         "macos" | "linux" => {
-            target == EngineMode::Tun || system_service_installed || unix_system_bin_exists
+            engine_requires_elevation(target) || system_service_installed || unix_system_bin_exists
         }
         _ => false,
     }
@@ -385,7 +467,7 @@ fn upgrade_needs_elevation_for_os(
     match os {
         "windows" => true,
         "macos" | "linux" => {
-            system_service_installed || engine == EngineMode::Tun || unix_system_bin_exists
+            system_service_installed || engine_requires_elevation(engine) || unix_system_bin_exists
         }
         _ => false,
     }
@@ -536,6 +618,7 @@ fn engine_from_windows_service_binary_path(binary_path: Option<&str>) -> Option<
         match token.as_str() {
             "--tun" => detected = Some(EngineMode::Tun),
             "--proxy" => detected = Some(EngineMode::Proxy),
+            "--packet" => detected = Some(EngineMode::Packet),
             _ => {}
         }
     }
@@ -718,6 +801,12 @@ where
 /// only when controlling a system-scoped service or cleaning up orphaned Linux
 /// TUN artifacts on pause.
 pub fn toggle_protection(connect: bool) -> ActionResultDto {
+    if connect {
+        let cfg = load_effective_runtime_config(is_system_service_installed());
+        if let Err((code, err)) = check_packet_mode_preflight(cfg.engine) {
+            return action_err_with_code(redact_message(&err), code);
+        }
+    }
     let elevated = service_control_needs_elevation(connect);
     let timeout = if elevated {
         SIDECAR_TOGGLE_ELEVATED_TIMEOUT_SECS
@@ -731,6 +820,9 @@ pub fn toggle_protection(connect: bool) -> ActionResultDto {
         }
         run_sidecar_cli(args, need_elev, timeout)
     });
+    if !connect && result.cancelled != Some(true) {
+        stop_packet_driver_best_effort();
+    }
     finish_windows_sidecar_mutation(&result, ran_elevated, !connect);
     result
 }
@@ -838,9 +930,22 @@ where
         Err((code, err)) => return action_err_with_code(redact_message(&err), code),
     };
 
+    if let Err((code, err)) = check_packet_mode_preflight(target) {
+        return action_err_with_code(redact_message(&err), code);
+    }
+
     if service_installed {
         let use_bundled_cli = wintun_plan == SwitchEngineWintunPreflight::ReadyViaBundledCli;
-        return match run_cli(&["engine", cli_mode], needs_elevation, use_bundled_cli) {
+        let outcome = if target == EngineMode::Packet {
+            run_cli(
+                &["engine", cli_mode, "--ack-packet-disclaimer"],
+                needs_elevation,
+                use_bundled_cli,
+            )
+        } else {
+            run_cli(&["engine", cli_mode], needs_elevation, use_bundled_cli)
+        };
+        return match outcome {
             SidecarOutcome::Ok(_) => {
                 let message = if service_state == ServiceState::Running {
                     format!("Switched engine to {label} mode and restarted background service.")
@@ -889,6 +994,9 @@ where
     };
     file_cfg.schema_version = Some(CONFIG_SCHEMA_VERSION);
     file_cfg.engine = Some(target);
+    if target == EngineMode::Packet {
+        file_cfg.packet_warning_accepted = Some(true);
+    }
 
     match save_file_config_atomic(user_cfg_path, &file_cfg) {
         Ok(()) => action_ok(
@@ -904,14 +1012,16 @@ where
     }
 }
 
-/// Switches the active transport engine (`TUN` or `Proxy`).
+/// Switches the active transport engine (`TUN`, `Proxy`, or `Packet`).
 ///
 /// When the target is `TUN` on Windows, verifies `wintun.dll` integrity before
 /// elevating or persisting (falling back to the portable bundle next to
 /// `vdpi-desktop.exe` and running the bundled `vdpi.exe` so it copies the
-/// verified DLL into `Program Files\vdpi\bin\` when needed). When the
-/// background service is installed, delegates to the `vdpi` CLI sidecar
-/// (`engine tun|proxy`). Otherwise persists atomically to `config.toml`.
+/// verified DLL into `Program Files\vdpi\bin\` when needed). When the target is
+/// `Packet`, verifies packet driver support/integrity first. When switching away
+/// from Packet Mode back to TUN/Proxy, cleanly unloads the packet driver service.
+/// When the background service is installed, delegates to the `vdpi` CLI sidecar
+/// (`engine tun|proxy|packet`). Otherwise persists atomically to `config.toml`.
 pub fn switch_engine(engine: EngineModeDto) -> ActionResultDto {
     let target = engine_mode_from_dto(engine);
     let user_cfg_path = user_config_path();
@@ -937,6 +1047,9 @@ pub fn switch_engine(engine: EngineModeDto) -> ActionResultDto {
             }
         },
     );
+    if target != EngineMode::Packet && result.cancelled != Some(true) {
+        stop_packet_driver_best_effort();
+    }
     finish_windows_sidecar_mutation(&result, ran_elevated, false);
     result
 }
@@ -1144,6 +1257,181 @@ pub fn save_dns_and_rules(update: DnsConfigUpdateDto) -> ActionResultDto {
     );
     finish_windows_sidecar_mutation(&result, ran_elevated, false);
     result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn save_lan_share_with<FDetect, FApplySystem>(
+    update: LanShareUpdateDto,
+    primary_config_path: &Path,
+    fallback_config_path: Option<&Path>,
+    use_system_config: bool,
+    default_engine: EngineMode,
+    detect_service: FDetect,
+    apply_system_config: FApplySystem,
+) -> ActionResultDto
+where
+    FDetect: FnOnce() -> ServiceState,
+    FApplySystem: FnOnce(&FileConfig, bool, bool) -> SidecarOutcome,
+{
+    let service_state = detect_service();
+    let service_installed = service_state != ServiceState::NotInstalled;
+    let service_running = service_state == ServiceState::Running;
+
+    let (seeded_from_primary, mut file_cfg) =
+        match load_seed_file_config(primary_config_path, fallback_config_path, use_system_config) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                return action_err(
+                    format_config_persistence_error("Failed to load existing configuration", &err),
+                    None,
+                );
+            }
+        };
+
+    let mut prev_runtime = RuntimeConfig {
+        engine: default_engine,
+        ..RuntimeConfig::default()
+    };
+    file_cfg.apply_to_runtime(&mut prev_runtime);
+    let prev_enabled = file_cfg.lan_share.unwrap_or(prev_runtime.lan_share);
+    let changed = prev_enabled != update.enabled;
+
+    file_cfg.schema_version = Some(CONFIG_SCHEMA_VERSION);
+    file_cfg.engine.get_or_insert(default_engine);
+    file_cfg.lan_share = Some(update.enabled);
+
+    if !changed && seeded_from_primary {
+        return action_ok("LAN Share settings are already up to date.", Some(false));
+    }
+
+    let state_word = if update.enabled {
+        "enabled"
+    } else {
+        "disabled"
+    };
+
+    if service_installed && (use_system_config || service_running) {
+        return match apply_system_config(&file_cfg, use_system_config, service_running) {
+            SidecarOutcome::Ok(_) => {
+                let message = if service_running {
+                    format!("LAN Share {state_word} and restarted background service.")
+                } else {
+                    format!("LAN Share {state_word}.")
+                };
+                action_ok(message, Some(false))
+            }
+            SidecarOutcome::SavedNeedsRestart(msg) => {
+                let detail = redact_message(&msg);
+                let message = if detail.is_empty() {
+                    format!(
+                        "LAN Share {state_word}, but failed to restart the background service. Restart protection to apply changes."
+                    )
+                } else {
+                    format!(
+                        "LAN Share {state_word}, but failed to restart the background service: {detail}"
+                    )
+                };
+                action_ok(message, Some(true))
+            }
+            SidecarOutcome::Cancelled => action_cancelled(),
+            SidecarOutcome::Err(err) => action_err(
+                format!(
+                    "Failed to save LAN Share settings: {}",
+                    redact_message(&err)
+                ),
+                None,
+            ),
+        };
+    }
+
+    if let Err(err) = save_file_config_atomic(primary_config_path, &file_cfg) {
+        return action_err(
+            format_config_persistence_error("Failed to save LAN Share settings", &err),
+            None,
+        );
+    }
+
+    let needs_restart = service_running && changed;
+    let message = if needs_restart {
+        format!("LAN Share {state_word}. Restart protection to apply changes.")
+    } else {
+        format!("LAN Share {state_word}.")
+    };
+
+    action_ok(message, Some(needs_restart))
+}
+
+/// Saves the opt-in LAN Share (`lan_share`) setting atomically via the sidecar
+/// when a system service is installed (or a user service is running) or directly
+/// to the user `config.toml`.
+pub fn save_lan_share(update: LanShareUpdateDto) -> ActionResultDto {
+    let use_system = is_system_service_installed();
+    let default_engine = default_engine_for_service_mode(use_system);
+    let sys_path = system_config_path();
+    let user_path = user_config_path();
+    let (primary, fallback) = if use_system {
+        (sys_path.as_path(), None)
+    } else {
+        let fb = (sys_path != user_path).then_some(sys_path.as_path());
+        (user_path.as_path(), fb)
+    };
+    let mut ran_elevated = false;
+    let result = save_lan_share_with(
+        update,
+        primary,
+        fallback,
+        use_system,
+        default_engine,
+        detect_service_state,
+        |cfg, elevate, restart| {
+            if elevate {
+                ran_elevated = true;
+            }
+            sidecar::apply_config_via_temp_file(cfg, elevate, restart)
+        },
+    );
+    finish_windows_sidecar_mutation(&result, ran_elevated, false);
+    result
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn packet_driver_sidecar_result(
+    outcome: SidecarOutcome,
+    ok_message: &str,
+    err_prefix: &str,
+) -> ActionResultDto {
+    match outcome {
+        SidecarOutcome::Ok(_) => action_ok(ok_message, Some(true)),
+        SidecarOutcome::SavedNeedsRestart(_) => action_ok(ok_message, Some(true)),
+        SidecarOutcome::Cancelled => action_cancelled(),
+        SidecarOutcome::Err(detail) => action_err(format!("{err_prefix}: {detail}"), Some(true)),
+    }
+}
+
+/// Cleanly stops and unloads the Packet Mode driver/rules and removes any
+/// downloaded WinDivert driver files from disk.
+pub fn remove_packet_driver() -> ActionResultDto {
+    #[cfg(target_os = "windows")]
+    if !vdpi::platform::windows_service::is_elevated() {
+        let outcome = sidecar::run_vdpi_cli_elevated(&["packet-driver", "remove"], 60);
+        return packet_driver_sidecar_result(
+            outcome,
+            "Packet driver stopped, unloaded, and removed from disk.",
+            "Failed to remove packet driver",
+        );
+    }
+
+    stop_packet_driver_best_effort();
+    match vdpi_packet::remove_packet_driver(None) {
+        Ok(()) => action_ok(
+            "Packet driver stopped, unloaded, and removed from disk.",
+            Some(false),
+        ),
+        Err(err) => action_err(
+            format_config_persistence_error("Failed to remove packet driver", &err),
+            None,
+        ),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1391,9 +1679,14 @@ where
     FRun: FnOnce(&[&str], bool) -> SidecarOutcome,
 {
     let flag = engine_install_flag(engine);
-    let outcome = match seed_config_path {
-        Some(cfg_path) => run_cli(&["--config", cfg_path, "install", flag], needs_elevation),
-        None => run_cli(&["install", flag], needs_elevation),
+    let outcome = match (seed_config_path, engine == EngineMode::Packet) {
+        (Some(cfg_path), true) => run_cli(
+            &["--config", cfg_path, "install", flag, "--ack-packet-disclaimer"],
+            needs_elevation,
+        ),
+        (None, true) => run_cli(&["install", flag, "--ack-packet-disclaimer"], needs_elevation),
+        (Some(cfg_path), false) => run_cli(&["--config", cfg_path, "install", flag], needs_elevation),
+        (None, false) => run_cli(&["install", flag], needs_elevation),
     };
     match outcome {
         SidecarOutcome::Ok(_) => action_ok(
@@ -1484,7 +1777,11 @@ pub fn install_background_service(engine: Option<EngineModeDto>) -> ActionResult
     let use_system = is_system_service_installed();
     let cfg = load_effective_runtime_config(use_system);
     let target_engine = engine.map(engine_mode_from_dto).unwrap_or(cfg.engine);
-    let wintun_preflight = check_windows_tun_wintun_preflight(target_engine, false);
+    let wintun_preflight = check_windows_tun_wintun_preflight(target_engine, false)
+        .and_then(|()| check_packet_mode_preflight(target_engine));
+    if target_engine == EngineMode::Packet && wintun_preflight.is_ok() {
+        persist_user_packet_warning_accepted();
+    }
     let installed_binary_present = installed_binary_exists_on_disk();
     let disk_installed_version = detect_installed_info().and_then(|info| info.installed_version);
     let installed_version = effective_installed_version_for_guard(
@@ -1600,7 +1897,8 @@ pub fn upgrade_background_service() -> ActionResultDto {
     let service_installed = service_state != ServiceState::NotInstalled;
     let use_system = is_system_service_installed();
     let cfg = load_effective_runtime_config(use_system);
-    let wintun_preflight = check_windows_tun_wintun_preflight(cfg.engine, false);
+    let wintun_preflight = check_windows_tun_wintun_preflight(cfg.engine, false)
+        .and_then(|()| check_packet_mode_preflight(cfg.engine));
     let installed_binary_present = installed_binary_exists_on_disk();
     let disk_installed_version = detect_installed_info().and_then(|info| info.installed_version);
     let installed_version = effective_installed_version_for_guard(
@@ -1672,13 +1970,33 @@ where
     }
 
     let flag = engine_install_flag(effective_engine);
+    let is_packet = effective_engine == EngineMode::Packet;
     let outcome = if !service_installed {
-        match seed_config_path {
-            Some(cfg_path) => run_cli(&["--config", cfg_path, "install", flag], needs_elevation),
-            None => run_cli(&["install", flag], needs_elevation),
+        match (seed_config_path, is_packet) {
+            (Some(cfg_path), true) => run_cli(
+                &["--config", cfg_path, "install", flag, "--ack-packet-disclaimer"],
+                needs_elevation,
+            ),
+            (None, true) => run_cli(&["install", flag, "--ack-packet-disclaimer"], needs_elevation),
+            (Some(cfg_path), false) => {
+                run_cli(&["--config", cfg_path, "install", flag], needs_elevation)
+            }
+            (None, false) => run_cli(&["install", flag], needs_elevation),
         }
     } else if explicit_engine.is_some() {
-        run_cli(&["install", "--upgrade", flag], needs_elevation)
+        if is_packet {
+            run_cli(
+                &["install", "--upgrade", flag, "--ack-packet-disclaimer"],
+                needs_elevation,
+            )
+        } else {
+            run_cli(&["install", "--upgrade", flag], needs_elevation)
+        }
+    } else if is_packet {
+        run_cli(
+            &["install", "--upgrade", "--ack-packet-disclaimer"],
+            needs_elevation,
+        )
     } else {
         run_cli(&["install", "--upgrade"], needs_elevation)
     };
@@ -1737,7 +2055,11 @@ pub fn repair_background_service(engine: Option<EngineModeDto>) -> ActionResultD
     let cfg = load_effective_runtime_config(use_system);
     let explicit_engine = engine.map(engine_mode_from_dto);
     let effective_engine = explicit_engine.unwrap_or(cfg.engine);
-    let wintun_preflight = check_windows_tun_wintun_preflight(effective_engine, false);
+    let wintun_preflight = check_windows_tun_wintun_preflight(effective_engine, false)
+        .and_then(|()| check_packet_mode_preflight(effective_engine));
+    if effective_engine == EngineMode::Packet && wintun_preflight.is_ok() {
+        persist_user_packet_warning_accepted();
+    }
     let installed_binary_present = installed_binary_exists_on_disk();
     let disk_installed_version = detect_installed_info().and_then(|info| info.installed_version);
     let installed_version = effective_installed_version_for_guard(
@@ -1821,6 +2143,14 @@ pub fn start_temporary_session(
         return action_err_with_code(redact_message(&err), code);
     }
 
+    if let Err((code, err)) = check_packet_mode_preflight(target_engine) {
+        return action_err_with_code(redact_message(&err), code);
+    }
+
+    if target_engine == EngineMode::Packet {
+        persist_user_packet_warning_accepted();
+    }
+
     // Stop any previous temporary session cleanly before launching a new one.
     if state.temporary_session_active() {
         let _ = stop_temporary_session(state);
@@ -1868,12 +2198,15 @@ pub fn start_temporary_session(
         "--parent-pid",
         &parent_pid_str,
     ];
+    if target_engine == EngineMode::Packet {
+        args.push("--ack-packet-disclaimer");
+    }
     if user_cfg.is_file() {
         args.push("--config");
         args.push(&user_cfg_str);
     }
 
-    let needs_elevation = target_engine == EngineMode::Tun;
+    let needs_elevation = engine_requires_elevation(target_engine);
     match sidecar::spawn_bundled_vdpi_session(&args, needs_elevation) {
         sidecar::SpawnSessionOutcome::Started(child) => {
             state.set_temporary_session(Some(crate::state::TemporarySessionHandle {
@@ -1903,6 +2236,9 @@ pub fn start_temporary_session(
 /// elevation prompt.
 pub fn stop_temporary_session(state: &crate::state::DesktopAppState) -> ActionResultDto {
     let Some(mut handle) = state.take_temporary_session() else {
+        if vdpi_packet::inspect_packet_driver_status(None).driver_active {
+            stop_packet_driver_best_effort();
+        }
         return action_ok("No temporary session is running.", Some(false));
     };
 
@@ -1935,6 +2271,9 @@ pub fn stop_temporary_session(state: &crate::state::DesktopAppState) -> ActionRe
 
     let _ = fs::remove_file(&handle.stop_file);
 
+    // Always cleanly unload WinDivert / NFQUEUE rules when stopping a temporary session.
+    stop_packet_driver_best_effort();
+
     #[cfg(target_os = "windows")]
     if handle.engine == EngineMode::Proxy {
         let _ = vdpi::platform::windows::clear_all_windows_proxies();
@@ -1961,6 +2300,9 @@ pub fn uninstall_background_service() -> ActionResultDto {
         }
         run_sidecar_cli(args, need_elev, SIDECAR_UNINSTALL_TIMEOUT_SECS)
     });
+    if result.cancelled != Some(true) {
+        stop_packet_driver_best_effort();
+    }
     finish_windows_sidecar_mutation(&result, ran_elevated, true);
     result
 }
@@ -2997,6 +3339,7 @@ pub fn try_run_internal_network_reset_cli() -> Option<i32> {
         }
     };
 
+    stop_packet_driver_best_effort();
     let report = vdpi::platform::reset_network_defaults(vdpi::platform::ResetScope::Full);
     let json_bytes = match serde_json::to_vec(&report) {
         Ok(bytes) => bytes,
@@ -3102,10 +3445,14 @@ where
 /// `ResetScope::UserOnly` recovery if elevation is unavailable. Works even if `vdpi.exe`
 /// and `wintun.dll` were quarantined or deleted by antivirus.
 pub fn reset_network_settings() -> ActionResultDto {
-    reset_network_settings_with(
+    let result = reset_network_settings_with(
         || sidecar::run_self_elevated_reset_network(SIDECAR_NETWORK_RESET_TIMEOUT_SECS),
         || vdpi::platform::reset_network_defaults(vdpi::platform::ResetScope::UserOnly),
-    )
+    );
+    if result.cancelled != Some(true) {
+        stop_packet_driver_best_effort();
+    }
+    result
 }
 
 #[cfg(test)]
@@ -5371,5 +5718,123 @@ mod tests {
         assert!(!errored.ok);
         assert_eq!(errored.cancelled, None);
         assert!(!errored.message.contains("token"));
+    }
+
+    #[test]
+    fn packet_mode_helpers_preflight_and_install_flags_work() {
+        assert_eq!(engine_mode_from_dto(EngineModeDto::Packet), EngineMode::Packet);
+        assert_eq!(engine_display_name(EngineMode::Packet), "Packet");
+        assert_eq!(engine_cli_arg(EngineMode::Packet), "packet");
+        assert_eq!(engine_install_flag(EngineMode::Packet), "--packet");
+        assert!(engine_requires_elevation(EngineMode::Packet));
+        assert!(engine_requires_elevation(EngineMode::Tun));
+        assert!(!engine_requires_elevation(EngineMode::Proxy));
+        assert!(install_needs_elevation_for_os("linux", EngineMode::Packet, false, false));
+        assert!(upgrade_needs_elevation_for_os("linux", EngineMode::Packet, false, false));
+
+        assert_eq!(
+            default_engine_for_windows_service_binary_path(
+                true,
+                Some(r#""C:\Program Files\vdpi\bin\vdpi.exe" --service --packet --quiet"#),
+            ),
+            EngineMode::Packet
+        );
+
+        let unsupported = vdpi_packet::PacketDriverStatus {
+            supported: false,
+            backend: "unsupported".to_string(),
+            requires_driver_download: false,
+            installed: false,
+            verified: false,
+            driver_active: false,
+            anticheat_warning: false,
+            version: "2.2.2-A".to_string(),
+            install_dir: None,
+            message: Some("Not supported on macOS".to_string()),
+        };
+        let err_unsup = evaluate_packet_driver_preflight(&unsupported).unwrap_err();
+        assert_eq!(err_unsup.0, ActionErrorCodeDto::PacketUnsupported);
+
+        let missing = vdpi_packet::PacketDriverStatus {
+            supported: true,
+            backend: "windivert".to_string(),
+            requires_driver_download: true,
+            installed: false,
+            verified: false,
+            driver_active: false,
+            anticheat_warning: true,
+            version: "2.2.2-A".to_string(),
+            install_dir: None,
+            message: None,
+        };
+        let err_missing = evaluate_packet_driver_preflight(&missing).unwrap_err();
+        assert_eq!(err_missing.0, ActionErrorCodeDto::PacketDriverMissing);
+
+        let invalid = vdpi_packet::PacketDriverStatus {
+            installed: true,
+            verified: false,
+            ..missing.clone()
+        };
+        let err_invalid = evaluate_packet_driver_preflight(&invalid).unwrap_err();
+        assert_eq!(err_invalid.0, ActionErrorCodeDto::PacketDriverInvalid);
+
+        let ready = vdpi_packet::PacketDriverStatus {
+            installed: true,
+            verified: true,
+            ..missing
+        };
+        assert!(evaluate_packet_driver_preflight(&ready).is_ok());
+
+        let install_res = install_background_service_with(
+            EngineMode::Packet,
+            true,
+            None,
+            |args, elevated| {
+                assert_eq!(args, &["install", "--packet", "--ack-packet-disclaimer"]);
+                assert!(elevated);
+                SidecarOutcome::Ok(String::new())
+            },
+        );
+        assert!(install_res.ok);
+        assert!(install_res.message.contains("Packet"));
+    }
+
+    #[test]
+    fn save_lan_share_persists_user_config_and_delegates_when_service_installed() {
+        let dir = TempDirGuard::new("save-lan-share");
+        let cfg_path = dir.config_path();
+
+        let res = save_lan_share_with(
+            LanShareUpdateDto { enabled: true },
+            &cfg_path,
+            None,
+            false,
+            EngineMode::Tun,
+            || ServiceState::NotInstalled,
+            |_, _, _| unreachable!("service not installed"),
+        );
+        assert!(res.ok, "unexpected error: {}", res.message);
+        let (_, reloaded) = load_file_config(Some(&cfg_path), false).expect("reload config");
+        assert_eq!(reloaded.lan_share, Some(true));
+
+        let applied = Cell::new(false);
+        let res_svc = save_lan_share_with(
+            LanShareUpdateDto { enabled: false },
+            &cfg_path,
+            None,
+            true,
+            EngineMode::Tun,
+            || ServiceState::Running,
+            |cfg, elevate, restart| {
+                applied.set(true);
+                assert_eq!(cfg.lan_share, Some(false));
+                assert!(elevate);
+                assert!(restart);
+                SidecarOutcome::Ok(String::new())
+            },
+        );
+        assert!(applied.get());
+        assert!(res_svc.ok);
+        assert!(res_svc.message.contains("restarted"));
     }
 }

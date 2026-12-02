@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "core/engine",
     "core/tun",
+    "core/packet",
     "core",
     "android/native",
     "ios/native",
@@ -10,7 +11,7 @@ members = [
 default-members = ["core"]
 
 [workspace.package]
-version = "0.6.6"
+version = "0.7.0"
 edition = "2021"
 authors = ["Vuln-Inc"]
 license = "MIT"
@@ -18,8 +19,9 @@ repository = "https://github.com/Vuln-Inc/vdpi"
 homepage = "https://github.com/Vuln-Inc/vdpi"
 
 [workspace.dependencies]
-vdpi-core = { version = "0.6.6", path = "core/engine" }
-vdpi-tun = { version = "0.6.6", path = "core/tun" }
+vdpi-core = { version = "0.7.0", path = "core/engine" }
+vdpi-tun = { version = "0.7.0", path = "core/tun" }
+vdpi-packet = { version = "0.7.0", path = "core/packet" }
 
 [profile.release]
 opt-level = 3

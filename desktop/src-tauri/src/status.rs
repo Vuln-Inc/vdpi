@@ -20,13 +20,30 @@ use vdpi_core::config::{EngineMode, RuntimeConfig, VpnCoexistence};
 use vdpi_core::dns;
 
 use crate::models::{
-    CliVersionRelationDto, DesktopSettingsPayloadDto, DesktopStatusSnapshotDto, GuiPreferencesDto,
-    LiveTelemetryDto, ServiceStateDto, WintunStatusDto,
+    CliVersionRelationDto, DesktopSettingsPayloadDto, DesktopStatusSnapshotDto, EngineModeDto,
+    GuiPreferencesDto, LanShareStatusDto, LiveTelemetryDto, PacketDriverStatusDto,
+    ServiceStateDto, WintunStatusDto,
 };
 use crate::state::{
-    engine_mode_from_dto, engine_mode_to_dto, service_state_to_dto, split_tunnel_mode_to_dto,
-    vpn_coexistence_to_dto, BinaryFileMetadata, DesktopAppState, StaticProbeEntry,
+    service_state_to_dto, split_tunnel_mode_to_dto, vpn_coexistence_to_dto, BinaryFileMetadata,
+    DesktopAppState, StaticProbeEntry,
 };
+
+const fn map_engine_mode_to_dto(mode: EngineMode) -> EngineModeDto {
+    match mode {
+        EngineMode::Tun => EngineModeDto::Tun,
+        EngineMode::Proxy => EngineModeDto::Proxy,
+        EngineMode::Packet => EngineModeDto::Packet,
+    }
+}
+
+const fn map_engine_mode_from_dto(mode: EngineModeDto) -> EngineMode {
+    match mode {
+        EngineModeDto::Tun => EngineMode::Tun,
+        EngineModeDto::Proxy => EngineMode::Proxy,
+        EngineModeDto::Packet => EngineMode::Packet,
+    }
+}
 
 #[cfg(any(target_os = "windows", test))]
 const WINTUN_MISSING_MESSAGE: &str = "wintun.dll is missing - reinstall vdpi Desktop, extract all files from the zip, or check Windows Defender quarantine.";
@@ -692,10 +709,10 @@ where
 {
     if service_installed {
         let service_existing = snapshot_existing_wintun_metadata(service_candidates);
-        // When the service is installed in Proxy mode and no service `wintun.dll`
+        // When the service is installed in Proxy or Packet mode and no service `wintun.dll`
         // exists on disk yet, fall back to checking the portable/app bundle's
-        // `wintun.dll` so the UI allows switching `Proxy -> TUN`.
-        if configured_engine == EngineMode::Proxy && service_existing.is_empty() {
+        // `wintun.dll` so the UI allows switching back to TUN.
+        if configured_engine != EngineMode::Tun && service_existing.is_empty() {
             let (bundle_primaries, bundle_candidates) = collect_bundle();
             return evaluate_wintun_candidates_cached_with_primaries(
                 state,
@@ -847,12 +864,16 @@ fn infer_engine_from_windows_service_bin_path(binary_path: &str) -> Option<Engin
             detected = Some(EngineMode::Tun);
         } else if arg.eq_ignore_ascii_case("--proxy") {
             detected = Some(EngineMode::Proxy);
+        } else if arg.eq_ignore_ascii_case("--packet") {
+            detected = Some(EngineMode::Packet);
         } else if arg.len() > 9 && arg[..9].eq_ignore_ascii_case("--engine=") {
             let val = &arg[9..];
             if val.eq_ignore_ascii_case("tun") {
                 detected = Some(EngineMode::Tun);
             } else if val.eq_ignore_ascii_case("proxy") {
                 detected = Some(EngineMode::Proxy);
+            } else if val.eq_ignore_ascii_case("packet") {
+                detected = Some(EngineMode::Packet);
             }
         } else if arg.eq_ignore_ascii_case("--engine") {
             if let Some(val) = args.get(i + 1) {
@@ -860,6 +881,8 @@ fn infer_engine_from_windows_service_bin_path(binary_path: &str) -> Option<Engin
                     detected = Some(EngineMode::Tun);
                 } else if val.eq_ignore_ascii_case("proxy") {
                     detected = Some(EngineMode::Proxy);
+                } else if val.eq_ignore_ascii_case("packet") {
+                    detected = Some(EngineMode::Packet);
                 }
                 i += 1;
             }
@@ -1209,7 +1232,7 @@ fn build_fast_probe_candidates(
     //    health ports (`18089`, `18090`, `18091`, `28089`).
     let loopback_v4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
     match cfg.engine {
-        EngineMode::Tun => {
+        EngineMode::Tun | EngineMode::Packet => {
             for port in TUN_HEALTH_FALLBACK_PORTS {
                 push_fast_probe_candidate(&mut seen, &mut out, loopback_v4, port, None);
             }
@@ -1410,7 +1433,7 @@ fn probe_live_engine_for_snapshot(
     let probe_cfg = if !force_full_refresh {
         if let Some(ref entry) = cached_static {
             let mut runtime = default_cfg.clone();
-            runtime.engine = engine_mode_from_dto(entry.configured_engine);
+            runtime.engine = map_engine_mode_from_dto(entry.configured_engine);
             if let Some(target) = load_cached_probe_target(&entry.config_path) {
                 runtime.addr = target.addr;
                 runtime.port = target.port;
@@ -1828,10 +1851,66 @@ where
         None
     } else if let Some(live) = live_status {
         // When a live daemon responded to `/vdpi-health`, its reported `vpn_conflict`
-        // is authoritative — skip redundant local VPN interface/route detection.
+        // is authoritative - skip redundant local VPN interface/route detection.
         live.vpn_conflict.clone()
     } else {
         detect(None)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedExtraProbes {
+    cached_at: Instant,
+    packet_driver: PacketDriverStatusDto,
+    lan_share: LanShareStatusDto,
+}
+
+fn extra_probe_cache() -> &'static Mutex<Option<CachedExtraProbes>> {
+    static CACHE: OnceLock<Mutex<Option<CachedExtraProbes>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn store_cached_extra_probes(
+    cached_at: Instant,
+    packet_driver: PacketDriverStatusDto,
+    lan_share: LanShareStatusDto,
+) {
+    let mut guard = extra_probe_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = Some(CachedExtraProbes {
+        cached_at,
+        packet_driver,
+        lan_share,
+    });
+}
+
+fn load_cached_extra_probes(
+    cached_at: Instant,
+) -> Option<(PacketDriverStatusDto, LanShareStatusDto)> {
+    let guard = extra_probe_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .as_ref()
+        .filter(|entry| entry.cached_at == cached_at)
+        .map(|entry| (entry.packet_driver.clone(), entry.lan_share.clone()))
+}
+
+/// Probes the current Packet Mode driver/backend status without mutating system state.
+pub fn probe_packet_driver_status() -> PacketDriverStatusDto {
+    PacketDriverStatusDto::from(vdpi_packet::inspect_packet_driver_status(None))
+}
+
+fn build_lan_share_status(file_cfg: &FileConfig, runtime: &RuntimeConfig) -> LanShareStatusDto {
+    let enabled = file_cfg.lan_share.unwrap_or(runtime.lan_share);
+    let lan_ip = vdpi::lan_share::detect_primary_lan_ipv4().map(|ip| ip.to_string());
+    LanShareStatusDto {
+        enabled,
+        lan_ip,
+        http_port: runtime.port,
+        socks_port: runtime.socks_port,
+        dns_port: runtime.dns_port,
     }
 }
 
@@ -1867,6 +1946,9 @@ fn collect_static_probe_entry(
     let (can_install_from_bundle, bundled_engine_version) = resolve_bundled_engine_cached(state);
     let running_from_readonly_dmg = detect_running_from_readonly_dmg();
     let wintun = probe_wintun_status_cached(state, configured_engine, service_state);
+    let packet_driver = probe_packet_driver_status();
+    let lan_share = build_lan_share_status(&loaded.config, &runtime);
+    store_cached_extra_probes(now, packet_driver, lan_share);
     let tray_supported = crate::tray::is_tray_host_available();
     let logs_dir = default_logs_dir_for_service_mode(system_service_installed)
         .display()
@@ -1890,7 +1972,7 @@ fn collect_static_probe_entry(
         split_tunnel_mode: split_tunnel_mode_to_dto(runtime.split_tunnel.mode),
         split_tunnel_count: runtime.split_tunnel.apps.len(),
         config_warning: loaded.warning,
-        configured_engine: engine_mode_to_dto(configured_engine),
+        configured_engine: map_engine_mode_to_dto(configured_engine),
         service_state: service_state_to_dto(service_state),
         vpn_conflict,
         fallback_dns,
@@ -1922,7 +2004,7 @@ fn map_live_telemetry(
 
     LiveTelemetryDto {
         running: true,
-        engine: engine_mode_to_dto(live.engine),
+        engine: map_engine_mode_to_dto(live.engine),
         addr: live.addr.to_string(),
         port: live.port,
         socks_port: live.socks_port,
@@ -2039,7 +2121,7 @@ where
         .and_then(|s| s.live.as_ref())
         .map(|l| l.engine);
     let curr_live_version = live_status.as_ref().and_then(|l| l.version.as_deref());
-    let curr_live_engine = live_status.as_ref().map(|l| engine_mode_to_dto(l.engine));
+    let curr_live_engine = live_status.as_ref().map(|l| map_engine_mode_to_dto(l.engine));
     let both_live = prev_live_present == Some(true) && live_status.is_some();
     let live_presence_flipped =
         prev_live_present.is_some_and(|was_live| was_live != live_status.is_some());
@@ -2110,6 +2192,21 @@ where
     let temporary_session = state.temporary_session_active()
         && static_entry.service_state == ServiceStateDto::NotInstalled;
 
+    let (packet_driver, lan_share) =
+        load_cached_extra_probes(static_entry.cached_at).unwrap_or_else(|| {
+            let default_rt = RuntimeConfig::default();
+            (
+                probe_packet_driver_status(),
+                LanShareStatusDto {
+                    enabled: false,
+                    lan_ip: None,
+                    http_port: default_rt.port,
+                    socks_port: default_rt.socks_port,
+                    dns_port: default_rt.dns_port,
+                },
+            )
+        });
+
     let snapshot = Arc::new(DesktopStatusSnapshotDto {
         snapshot_seq: state.next_snapshot_seq(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -2120,6 +2217,8 @@ where
         live,
         vpn_conflict,
         wintun: static_entry.wintun,
+        packet_driver,
+        lan_share,
         split_tunnel_mode: static_entry.split_tunnel_mode,
         split_tunnel_count: static_entry.split_tunnel_count,
         config_path: static_entry.config_path,
@@ -2253,7 +2352,7 @@ fn build_settings_payload_from_config(
     let effective_doh = dns::is_effective_doh_target(&dns_addr, runtime.enable_doh);
 
     DesktopSettingsPayloadDto {
-        engine: engine_mode_to_dto(runtime.engine),
+        engine: map_engine_mode_to_dto(runtime.engine),
         dns_addr,
         dns_display,
         dns_is_custom_url,
@@ -4168,7 +4267,7 @@ mod tests {
         let mut live_with_vpn = sample_live_status(Some("1.1.1.1"), Some(true));
         live_with_vpn.vpn_conflict = Some("Mullvad".to_string());
 
-        // When live_status is Some, never invoke local VPN detection — even when live.vpn_conflict is None.
+        // When live_status is Some, never invoke local VPN detection - even when live.vpn_conflict is None.
         assert_eq!(
             resolve_static_vpn_conflict_with(VpnCoexistence::AutoYield, Some(&live_clear), |_| {
                 detect_calls.fetch_add(1, Ordering::SeqCst);

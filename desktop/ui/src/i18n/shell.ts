@@ -31,11 +31,14 @@ const en = {
   statusWintunMissingTitle: "wintun.dll missing",
   statusProxyActive: "Proxy · :{port}",
   statusTunActive: "TUN · Active",
+  statusPacketActive: "Packet · Active",
+  statusPacketDriverMissingTitle: "WinDivert driver not downloaded",
   statusPausedVpn: "Paused (VPN)",
   statusYieldedVpnTitle: "Yielded to VPN ({vpn})",
   statusVpnConflictTitle: "VPN conflict detected ({vpn})",
   statusProtectedProxyTitle: "Protected via local proxy on port {port}",
   statusProtectedTunTitle: "Protected via TUN adapter",
+  statusProtectedPacketTitle: "Protected via Packet Mode (WinDivert / NFQUEUE)",
   statusStarting: "Starting...",
   statusStartingTitle: "Starting protection service",
   trayUnavailable: "Tray unavailable",
@@ -112,6 +115,38 @@ const en = {
     "wintun.dll is missing. Restore the Wintun driver before starting TUN mode.",
   installWintunInvalid:
     "wintun.dll failed SHA-256 verification (corrupted or unexpected file). Re-extract wintun.dll from the official vdpi release archive or switch to Proxy Mode.",
+  errorPacketDriverMissing:
+    "WinDivert driver is missing. Download and verify it in Installation before starting Packet Mode, or switch to TUN or Proxy.",
+  errorPacketDriverInvalid:
+    "WinDivert driver failed SHA-256 verification. Remove and re-download the official driver in Installation, or switch to TUN or Proxy.",
+  errorPacketUnsupported:
+    "Packet Mode is not supported on this platform. Use TUN or Proxy instead.",
+  packetDriverDownloadSuccess:
+    "WinDivert driver downloaded and SHA-256 verified.",
+  packetDriverDownloadCancelled: "WinDivert driver download cancelled.",
+  packetDriverDownloadFailed:
+    "Failed to download or verify WinDivert driver.",
+  packetDriverRemoveSuccess:
+    "WinDivert driver unloaded and removed from disk.",
+  packetDriverRemoveCancelled: "WinDivert driver removal cancelled.",
+  packetDriverRemoveFailed: "Failed to remove WinDivert driver.",
+
+  // ServiceOperation labels
+  opInstalling: "Installing service...",
+  opUpgrading: "Updating engine...",
+  opRepairing: "Repairing service...",
+  opUninstalling: "Uninstalling service...",
+  opResuming: "Starting protection...",
+  opPausing: "Pausing protection...",
+  opSwitchingEngine: "Switching engine...",
+  opSavingConfig: "Saving configuration...",
+  opResettingNetwork: "Resetting network...",
+  opStartingSession: "Starting temporary session...",
+  opStoppingSession: "Stopping temporary session...",
+  opUpdatingApp: "Updating desktop app...",
+  opDownloadingPacketDriver: "Downloading WinDivert driver...",
+  opRemovingPacketDriver: "Removing WinDivert driver...",
+  opProbing: "Running ISP Auto-Probe...",
   upgradeCancelled: "Engine update cancelled.",
   upgradeFailed: "Failed to update background service.",
   upgradeNeedsRestart:
@@ -243,11 +278,14 @@ const tr: ShellDict = {
   statusWintunMissingTitle: "wintun.dll eksik",
   statusProxyActive: "Proxy · :{port}",
   statusTunActive: "TUN · Etkin",
+  statusPacketActive: "Paket · Etkin",
+  statusPacketDriverMissingTitle: "WinDivert sürücüsü indirilmedi",
   statusPausedVpn: "Duraklatıldı (VPN)",
   statusYieldedVpnTitle: "VPN'e öncelik verildi ({vpn})",
   statusVpnConflictTitle: "VPN çakışması algılandı ({vpn})",
   statusProtectedProxyTitle: "{port} portundaki yerel proxy ile korunuyor",
   statusProtectedTunTitle: "TUN bağdaştırıcısı ile korunuyor",
+  statusProtectedPacketTitle: "Paket Modu ile korunuyor (WinDivert / NFQUEUE)",
   statusStarting: "Başlatılıyor...",
   statusStartingTitle: "Koruma servisi başlatılıyor",
   trayUnavailable: "Tepsi kullanılamıyor",
@@ -325,6 +363,38 @@ const tr: ShellDict = {
     "wintun.dll eksik. TUN modunu başlatmadan önce Wintun sürücüsünü geri yükleyin.",
   installWintunInvalid:
     "wintun.dll SHA-256 doğrulamasından geçemedi (bozuk veya beklenmeyen dosya). wintun.dll dosyasını resmi vdpi sürüm arşivinden yeniden çıkarın veya Proxy Moduna geçin.",
+  errorPacketDriverMissing:
+    "WinDivert sürücüsü eksik. Paket Modunu başlatmadan önce Kurulum sekmesinden sürücüyü indirip doğrulayın veya TUN ya da Proxy moduna geçin.",
+  errorPacketDriverInvalid:
+    "WinDivert sürücüsü SHA-256 doğrulamasından geçemedi. Kurulum sekmesinden resmi sürücüyü kaldırıp yeniden indirin veya TUN ya da Proxy moduna geçin.",
+  errorPacketUnsupported:
+    "Paket Modu bu platformda desteklenmiyor. Bunun yerine TUN veya Proxy kullanın.",
+  packetDriverDownloadSuccess:
+    "WinDivert sürücüsü indirildi ve SHA-256 doğrulandı.",
+  packetDriverDownloadCancelled: "WinDivert sürücüsü indirmesi iptal edildi.",
+  packetDriverDownloadFailed:
+    "WinDivert sürücüsü indirilemedi veya doğrulanamadı.",
+  packetDriverRemoveSuccess:
+    "WinDivert sürücüsü kaldırıldı ve diskten silindi.",
+  packetDriverRemoveCancelled: "WinDivert sürücüsü kaldırma işlemi iptal edildi.",
+  packetDriverRemoveFailed: "WinDivert sürücüsü kaldırılamadı.",
+
+  // ServiceOperation labels
+  opInstalling: "Servis kuruluyor...",
+  opUpgrading: "Motor güncelleniyor...",
+  opRepairing: "Servis onarılıyor...",
+  opUninstalling: "Servis kaldırılıyor...",
+  opResuming: "Koruma başlatılıyor...",
+  opPausing: "Koruma duraklatılıyor...",
+  opSwitchingEngine: "Motor değiştiriliyor...",
+  opSavingConfig: "Yapılandırma kaydediliyor...",
+  opResettingNetwork: "Ağ sıfırlanıyor...",
+  opStartingSession: "Geçici oturum başlatılıyor...",
+  opStoppingSession: "Geçici oturum durduruluyor...",
+  opUpdatingApp: "Masaüstü uygulaması güncelleniyor...",
+  opDownloadingPacketDriver: "WinDivert sürücüsü indiriliyor...",
+  opRemovingPacketDriver: "WinDivert sürücüsü kaldırılıyor...",
+  opProbing: "İSS Otomatik Tarama çalışıyor...",
   upgradeCancelled: "Motor güncellemesi iptal edildi.",
   upgradeFailed: "Arka plan servisi güncellenemedi.",
   upgradeNeedsRestart:
@@ -432,6 +502,78 @@ export const SHELL_STRINGS: {
 
 export const tShell = createTranslator<ShellDict>(SHELL_STRINGS);
 
+export function localizeActionErrorCode(
+  lang: ResolvedLanguage,
+  code: string | null | undefined,
+): string | null {
+  switch (code) {
+    case "busy":
+      return tShell(lang, "actionBusy");
+    case "shutting_down":
+      return tShell(lang, "actionShuttingDown");
+    case "downgrade_blocked":
+      return tShell(lang, "upgradeDowngradeBlocked");
+    case "version_unknown":
+      return tShell(lang, "upgradeVersionUnknown");
+    case "bundled_cli_missing":
+      return tShell(lang, "upgradeBundledMissing");
+    case "wintun_missing":
+      return tShell(lang, "installWintunMissing");
+    case "wintun_invalid":
+      return tShell(lang, "installWintunInvalid");
+    case "already_up_to_date":
+      return tShell(lang, "upgradeAlreadyUpToDate");
+    case "packet_driver_missing":
+      return tShell(lang, "errorPacketDriverMissing");
+    case "packet_driver_invalid":
+      return tShell(lang, "errorPacketDriverInvalid");
+    case "packet_unsupported":
+      return tShell(lang, "errorPacketUnsupported");
+    default:
+      return null;
+  }
+}
+
+export function localizeServiceOperation(
+  lang: ResolvedLanguage,
+  operation: string | null | undefined,
+): string | null {
+  switch (operation) {
+    case "installing":
+      return tShell(lang, "opInstalling");
+    case "upgrading":
+      return tShell(lang, "opUpgrading");
+    case "repairing":
+      return tShell(lang, "opRepairing");
+    case "uninstalling":
+      return tShell(lang, "opUninstalling");
+    case "resuming":
+      return tShell(lang, "opResuming");
+    case "pausing":
+      return tShell(lang, "opPausing");
+    case "switching_engine":
+      return tShell(lang, "opSwitchingEngine");
+    case "saving_config":
+      return tShell(lang, "opSavingConfig");
+    case "resetting_network":
+      return tShell(lang, "opResettingNetwork");
+    case "starting_session":
+      return tShell(lang, "opStartingSession");
+    case "stopping_session":
+      return tShell(lang, "opStoppingSession");
+    case "updating_app":
+      return tShell(lang, "opUpdatingApp");
+    case "downloading_packet_driver":
+      return tShell(lang, "opDownloadingPacketDriver");
+    case "removing_packet_driver":
+      return tShell(lang, "opRemovingPacketDriver");
+    case "probing":
+      return tShell(lang, "opProbing");
+    default:
+      return null;
+  }
+}
+
 const KNOWN_ACTION_MESSAGES_TR: Record<string, string> = {
   "GUI preferences saved.": "Arayüz tercihleri kaydedildi.",
   "Elevation was cancelled.": "Yönetici onayı iptal edildi.",
@@ -480,8 +622,10 @@ const KNOWN_ACTION_MESSAGES_TR: Record<string, string> = {
   "Protection paused.": "Koruma duraklatıldı.",
   "Protection active (TUN).": "Koruma etkin (TUN).",
   "Protection active (Proxy).": "Koruma etkin (Proxy).",
+  "Protection active (Packet).": "Koruma etkin (Paket).",
   "Protection is already active (TUN).": "Koruma zaten etkin (TUN).",
   "Protection is already active (Proxy).": "Koruma zaten etkin (Proxy).",
+  "Protection is already active (Packet).": "Koruma zaten etkin (Paket).",
   "Settings saved. Restart protection to apply changes.":
     "Ayarlar kaydedildi. Değişiklikleri uygulamak için korumayı yeniden başlatın.",
   "DNS and routing rules saved.": "DNS ve yönlendirme kuralları kaydedildi.",
@@ -489,8 +633,29 @@ const KNOWN_ACTION_MESSAGES_TR: Record<string, string> = {
     "DNS ve yönlendirme ayarları zaten güncel.",
   "Already using TUN engine.": "Zaten TUN motoru kullanılıyor.",
   "Already using Proxy engine.": "Zaten Proxy motoru kullanılıyor.",
+  "Already using Packet engine.": "Zaten Paket motoru kullanılıyor.",
   "Switched engine to TUN.": "Motor TUN olarak değiştirildi.",
   "Switched engine to Proxy.": "Motor Proxy olarak değiştirildi.",
+  "Switched engine to Packet.": "Motor Paket olarak değiştirildi.",
+  "Packet Mode is not supported on this platform.":
+    "Paket Modu bu platformda desteklenmiyor.",
+  "Packet Mode is not supported on macOS.":
+    "Paket Modu macOS'ta desteklenmez.",
+  "WinDivert driver is missing. Download and verify it before starting Packet Mode.":
+    "WinDivert sürücüsü eksik. Paket Modunu başlatmadan önce sürücüyü indirip doğrulayın.",
+  "WinDivert driver failed SHA-256 verification.":
+    "WinDivert sürücüsü SHA-256 doğrulamasından geçemedi.",
+  "WinDivert driver downloaded and verified.":
+    "WinDivert sürücüsü indirildi ve doğrulandı.",
+  "WinDivert driver removed.": "WinDivert sürücüsü kaldırıldı.",
+  "Packet driver download is already in progress.":
+    "Paket sürücüsü indirmesi zaten devam ediyor.",
+  "Packet driver removal is already in progress.":
+    "Paket sürücüsü kaldırma işlemi zaten devam ediyor.",
+  "ISP Auto-Probe is already in progress.":
+    "İSS Otomatik Tarama zaten devam ediyor.",
+  "LAN & Console Share enabled.": "LAN ve Konsol Paylaşımı etkinleştirildi.",
+  "LAN & Console Share disabled.": "LAN ve Konsol Paylaşımı devre dışı bırakıldı.",
   "Background service is not installed. Install the service from Settings first.":
     "Arka plan servisi kurulu değil. Önce Kurulum sekmesinden servisi kurun.",
   "Background service is not installed. Install the service from Installation first.":
@@ -723,7 +888,7 @@ export function localizeActionMessage(
   }
 
   const installStarted =
-    /^Installed and started vdpi background service \((Proxy|TUN) mode\)\.$/.exec(
+    /^Installed and started vdpi background service \((Proxy|TUN|Packet) mode\)\.$/.exec(
       message,
     );
   if (installStarted) {
@@ -731,13 +896,15 @@ export function localizeActionMessage(
   }
 
   const tempSessionStarted =
-    /^Temporary (TUN|Proxy) session started for this session\.$/.exec(message);
+    /^Temporary (TUN|Proxy|Packet) session started for this session\.$/.exec(
+      message,
+    );
   if (tempSessionStarted) {
     return `Bu oturum için geçici ${tempSessionStarted[1]} oturumu başlatıldı.`;
   }
 
   const installRestartNoDetail =
-    /^Installed vdpi background service \((Proxy|TUN) mode\), but failed to restart the background service\. Restart protection to apply changes\.$/.exec(
+    /^Installed vdpi background service \((Proxy|TUN|Packet) mode\), but failed to restart the background service\. Restart protection to apply changes\.$/.exec(
       message,
     );
   if (installRestartNoDetail) {
@@ -745,7 +912,7 @@ export function localizeActionMessage(
   }
 
   const installRestartDetail =
-    /^Installed vdpi background service \((Proxy|TUN) mode\), but failed to restart the background service: (.+)$/.exec(
+    /^Installed vdpi background service \((Proxy|TUN|Packet) mode\), but failed to restart the background service: (.+)$/.exec(
       message,
     );
   if (installRestartDetail) {
@@ -810,7 +977,7 @@ export function localizeActionMessage(
   }
 
   const repairRestarted =
-    /^Repaired and restarted vdpi background service \((Proxy|TUN) mode\)\.$/.exec(
+    /^Repaired and restarted vdpi background service \((Proxy|TUN|Packet) mode\)\.$/.exec(
       message,
     );
   if (repairRestarted) {
@@ -818,7 +985,7 @@ export function localizeActionMessage(
   }
 
   const repairRestartNoDetail =
-    /^Repaired vdpi background service \((Proxy|TUN) mode\), but failed to restart the background service\. Restart protection to apply changes\.$/.exec(
+    /^Repaired vdpi background service \((Proxy|TUN|Packet) mode\), but failed to restart the background service\. Restart protection to apply changes\.$/.exec(
       message,
     );
   if (repairRestartNoDetail) {
@@ -826,7 +993,7 @@ export function localizeActionMessage(
   }
 
   const repairRestartDetail =
-    /^Repaired vdpi background service \((Proxy|TUN) mode\), but failed to restart the background service: (.+)$/.exec(
+    /^Repaired vdpi background service \((Proxy|TUN|Packet) mode\), but failed to restart the background service: (.+)$/.exec(
       message,
     );
   if (repairRestartDetail) {
@@ -841,7 +1008,7 @@ export function localizeActionMessage(
   }
 
   const switchRestarted =
-    /^Switched engine to (Proxy|TUN) mode and restarted background service\.$/.exec(
+    /^Switched engine to (Proxy|TUN|Packet) mode and restarted background service\.$/.exec(
       message,
     );
   if (switchRestarted) {
@@ -849,7 +1016,7 @@ export function localizeActionMessage(
   }
 
   const switchDeferred =
-    /^Switched engine to (Proxy|TUN) mode\. It will take effect when protection is enabled\.$/.exec(
+    /^Switched engine to (Proxy|TUN|Packet) mode\. It will take effect when protection is enabled\.$/.exec(
       message,
     );
   if (switchDeferred) {
@@ -857,7 +1024,7 @@ export function localizeActionMessage(
   }
 
   const switchRestartNoDetail =
-    /^Switched engine to (Proxy|TUN) mode, but failed to restart the background service\. Restart protection to apply changes\.$/.exec(
+    /^Switched engine to (Proxy|TUN|Packet) mode, but failed to restart the background service\. Restart protection to apply changes\.$/.exec(
       message,
     );
   if (switchRestartNoDetail) {
@@ -865,7 +1032,7 @@ export function localizeActionMessage(
   }
 
   const switchRestartDetail =
-    /^Switched engine to (Proxy|TUN) mode, but failed to restart the background service: (.+)$/.exec(
+    /^Switched engine to (Proxy|TUN|Packet) mode, but failed to restart the background service: (.+)$/.exec(
       message,
     );
   if (switchRestartDetail) {
@@ -873,7 +1040,7 @@ export function localizeActionMessage(
   }
 
   const savedModeNotInstalled =
-    /^Saved (Proxy|TUN) mode\. Background service is not installed yet; install the service to activate it\.$/.exec(
+    /^Saved (Proxy|TUN|Packet) mode\. Background service is not installed yet; install the service to activate it\.$/.exec(
       message,
     );
   if (savedModeNotInstalled) {
@@ -979,10 +1146,22 @@ export function localizeActionMessage(
       (m) => `Koruma durumu değiştirilemedi: ${m[1]}`,
     ],
     [
-      /^Failed to switch engine to (Proxy|TUN) mode: (.+)$/,
+      /^Failed to switch engine to (Proxy|TUN|Packet) mode: (.+)$/,
       (m) => `Motor ${m[1]} moduna geçirilemedi: ${m[2]}`,
     ],
     [/^Failed to switch engine: (.+)$/, (m) => `Motor değiştirilemedi: ${m[1]}`],
+    [
+      /^Failed to download WinDivert driver: (.+)$/,
+      (m) => `WinDivert sürücüsü indirilemedi: ${m[1]}`,
+    ],
+    [
+      /^Failed to remove WinDivert driver: (.+)$/,
+      (m) => `WinDivert sürücüsü kaldırılamadı: ${m[1]}`,
+    ],
+    [
+      /^Failed to run ISP Auto-Probe: (.+)$/,
+      (m) => `İSS Otomatik Tarama çalıştırılamadı: ${m[1]}`,
+    ],
     [
       /^Failed to install background service: (.+)$/,
       (m) => `Arka plan servisi kurulamadı: ${m[1]}`,

@@ -68,12 +68,15 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import com.vulninc.vdpi.engine.AutoProbeHostResult
+import com.vulninc.vdpi.engine.AutoProbeReport
 import com.vulninc.vdpi.engine.DoctorCheck
 import com.vulninc.vdpi.engine.DoctorReport
 import com.vulninc.vdpi.engine.EngineEvent
@@ -265,13 +268,17 @@ internal fun DoctorSheetContent(
     onRerun: () -> Unit,
     onFormatDiagnosticsReport: () -> String,
     onDismiss: () -> Unit,
+    onRunAutoProbe: () -> Unit = {},
 ) {
     val palette = VdpiThemeTokens.palette
     val strings = LocalVdpiStrings.current
     val context = LocalContext.current
     val cardBackground = if (palette.isDark) palette.surfaceRaised else palette.surface
     val report = doctorState.report
-    val canShare = !doctorState.running && report != null
+    val autoProbeReport = doctorState.autoProbeReport
+    val canShare = !doctorState.running &&
+        !doctorState.autoProbeRunning &&
+        (report != null || autoProbeReport != null)
 
     Box(
         modifier = Modifier
@@ -399,6 +406,314 @@ internal fun DoctorSheetContent(
             if (!doctorState.running && report != null && report.checks.isNotEmpty()) {
                 SectionFooter(text = formatDoctorFooter(report, strings))
             }
+
+            Spacer(Modifier.height(if (isLandscape) 14.dp else 20.dp))
+
+            AutoProbeSection(
+                running = doctorState.autoProbeRunning,
+                report = autoProbeReport,
+                isLandscape = isLandscape,
+                cardBackground = cardBackground,
+                onRunAutoProbe = onRunAutoProbe,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoProbeSection(
+    running: Boolean,
+    report: AutoProbeReport?,
+    isLandscape: Boolean,
+    cardBackground: Color,
+    onRunAutoProbe: () -> Unit,
+) {
+    val palette = VdpiThemeTokens.palette
+    val strings = LocalVdpiStrings.current
+    val haptic = LocalHapticFeedback.current
+    val actionInteraction = remember { MutableInteractionSource() }
+
+    SectionOverline(text = strings.autoProbe.sectionTitle)
+
+    if (!running && report != null) {
+        AutoProbeSummaryStrip(
+            report = report,
+            isLandscape = isLandscape,
+        )
+        Spacer(Modifier.height(if (isLandscape) 8.dp else 10.dp))
+    }
+
+    InsetGroupedCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .sculptedDarkCardBorder(16.dp),
+        radius = 16.dp,
+        backgroundColor = cardBackground,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = if (isLandscape) 46.dp else 52.dp)
+                .alpha(if (running) 0.55f else 1f)
+                .clickable(
+                    interactionSource = actionInteraction,
+                    indication = null,
+                    enabled = !running,
+                    role = Role.Button,
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onRunAutoProbe()
+                }
+                .padding(
+                    horizontal = 16.dp,
+                    vertical = if (isLandscape) 10.dp else 13.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (report != null) strings.autoProbe.actionRerun else strings.autoProbe.actionRun,
+                style = VdpiTextStyles.rowTitle.copy(fontWeight = FontWeight.Medium),
+                color = palette.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(12.dp))
+            if (running) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = palette.accent,
+                )
+            } else {
+                val winningNum = report?.winningStage?.takeIf { it in 1..11 }
+                val badgeText = if (winningNum != null) {
+                    strings.stageShort(winningNum, report.stageLabel.orEmpty())
+                } else if (strings.isTurkish) {
+                    "5sn"
+                } else {
+                    "5s"
+                }
+                Text(
+                    text = badgeText,
+                    style = VdpiTextStyles.caption.copy(fontFeatureSettings = "tnum"),
+                    color = palette.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        HairlineRule(startIndent = 16.dp)
+
+        when {
+            running -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = if (isLandscape) 46.dp else 54.dp)
+                        .padding(
+                            horizontal = 16.dp,
+                            vertical = if (isLandscape) 10.dp else 14.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = palette.inkSecondary,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = strings.autoProbe.runningMessage,
+                        style = VdpiTextStyles.body,
+                        color = palette.inkSecondary,
+                    )
+                }
+            }
+
+            report != null && report.hosts.isNotEmpty() -> {
+                report.hosts.forEachIndexed { idx, hostResult ->
+                    if (idx > 0) {
+                        HairlineRule(startIndent = 48.dp)
+                    }
+                    AutoProbeHostRow(
+                        result = hostResult,
+                        isLandscape = isLandscape,
+                    )
+                }
+            }
+
+            report != null -> {
+                DoctorMessageBox(
+                    message = report.detail.ifBlank { strings.autoProbe.emptyMessage },
+                    isLandscape = isLandscape,
+                )
+            }
+
+            else -> {
+                DoctorMessageBox(
+                    message = strings.autoProbe.idleMessage,
+                    isLandscape = isLandscape,
+                )
+            }
+        }
+    }
+
+    SectionFooter(text = strings.autoProbe.footerHint)
+}
+
+@Composable
+private fun AutoProbeSummaryStrip(
+    report: AutoProbeReport,
+    isLandscape: Boolean,
+) {
+    val palette = VdpiThemeTokens.palette
+    val strings = LocalVdpiStrings.current
+    val total = report.hosts.size
+    val reachableCount = report.hosts.count { it.reachable }
+    val allPassed = report.ok && (total == 0 || reachableCount == total)
+    val stripFill = if (allPassed) palette.signalTint else palette.warningTint
+    val stripInk = if (allPassed) palette.signal else palette.warning
+    val borderColor = stripInk.copy(alpha = if (palette.isDark) 0.24f else 0.18f)
+    val primaryText = strings.autoProbeSummary(reachableCount, total, report.elapsedMs)
+    val winningStage = report.winningStage?.takeIf { it in 1..11 }
+    val secondaryText = winningStage?.let { strings.autoProbeWinningSummary(it, report.stageLabel) }
+        ?: report.detail.takeIf { it.isNotBlank() }
+    val shape = remember { RoundedCornerShape(12.dp) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(stripFill)
+            .border(width = 0.5.dp, color = borderColor, shape = shape)
+            .semantics(mergeDescendants = true) {
+                contentDescription = if (secondaryText != null) "$primaryText, $secondaryText" else primaryText
+            }
+            .padding(
+                horizontal = 14.dp,
+                vertical = if (isLandscape) 8.dp else 10.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(stripInk),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = primaryText,
+                style = VdpiTextStyles.body.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = stripInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (secondaryText != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = secondaryText,
+                    style = VdpiTextStyles.caption.copy(fontFeatureSettings = "tnum"),
+                    color = palette.inkSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoProbeHostRow(
+    result: AutoProbeHostResult,
+    isLandscape: Boolean,
+) {
+    val palette = VdpiThemeTokens.palette
+    val strings = LocalVdpiStrings.current
+    val stageBadge = strings.autoProbeHostStageBadge(result.winningStage, result.stageLabel)
+    val detailLine = when {
+        result.detail.isNotBlank() -> result.detail
+        result.directBlocked -> strings.autoProbe.directBlockedTag
+        else -> ""
+    }
+    val stageColor = if (result.reachable && result.winningStage != null) {
+        palette.signal
+    } else if (result.reachable) {
+        palette.inkPrimary
+    } else {
+        palette.danger
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = if (isLandscape) 44.dp else 50.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription =
+                    "${result.host}, ${if (result.reachable) strings.statusPassed else strings.statusFailed}, $stageBadge, ${result.latencyMs} ms"
+            }
+            .padding(
+                horizontal = 16.dp,
+                vertical = if (isLandscape) 9.dp else 12.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (result.reachable) {
+            CheckCircleGlyph(tint = palette.signal)
+        } else {
+            CrossCircleGlyph(tint = palette.danger)
+        }
+
+        Spacer(Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = result.host,
+                style = VdpiTextStyles.rowTitle.copy(textDirection = TextDirection.Ltr),
+                color = palette.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (detailLine.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = detailLine,
+                    style = VdpiTextStyles.caption,
+                    color = palette.inkSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Spacer(Modifier.width(12.dp))
+
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = stageBadge,
+                style = VdpiTextStyles.caption.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = stageColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "${result.latencyMs} ms",
+                style = VdpiTextStyles.caption.copy(fontFeatureSettings = "tnum"),
+                color = palette.inkSecondary,
+                maxLines = 1,
+            )
         }
     }
 }

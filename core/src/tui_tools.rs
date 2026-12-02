@@ -2411,6 +2411,17 @@ fn evaluate_service_engine_check(status: &ControlCenterStatus) -> DiagStatus {
                     format!("Proxy active ({addr})")
                 }
             }
+            EngineMode::Packet => {
+                if let Some(backend) = live.tun_interface.as_deref().filter(|s| !s.is_empty()) {
+                    if is_tr {
+                        format!("Paket modu etkin ({backend})")
+                    } else {
+                        format!("Packet mode active ({backend})")
+                    }
+                } else {
+                    tr("Packet mode active", "Paket modu etkin").to_string()
+                }
+            }
         };
         if let Some(ver) = live.version.as_deref().filter(|s| !s.is_empty()) {
             parts.push(format_version_v(ver));
@@ -2438,6 +2449,7 @@ fn evaluate_service_engine_check(status: &ControlCenterStatus) -> DiagStatus {
             let eng = match status.configured_engine {
                 EngineMode::Tun => "TUN",
                 EngineMode::Proxy => "Proxy",
+                EngineMode::Packet => "Packet",
             };
             DiagStatus::Pass {
                 summary: if is_tr {

@@ -266,6 +266,11 @@ pub enum DashboardEngine {
         physical_nic: Option<String>,
         vpn_conflict: Option<String>,
     },
+    Packet {
+        backend: String,
+        anticheat_active: bool,
+        vpn_conflict: Option<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -464,12 +469,73 @@ struct DashboardState {
     rss_kb: Option<u64>,
     isp_stage: Option<String>,
     remote_version: Option<String>,
+    lan_share_addr: Option<String>,
+}
+
+fn resolve_lan_share_addr_from_engine_with<F>(
+    engine: &DashboardEngine,
+    detect_lan_ip: F,
+) -> Option<String>
+where
+    F: FnOnce() -> Option<Ipv4Addr>,
+{
+    match engine {
+        DashboardEngine::Proxy { primary_addr, .. } => {
+            let ip = primary_addr.ip().to_canonical();
+            match ip {
+                IpAddr::V4(v4) if vdpi::lan_share::is_rfc1918_ipv4(v4) => {
+                    Some(format!("{v4}:{}", primary_addr.port()))
+                }
+                other if other.is_unspecified() => {
+                    detect_lan_ip().map(|v4| format!("{v4}:{}", primary_addr.port()))
+                }
+                _ => None,
+            }
+        }
+        DashboardEngine::Tun { .. } | DashboardEngine::Packet { .. } => None,
+    }
+}
+
+fn resolve_lan_share_addr_from_engine(engine: &DashboardEngine) -> Option<String> {
+    #[cfg(test)]
+    {
+        resolve_lan_share_addr_from_engine_with(engine, || None)
+    }
+    #[cfg(not(test))]
+    {
+        resolve_lan_share_addr_from_engine_with(engine, vdpi::lan_share::detect_primary_lan_ipv4)
+    }
+}
+
+#[cfg(test)]
+fn load_configured_lan_share_addr() -> Option<String> {
+    None
+}
+
+#[cfg(not(test))]
+fn load_configured_lan_share_addr() -> Option<String> {
+    for (path, service_mode) in [
+        (vdpi::config_file::system_config_path(), true),
+        (vdpi::config_file::user_config_path(), false),
+    ] {
+        let Ok((_, file_cfg)) = vdpi::config_file::load_file_config(Some(&path), service_mode)
+        else {
+            continue;
+        };
+        if file_cfg.lan_share == Some(true) {
+            let port = file_cfg.port.unwrap_or(8080);
+            return vdpi::lan_share::detect_primary_lan_ipv4().map(|ip| format!("{ip}:{port}"));
+        }
+    }
+    None
 }
 
 impl DashboardState {
     fn new(info: DashboardInfo, logs: SharedLogRing, color: bool, now: Instant) -> Self {
         let initial_diag =
             DiagnosticsState::new_running(0, info.dns_addr.as_deref(), info.enable_doh);
+        let lan_share_addr = resolve_lan_share_addr_from_engine(&info.engine)
+            .or_else(load_configured_lan_share_addr);
         Self {
             info,
             palette: Palette::new(color),
@@ -496,7 +562,13 @@ impl DashboardState {
             rss_kb: None,
             isp_stage: None,
             remote_version: None,
+            lan_share_addr,
         }
+    }
+
+    #[allow(dead_code)]
+    fn set_lan_share_addr(&mut self, addr: Option<String>) {
+        self.lan_share_addr = normalize_opt_string(addr);
     }
 
     fn new_attached(
@@ -572,6 +644,9 @@ impl DashboardState {
         }
         self.update_telemetry(sample.snap, now);
         self.info.engine = sample.engine;
+        if let Some(derived_lan) = resolve_lan_share_addr_from_engine(&self.info.engine) {
+            self.lan_share_addr = Some(derived_lan);
+        }
         self.info.mode = sample.mode;
         self.info.enable_doh = sample.doh;
         self.info.dns_addr = normalize_opt_string(sample.dns_addr);
@@ -1015,6 +1090,14 @@ fn format_engine_summary(engine: &DashboardEngine) -> String {
             Some(nic) => format!("TUN {interface} ({nic})"),
             None => format!("TUN {interface}"),
         },
+        DashboardEngine::Packet { backend, .. } => {
+            let trimmed = backend.trim();
+            if trimmed.is_empty() {
+                "Packet".to_string()
+            } else {
+                format!("Packet ({trimmed})")
+            }
+        }
     }
 }
 
@@ -1076,18 +1159,43 @@ impl AttachedActivityTracker {
         }
         tracker.push(Level::INFO, startup);
 
-        if let DashboardEngine::Tun {
-            vpn_conflict: Some(vpn),
-            ..
-        } = &initial_info.engine
-        {
-            let vpn = sanitize_single_line(vpn);
-            if !vpn.is_empty() {
-                tracker.push(
-                    Level::WARN,
-                    format!("{}: {vpn}", tr("VPN conflict active", "VPN çakışması etkin")),
-                );
+        match &initial_info.engine {
+            DashboardEngine::Tun {
+                vpn_conflict: Some(vpn),
+                ..
+            } => {
+                let vpn = sanitize_single_line(vpn);
+                if !vpn.is_empty() {
+                    tracker.push(
+                        Level::WARN,
+                        format!("{}: {vpn}", tr("VPN conflict active", "VPN çakışması etkin")),
+                    );
+                }
             }
+            DashboardEngine::Packet {
+                anticheat_active,
+                vpn_conflict,
+                ..
+            } => {
+                if *anticheat_active {
+                    tracker.push(
+                        Level::WARN,
+                        tr(
+                            "Packet Mode active - kernel anti-cheat conflicts (Vanguard/FACEIT/EAC/BattlEye)",
+                            "Paket Modu etkin - çekirdek hile koruması çakışması (Vanguard/FACEIT/EAC/BattlEye)",
+                        ),
+                    );
+                }
+                if let Some(vpn) = vpn_conflict.as_deref().map(sanitize_single_line) {
+                    if !vpn.is_empty() {
+                        tracker.push(
+                            Level::WARN,
+                            format!("{}: {vpn}", tr("VPN conflict active", "VPN çakışması etkin")),
+                        );
+                    }
+                }
+            }
+            _ => {}
         }
 
         tracker
@@ -1260,6 +1368,66 @@ impl AttachedActivityTracker {
                     );
                 }
             }
+            (
+                DashboardEngine::Packet {
+                    backend: old_b,
+                    anticheat_active: old_ac,
+                    vpn_conflict: old_vpn,
+                },
+                DashboardEngine::Packet {
+                    backend: new_b,
+                    anticheat_active: new_ac,
+                    vpn_conflict: new_vpn,
+                },
+            ) => {
+                if old_b != new_b || old_ac != new_ac {
+                    self.push(
+                        Level::INFO,
+                        format!(
+                            "{}: {new_summary}",
+                            tr(
+                                "packet engine updated",
+                                "paket motoru güncellendi"
+                            )
+                        ),
+                    );
+                }
+                let old_vpn_norm = normalize_opt_string(old_vpn.clone());
+                let new_vpn_norm = normalize_opt_string(new_vpn.clone());
+                if old_vpn_norm != new_vpn_norm {
+                    match (old_vpn_norm, new_vpn_norm) {
+                        (None, Some(v)) => {
+                            self.push(
+                                Level::WARN,
+                                format!(
+                                    "{}: {v}",
+                                    tr("VPN conflict detected", "VPN çakışması algılandı")
+                                ),
+                            );
+                        }
+                        (Some(old), None) => {
+                            self.push(
+                                Level::INFO,
+                                if is_tr {
+                                    format!("VPN çakışması giderildi (önceki: {old})")
+                                } else {
+                                    format!("VPN conflict cleared (was {old})")
+                                },
+                            );
+                        }
+                        (Some(old), Some(new)) => {
+                            self.push(
+                                Level::WARN,
+                                format!(
+                                    "{}: {old} -> {new}",
+                                    tr("VPN conflict changed", "VPN çakışması değişti")
+                                ),
+                            );
+                        }
+                        (None, None) => {}
+                    }
+                }
+            }
             _ => {
                 self.push(
                     Level::INFO,
@@ -1269,21 +1437,49 @@ impl AttachedActivityTracker {
                         format!("engine switched to {new_summary}")
                     },
                 );
-                if let DashboardEngine::Tun {
-                    vpn_conflict: Some(vpn),
-                    ..
-                } = &sample.engine
-                {
-                    let vpn = sanitize_single_line(vpn);
-                    if !vpn.is_empty() {
-                        self.push(
-                            Level::WARN,
-                            format!(
-                                "{}: {vpn}",
-                                tr("VPN conflict active", "VPN çakışması etkin")
-                            ),
-                        );
+                match &sample.engine {
+                    DashboardEngine::Tun {
+                        vpn_conflict: Some(vpn),
+                        ..
+                    } => {
+                        let vpn = sanitize_single_line(vpn);
+                        if !vpn.is_empty() {
+                            self.push(
+                                Level::WARN,
+                                format!(
+                                    "{}: {vpn}",
+                                    tr("VPN conflict active", "VPN çakışması etkin")
+                                ),
+                            );
+                        }
                     }
+                    DashboardEngine::Packet {
+                        anticheat_active,
+                        vpn_conflict,
+                        ..
+                    } => {
+                        if *anticheat_active {
+                            self.push(
+                                Level::WARN,
+                                tr(
+                                    "Packet Mode active - kernel anti-cheat conflicts (Vanguard/FACEIT/EAC/BattlEye)",
+                                    "Paket Modu etkin - çekirdek hile koruması çakışması (Vanguard/FACEIT/EAC/BattlEye)",
+                                ),
+                            );
+                        }
+                        if let Some(vpn) = vpn_conflict.as_deref().map(sanitize_single_line) {
+                            if !vpn.is_empty() {
+                                self.push(
+                                    Level::WARN,
+                                    format!(
+                                        "{}: {vpn}",
+                                        tr("VPN conflict active", "VPN çakışması etkin")
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1804,7 +2000,7 @@ fn spawn_attached_diagnostics_probes(
                 });
             }
         }
-        DashboardEngine::Tun { .. } => {
+        DashboardEngine::Tun { .. } | DashboardEngine::Packet { .. } => {
             let effective_doh = effective_dashboard_doh(dns_addr.as_deref(), enable_doh);
             let doh_probe_url = if effective_doh {
                 Some(resolve_attached_tun_doh_probe_url(dns_addr.as_deref()))
@@ -2394,6 +2590,14 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, state: &DashboardState) 
         let engine_tag = match &state.info.engine {
             DashboardEngine::Proxy { primary_addr, .. } => primary_addr.to_string(),
             DashboardEngine::Tun { interface, .. } => format!("TUN {interface}"),
+            DashboardEngine::Packet { backend, .. } => {
+                let b = backend.trim();
+                if b.is_empty() {
+                    "Packet".to_string()
+                } else {
+                    format!("Packet ({b})")
+                }
+            }
         };
         let engine_len = engine_tag.chars().count();
 
@@ -2426,6 +2630,13 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, state: &DashboardState) 
 
     let uptime_label = tr("Uptime ", "Süre ");
     let uptime_label_len = uptime_label.chars().count();
+    let lan_tag = state
+        .lan_share_addr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|addr| format!("LAN {addr}"));
+    let lan_extra = lan_tag.as_ref().map_or(0, |t| 3 + t.chars().count());
 
     match &state.info.engine {
         DashboardEngine::Proxy {
@@ -2438,7 +2649,7 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, state: &DashboardState) 
 
             let full_len = head_len
                 + 3
-                + "HTTP/SOCKS ".len()
+                + "Proxy HTTP/SOCKS ".len()
                 + primary.len()
                 + socks
                     .as_ref()
@@ -2452,7 +2663,7 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, state: &DashboardState) 
                 + uptime.len();
             let med_len = head_len
                 + 3
-                + "HTTP ".len()
+                + "Proxy ".len()
                 + primary.len()
                 + socks.as_ref().map_or(0, |s| 3 + "SOCKS ".len() + s.len())
                 + 3
@@ -2477,12 +2688,16 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, state: &DashboardState) 
 
             if w >= full_len {
                 spans.push(sep.clone());
-                spans.push(Span::styled("HTTP/SOCKS ", p.label));
+                spans.push(Span::styled("Proxy HTTP/SOCKS ", p.label));
                 spans.push(Span::styled(primary, p.text));
                 if let Some(sa) = socks {
                     spans.push(sep.clone());
                     spans.push(Span::styled("SOCKS/UDP ", p.label));
                     spans.push(Span::styled(sa, p.text));
+                }
+                if let Some(lan) = lan_tag.as_ref().filter(|_| w >= full_len + lan_extra) {
+                    spans.push(sep.clone());
+                    spans.push(Span::styled(lan.clone(), p.emerald));
                 }
                 spans.push(sep.clone());
                 spans.push(Span::styled(format!("{mode} · {dns_full}"), p.text));
@@ -2491,12 +2706,16 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, state: &DashboardState) 
                 spans.push(Span::styled(uptime, p.text));
             } else if w >= med_len {
                 spans.push(sep.clone());
-                spans.push(Span::styled("HTTP ", p.label));
+                spans.push(Span::styled("Proxy ", p.label));
                 spans.push(Span::styled(primary, p.text));
                 if let Some(sa) = socks {
                     spans.push(sep.clone());
                     spans.push(Span::styled("SOCKS ", p.label));
                     spans.push(Span::styled(sa, p.text));
+                }
+                if let Some(lan) = lan_tag.as_ref().filter(|_| w >= med_len + lan_extra) {
+                    spans.push(sep.clone());
+                    spans.push(Span::styled(lan.clone(), p.emerald));
                 }
                 spans.push(sep.clone());
                 spans.push(Span::styled(format!("{mode} · {dns_full}"), p.text));
@@ -2629,6 +2848,10 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, state: &DashboardState) 
                     spans.push(sep.clone());
                     spans.push(Span::styled(badge, p.amber));
                 }
+                if let Some(lan) = lan_tag.as_ref().filter(|_| w >= full_len + lan_extra) {
+                    spans.push(sep.clone());
+                    spans.push(Span::styled(lan.clone(), p.emerald));
+                }
                 spans.push(sep.clone());
                 spans.push(Span::styled(format!("{mode} · {dns_full}"), p.text));
                 spans.push(sep);
@@ -2644,6 +2867,10 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, state: &DashboardState) 
                 if let Some(badge) = vpn_badge {
                     spans.push(sep.clone());
                     spans.push(Span::styled(badge, p.amber));
+                }
+                if let Some(lan) = lan_tag.as_ref().filter(|_| w >= med_len + lan_extra) {
+                    spans.push(sep.clone());
+                    spans.push(Span::styled(lan.clone(), p.emerald));
                 }
                 spans.push(sep.clone());
                 spans.push(Span::styled(format!("{mode}/{dns_full}"), p.label));
@@ -2712,6 +2939,158 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, state: &DashboardState) 
                 }
             }
         }
+        DashboardEngine::Packet {
+            backend,
+            anticheat_active,
+            vpn_conflict,
+        } => {
+            let lang = active_lang();
+            let backend_trimmed = backend.trim();
+            let backend_suffix =
+                (!backend_trimmed.is_empty()).then(|| format!(" ({backend_trimmed})"));
+            let backend_chars = backend_suffix.as_ref().map_or(0, |s| s.chars().count());
+            let ac_full_badge = anticheat_active.then(|| {
+                let raw = i18n::packet_anticheat_active_badge_for(lang);
+                if p.color {
+                    raw.to_string()
+                } else {
+                    format!("! {raw}")
+                }
+            });
+            let ac_compact_badge = anticheat_active.then(|| {
+                let raw = i18n::packet_anticheat_compact_badge_for(lang);
+                if p.color {
+                    raw.to_string()
+                } else {
+                    format!("! {raw}")
+                }
+            });
+            let vpn_badge = vpn_conflict
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|provider| {
+                    if p.color {
+                        format!("[VPN: {provider}]")
+                    } else {
+                        format!("! [VPN: {provider}]")
+                    }
+                });
+            let ac_full_extra = ac_full_badge.as_ref().map_or(0, |b| 3 + b.chars().count());
+            let ac_compact_extra = ac_compact_badge
+                .as_ref()
+                .map_or(0, |b| 3 + b.chars().count());
+            let vpn_extra = vpn_badge.as_ref().map_or(0, |b| 3 + b.chars().count());
+
+            let full_len = head_len
+                + 3
+                + "Packet".len()
+                + backend_chars
+                + ac_full_extra
+                + vpn_extra
+                + 3
+                + mode.len()
+                + 3
+                + dns_full_len
+                + 3
+                + uptime_label_len
+                + uptime.len();
+            let med_len = head_len
+                + 3
+                + "Packet".len()
+                + backend_chars
+                + ac_full_extra
+                + 3
+                + mode.len()
+                + 1
+                + dns_short_len
+                + 3
+                + uptime.len();
+            let compact_len = head_len
+                + 3
+                + "Packet".len()
+                + ac_compact_extra
+                + 3
+                + mode.len()
+                + 1
+                + dns_short_len
+                + 3
+                + uptime.len();
+
+            if w >= full_len {
+                spans.push(sep.clone());
+                spans.push(Span::styled("Packet", p.text));
+                if let Some(suffix) = backend_suffix {
+                    spans.push(Span::styled(suffix, p.label));
+                }
+                if let Some(badge) = ac_full_badge {
+                    spans.push(sep.clone());
+                    spans.push(Span::styled(badge, p.amber));
+                }
+                if let Some(badge) = vpn_badge {
+                    spans.push(sep.clone());
+                    spans.push(Span::styled(badge, p.amber));
+                }
+                if let Some(lan) = lan_tag.as_ref().filter(|_| w >= full_len + lan_extra) {
+                    spans.push(sep.clone());
+                    spans.push(Span::styled(lan.clone(), p.emerald));
+                }
+                spans.push(sep.clone());
+                spans.push(Span::styled(format!("{mode} · {dns_full}"), p.text));
+                spans.push(sep);
+                spans.push(Span::styled(uptime_label, p.label));
+                spans.push(Span::styled(uptime, p.text));
+            } else if w >= med_len {
+                spans.push(sep.clone());
+                spans.push(Span::styled("Packet", p.text));
+                if let Some(suffix) = backend_suffix {
+                    spans.push(Span::styled(suffix, p.label));
+                }
+                if let Some(badge) = ac_full_badge {
+                    spans.push(sep.clone());
+                    spans.push(Span::styled(badge, p.amber));
+                }
+                if let Some(lan) = lan_tag.as_ref().filter(|_| w >= med_len + lan_extra) {
+                    spans.push(sep.clone());
+                    spans.push(Span::styled(lan.clone(), p.emerald));
+                }
+                spans.push(sep.clone());
+                spans.push(Span::styled(format!("{mode}/{dns_short}"), p.label));
+                spans.push(sep);
+                spans.push(Span::styled(uptime, p.text));
+            } else if w >= compact_len {
+                spans.push(sep.clone());
+                spans.push(Span::styled("Packet", p.text));
+                if let Some(badge) = ac_compact_badge {
+                    spans.push(sep.clone());
+                    spans.push(Span::styled(badge, p.amber));
+                }
+                spans.push(sep.clone());
+                spans.push(Span::styled(format!("{mode}/{dns_short}"), p.label));
+                spans.push(sep);
+                spans.push(Span::styled(uptime, p.text));
+            } else {
+                let base_len = head_len + 3 + "Packet".len() + 3 + uptime.len();
+                if w >= base_len {
+                    spans.push(sep.clone());
+                    spans.push(Span::styled("Packet", p.text));
+                    if let Some(badge) = ac_full_badge
+                        .filter(|b| w >= base_len + 3 + b.chars().count())
+                        .or_else(|| {
+                            ac_compact_badge.filter(|b| w >= base_len + 3 + b.chars().count())
+                        })
+                    {
+                        spans.push(sep.clone());
+                        spans.push(Span::styled(badge, p.amber));
+                    }
+                    spans.push(sep);
+                    spans.push(Span::styled(uptime, p.text));
+                } else if w >= head_len + 3 + uptime.len() {
+                    spans.push(sep);
+                    spans.push(Span::styled(uptime, p.text));
+                }
+            }
+        }
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
@@ -2746,6 +3125,44 @@ fn format_isp_stage_bottom_title(
         Some(Line::from(vec![
             Span::styled(short_prefix, p.label),
             Span::styled(truncate_chars(stage, budget), p.text),
+            Span::raw(" "),
+        ]))
+    } else {
+        None
+    }
+}
+
+fn format_lan_share_bottom_title(
+    lan_share_addr: Option<&str>,
+    avail: usize,
+    p: Palette,
+) -> Option<Line<'static>> {
+    let addr = lan_share_addr.map(str::trim).filter(|s| !s.is_empty())?;
+    let full_prefix = match active_lang() {
+        Lang::En => " LAN Share ",
+        Lang::Tr => " LAN Paylaşımı ",
+    };
+    let short_prefix = " LAN ";
+    let full_prefix_len = full_prefix.chars().count();
+    let short_prefix_len = short_prefix.chars().count();
+    let addr_len = addr.chars().count();
+    if full_prefix_len + addr_len < avail {
+        Some(Line::from(vec![
+            Span::styled(full_prefix, p.label),
+            Span::styled(addr.to_string(), p.emerald),
+            Span::raw(" "),
+        ]))
+    } else if short_prefix_len + addr_len < avail {
+        Some(Line::from(vec![
+            Span::styled(short_prefix, p.label),
+            Span::styled(addr.to_string(), p.emerald),
+            Span::raw(" "),
+        ]))
+    } else if avail > short_prefix_len + 2 {
+        let budget = avail - short_prefix_len - 1;
+        Some(Line::from(vec![
+            Span::styled(short_prefix, p.label),
+            Span::styled(truncate_chars(addr, budget), p.emerald),
             Span::raw(" "),
         ]))
     } else {
@@ -2792,9 +3209,27 @@ fn render_stats_panel(
     if let Some(rss) = rss_title {
         block = block.title_top(rss.right_aligned());
     }
+    let mut bottom_left_used = 0usize;
     if show_isp_stage_bottom {
         if let Some(line) = format_isp_stage_bottom_title(state.isp_stage.as_deref(), avail, p) {
+            bottom_left_used = line.width();
             block = block.title_bottom(line.left_aligned());
+        }
+    }
+    if state.lan_share_addr.is_some() {
+        if bottom_left_used == 0 {
+            if let Some(line) =
+                format_lan_share_bottom_title(state.lan_share_addr.as_deref(), avail, p)
+            {
+                block = block.title_bottom(line.left_aligned());
+            }
+        } else {
+            let rem = avail.saturating_sub(bottom_left_used + 1);
+            if let Some(line) =
+                format_lan_share_bottom_title(state.lan_share_addr.as_deref(), rem, p)
+            {
+                block = block.title_bottom(line.right_aligned());
+            }
         }
     }
     let inner = block.inner(area);
@@ -2919,6 +3354,76 @@ fn render_stats_panel(
                 ),
                 (tr("TLS / Heal", "TLS / Onarım"), tls_heal_val, heal_style),
                 (tr("Interface", "Arayüz"), iface_val, iface_style),
+            ]
+        }
+        DashboardEngine::Packet {
+            backend,
+            anticheat_active,
+            vpn_conflict,
+        } => {
+            let has_vpn_conflict = vpn_conflict
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+            let trimmed_backend = backend.trim();
+            let base_engine = if trimmed_backend.is_empty() {
+                "Packet".to_string()
+            } else {
+                format!("Packet ({trimmed_backend})")
+            };
+            let engine_val = if *anticheat_active {
+                let badge = i18n::packet_anticheat_badge_for(active_lang());
+                if !p.color {
+                    format!("! {base_engine} · {badge}")
+                } else {
+                    format!("{base_engine} · {badge}")
+                }
+            } else if !p.color && has_vpn_conflict {
+                format!("! {base_engine}")
+            } else {
+                base_engine
+            };
+            let engine_style = if *anticheat_active || has_vpn_conflict {
+                p.amber
+            } else {
+                p.emerald
+            };
+            let tls_heal_val = if !p.color && snap.auto_heal_escalations > 0 {
+                format!("{} / ! {}", snap.tls_handshakes, snap.auto_heal_escalations)
+            } else {
+                format!("{} / {}", snap.tls_handshakes, snap.auto_heal_escalations)
+            };
+            let active_word = tr("active", "etkin");
+            [
+                (tr("Download", "İndirme"), download_val, p.text),
+                (tr("Upload", "Yükleme"), upload_val, p.text),
+                (
+                    "TCP / UDP",
+                    format!(
+                        "{} {active_word} · {} UDP",
+                        snap.active_connections, snap.udp_flows_active
+                    ),
+                    p.text,
+                ),
+                (
+                    tr("QUIC Blocked", "Engellenen QUIC"),
+                    snap.quic_blocked.to_string(),
+                    p.text,
+                ),
+                (
+                    if effective_dashboard_doh(
+                        state.info.dns_addr.as_deref(),
+                        state.info.enable_doh,
+                    ) {
+                        tr("DoH Queries", "DoH Sorguları")
+                    } else {
+                        tr("DNS Queries", "DNS Sorguları")
+                    },
+                    snap.dns_queries.to_string(),
+                    p.text,
+                ),
+                (tr("TLS / Heal", "TLS / Onarım"), tls_heal_val, heal_style),
+                (tr("Engine", "Motor"), engine_val, engine_style),
             ]
         }
     };
@@ -6171,6 +6676,119 @@ mod tests {
         assert!(
             diag_screen.contains("GEÇTİ") && diag_screen.contains("HATA"),
             "missing TR probe status:\n{diag_screen}"
+        );
+    }
+
+    #[test]
+    fn renders_packet_mode_with_anticheat_active_badge_and_lan_share_in_en_and_tr() {
+        let info = DashboardInfo {
+            engine: DashboardEngine::Packet {
+                backend: "WinDivert".to_string(),
+                anticheat_active: true,
+                vpn_conflict: None,
+            },
+            mode: DesyncMode::Combo,
+            enable_doh: true,
+            dns_addr: Some("1.1.1.1".to_string()),
+        };
+        let logs = new_log_ring();
+        let mut state = DashboardState::new(info, logs, true, Instant::now());
+        state.set_lan_share_addr(Some("192.168.1.42:8080".to_string()));
+        state.isp_stage = Some("HybridMaxDesync".to_string());
+
+        let backend = TestBackend::new(120, 30);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|frame| render_dashboard(frame, &mut state))
+            .unwrap();
+        let screen = buffer_to_string(term.backend());
+        assert!(screen.contains("Packet (WinDivert)"), "missing Packet engine:\n{screen}");
+        assert!(
+            screen.contains("[ANTI-CHEAT ACTIVE]"),
+            "missing Packet anti-cheat active badge:\n{screen}"
+        );
+        assert!(
+            screen.contains("LAN Share 192.168.1.42:8080"),
+            "missing LAN Share bottom title:\n{screen}"
+        );
+        assert!(
+            screen.contains("LAN 192.168.1.42:8080"),
+            "missing LAN Share status bar tag:\n{screen}"
+        );
+
+        // Verify amber color on [ANTI-CHEAT ACTIVE] badge in status bar.
+        let buf = term.backend().buffer();
+        let status_row = 1u16;
+        let ac_x = (0..buf.area.width.saturating_sub(5))
+            .find(|&x| {
+                buf[(x, status_row)].symbol() == "["
+                    && buf[(x + 1, status_row)].symbol() == "A"
+                    && buf[(x + 2, status_row)].symbol() == "N"
+                    && buf[(x + 3, status_row)].symbol() == "T"
+                    && buf[(x + 4, status_row)].symbol() == "I"
+            })
+            .expect("amber ANTI-CHEAT badge in Packet status bar");
+        assert_eq!(buf[(ac_x, status_row)].fg, AMBER_WARN);
+
+        // Compact 46x18 renders Packet and LAN Share cleanly without panic.
+        let compact_backend = TestBackend::new(46, 18);
+        let mut compact_term = Terminal::new(compact_backend).unwrap();
+        compact_term
+            .draw(|frame| render_dashboard(frame, &mut state))
+            .unwrap();
+        let compact_screen = buffer_to_string(compact_term.backend());
+        assert!(compact_screen.contains("Packet"));
+
+        // Turkish parity for Packet anti-cheat active badge and LAN Share.
+        {
+            let _guard = i18n::push_thread_lang(Some(Lang::Tr));
+            let tr_backend = TestBackend::new(112, 30);
+            let mut tr_term = Terminal::new(tr_backend).unwrap();
+            tr_term
+                .draw(|frame| render_dashboard(frame, &mut state))
+                .unwrap();
+            let tr_screen = buffer_to_string(tr_term.backend());
+            assert!(
+                tr_screen.contains("[HİLE KORUMASI ETKİN]"),
+                "missing TR anti-cheat active badge:\n{tr_screen}"
+            );
+            assert!(
+                tr_screen.contains("LAN Paylaşımı 192.168.1.42:8080"),
+                "missing TR LAN Share title:\n{tr_screen}"
+            );
+        }
+
+        // RFC1918 Proxy bind address derives LAN Share address automatically.
+        let lan_proxy = DashboardEngine::Proxy {
+            primary_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 10, 5)), 8080),
+            socks_addr: None,
+            system_proxy: true,
+        };
+        assert_eq!(
+            resolve_lan_share_addr_from_engine_with(&lan_proxy, || None).as_deref(),
+            Some("192.168.10.5:8080")
+        );
+        let unspec_proxy = DashboardEngine::Proxy {
+            primary_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080),
+            socks_addr: None,
+            system_proxy: true,
+        };
+        assert_eq!(
+            resolve_lan_share_addr_from_engine_with(&unspec_proxy, || Some(Ipv4Addr::new(
+                192, 168, 1, 99
+            )))
+            .as_deref(),
+            Some("192.168.1.99:8080")
+        );
+        let loopback_proxy = DashboardEngine::Proxy {
+            primary_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080),
+            socks_addr: None,
+            system_proxy: true,
+        };
+        assert_eq!(
+            resolve_lan_share_addr_from_engine_with(&loopback_proxy, || Some(Ipv4Addr::new(
+                192, 168, 1, 99
+            ))),
+            None
         );
     }
 }

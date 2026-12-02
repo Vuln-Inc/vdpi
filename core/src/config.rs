@@ -33,9 +33,9 @@ pub enum Command {
     Pause,
     /// Start a paused background service and re-enable anti-DPI protection
     Resume,
-    /// Display or switch the active desktop engine mode (`tun` or `proxy`)
+    /// Display or switch the active desktop engine mode (`tun`, `proxy`, or `packet`)
     Engine {
-        /// Target engine mode (`tun` or `proxy`); omit to print the active engine
+        /// Target engine mode (`tun`, `proxy`, or `packet`); omit to print the active engine
         #[arg(id = "engine_mode", value_name = "ENGINE", value_enum)]
         mode: Option<EngineMode>,
     },
@@ -67,6 +67,20 @@ pub enum Command {
     },
     /// Run live end-to-end DPI bypass diagnostics tailored to the active mode (TUN direct HTTPS/UDP DNS/QUIC or Proxy HTTP CONNECT + SOCKS5h + DoH)
     Doctor,
+    /// Run a 5-second adaptive network auto-probe to detect ISP censorship and recommend the best engine mode
+    Probe {
+        /// Emit auto-probe report as JSON
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Manage the opt-in Packet Mode kernel driver (WinDivert on Windows / NFQUEUE on Linux)
+    PacketDriver {
+        /// Emit output as JSON
+        #[arg(long, default_value_t = false, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: PacketDriverCommand,
+    },
     /// Check GitHub Releases for a newer vdpi version and update in place
     Update {
         /// Only check whether a newer release is available without installing
@@ -86,6 +100,16 @@ pub enum Command {
         #[arg(long, default_value_t = false)]
         no_elevate: bool,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum PacketDriverCommand {
+    /// Inspect Packet Mode capability and driver status
+    Status,
+    /// Download and verify the Packet Mode driver (WinDivert on Windows / NFQUEUE check on Linux)
+    Install,
+    /// Stop the driver service and remove downloaded Packet Mode driver files or rules
+    Remove,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -204,7 +228,7 @@ pub struct CliArgs {
     #[arg(
         long = "tun",
         default_value_t = false,
-        conflicts_with = "proxy",
+        conflicts_with_all = ["proxy", "packet"],
         global = true
     )]
     pub tun: bool,
@@ -213,10 +237,61 @@ pub struct CliArgs {
     #[arg(
         long = "proxy",
         default_value_t = false,
-        conflicts_with = "tun",
+        conflicts_with_all = ["tun", "packet"],
         global = true
     )]
     pub proxy: bool,
+
+    /// Run in opt-in raw-packet kernel filter mode (Windows WinDivert / Linux NFQUEUE; last resort)
+    #[arg(
+        long = "packet",
+        default_value_t = false,
+        conflicts_with_all = ["tun", "proxy"],
+        global = true
+    )]
+    pub packet: bool,
+
+    /// Acknowledge the Packet Mode anti-cheat (Vanguard, FACEIT AC, EAC/BattlEye) and AV/PUA disclaimer
+    #[arg(long = "ack-packet-disclaimer", default_value_t = false, global = true)]
+    pub ack_packet_disclaimer: bool,
+
+    /// Opt-in LAN and console share: bind local proxy and encrypted DNS for RFC1918 private LAN peers only
+    #[arg(
+        long = "lan-share",
+        default_value_t = false,
+        conflicts_with = "no_lan_share",
+        global = true
+    )]
+    pub lan_share: bool,
+
+    /// Disable LAN share even if enabled in `config.toml`
+    #[arg(
+        long = "no-lan-share",
+        default_value_t = false,
+        conflicts_with = "lan_share",
+        hide = true,
+        global = true
+    )]
+    pub no_lan_share: bool,
+
+    /// Disable pure-userspace UDP/QUIC/WebRTC low-TTL decoy pre-burst in TUN mode
+    #[arg(
+        long = "no-udp-preburst",
+        default_value_t = false,
+        conflicts_with = "udp_preburst",
+        global = true
+    )]
+    pub no_udp_preburst: bool,
+
+    /// Enable pure-userspace UDP/QUIC/WebRTC low-TTL decoy pre-burst in TUN mode (enabled by default)
+    #[arg(
+        long = "udp-preburst",
+        default_value_t = false,
+        conflicts_with = "no_udp_preburst",
+        hide = true,
+        global = true
+    )]
+    pub udp_preburst: bool,
 
     /// Path to an alternate `config.toml` file
     #[arg(long = "config", global = true)]
@@ -518,6 +593,12 @@ struct ExplicitFlags {
     timeout_ms: bool,
     tun: bool,
     proxy: bool,
+    packet: bool,
+    ack_packet_disclaimer: bool,
+    lan_share: bool,
+    no_lan_share: bool,
+    udp_preburst: bool,
+    no_udp_preburst: bool,
     tun_ipv6: bool,
     no_tun_ipv6: bool,
 }
@@ -601,6 +682,12 @@ impl ExplicitFlags {
                     }
                     "tun" => flags.tun = true,
                     "proxy" => flags.proxy = true,
+                    "packet" => flags.packet = true,
+                    "ack-packet-disclaimer" => flags.ack_packet_disclaimer = true,
+                    "lan-share" => flags.lan_share = true,
+                    "no-lan-share" => flags.no_lan_share = true,
+                    "udp-preburst" => flags.udp_preburst = true,
+                    "no-udp-preburst" => flags.no_udp_preburst = true,
                     "tun-ipv6" => flags.tun_ipv6 = true,
                     "no-tun-ipv6" => flags.no_tun_ipv6 = true,
                     "config"
@@ -698,6 +785,8 @@ impl CliArgs {
 
         let conflicts = [
             (parsed.tun && parsed.proxy, "--tun", "--proxy"),
+            (parsed.tun && parsed.packet, "--tun", "--packet"),
+            (parsed.proxy && parsed.packet, "--proxy", "--packet"),
             (
                 explicit.enable_doh && explicit.no_doh,
                 "--enable-doh",
@@ -736,6 +825,18 @@ impl CliArgs {
                 "--allow-quic",
                 "--block-quic",
             ),
+            (
+                (parsed.lan_share || explicit.lan_share)
+                    && (parsed.no_lan_share || explicit.no_lan_share),
+                "--lan-share",
+                "--no-lan-share",
+            ),
+            (
+                (parsed.udp_preburst || explicit.udp_preburst)
+                    && (parsed.no_udp_preburst || explicit.no_udp_preburst),
+                "--udp-preburst",
+                "--no-udp-preburst",
+            ),
         ];
 
         for (conflicted, left, right) in conflicts {
@@ -763,7 +864,9 @@ impl CliArgs {
     ) -> RuntimeConfig {
         let explicit = ExplicitFlags::from_args(explicit_args);
 
-        let engine = if self.tun || explicit.tun {
+        let engine = if self.packet || explicit.packet {
+            EngineMode::Packet
+        } else if self.tun || explicit.tun {
             EngineMode::Tun
         } else if self.proxy || explicit.proxy {
             EngineMode::Proxy
@@ -934,6 +1037,29 @@ impl CliArgs {
             file_cfg.tun_ipv6.unwrap_or(false)
         };
 
+        let lan_share = if self.no_lan_share || explicit.no_lan_share {
+            false
+        } else if self.lan_share || explicit.lan_share {
+            true
+        } else {
+            file_cfg.lan_share.unwrap_or(false)
+        };
+
+        let udp_desync_preburst = if self.no_udp_preburst || explicit.no_udp_preburst {
+            false
+        } else if self.udp_preburst || explicit.udp_preburst {
+            true
+        } else {
+            file_cfg.udp_desync_preburst.unwrap_or(true)
+        };
+
+        let packet_warning_accepted = if self.ack_packet_disclaimer || explicit.ack_packet_disclaimer
+        {
+            true
+        } else {
+            file_cfg.packet_warning_accepted.unwrap_or(false)
+        };
+
         RuntimeConfig {
             engine,
             addr,
@@ -956,6 +1082,9 @@ impl CliArgs {
             connect_timeout,
             vpn_coexistence,
             tun_ipv6,
+            lan_share,
+            udp_desync_preburst,
+            packet_warning_accepted,
             debug: self.debug,
             quiet: self.quiet,
             windows_service: self.service,
@@ -1279,6 +1408,9 @@ mod tests {
             split_tunnel_apps: Some(vec!["discord.exe".to_string()]),
             vpn_coexistence: Some(VpnCoexistence::Warn),
             tun_ipv6: Some(true),
+            lan_share: Some(true),
+            udp_desync_preburst: Some(false),
+            packet_warning_accepted: Some(true),
             chunk_size: Some(4),
             bind: Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
             port: Some(9090),
@@ -1307,6 +1439,9 @@ mod tests {
         assert_eq!(cfg.split_tunnel.apps, vec!["discord.exe".to_string()]);
         assert_eq!(cfg.vpn_coexistence, VpnCoexistence::Warn);
         assert!(cfg.tun_ipv6);
+        assert!(cfg.lan_share);
+        assert!(!cfg.udp_desync_preburst);
+        assert!(cfg.packet_warning_accepted);
         assert_eq!(cfg.chunk_size, 4);
         assert_eq!(cfg.addr, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         assert_eq!(cfg.port, 9090);
@@ -1838,5 +1973,106 @@ mod tests {
         let wininet_cli = CliArgs::parse_from_iter(["vdpi", "--internal-wininet-notify"])
             .expect("hidden --internal-wininet-notify must parse");
         assert!(wininet_cli.internal_wininet_notify);
+    }
+
+    #[test]
+    fn parses_packet_lan_share_preburst_probe_and_packet_driver_cli() {
+        <CliArgs as clap::CommandFactory>::command().debug_assert();
+
+        let argv: Vec<String> = [
+            "vdpi",
+            "start",
+            "--packet",
+            "--ack-packet-disclaimer",
+            "--lan-share",
+            "--no-udp-preburst",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let cli = CliArgs::parse_from_iter(&argv).expect("valid v0.7.0 packet flags");
+        assert!(cli.packet);
+        assert!(cli.ack_packet_disclaimer);
+        assert!(cli.lan_share);
+        assert!(cli.no_udp_preburst);
+        let cfg = cli.resolve_runtime_config(&FileConfig::default(), &argv);
+        assert_eq!(cfg.engine, EngineMode::Packet);
+        assert!(cfg.packet_warning_accepted);
+        assert!(cfg.lan_share);
+        assert!(!cfg.udp_desync_preburst);
+
+        // Engine conflicts with --packet.
+        for pair in [("--packet", "--tun"), ("--packet", "--proxy")] {
+            let err = CliArgs::parse_from_iter(["vdpi", pair.0, pair.1])
+                .expect_err("engine mode flags must conflict");
+            assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+            let sub_err = CliArgs::parse_from_iter(["vdpi", pair.0, "start", pair.1])
+                .expect_err("engine mode flags across subcommand must conflict");
+            assert_eq!(sub_err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+
+        // `engine packet` subcommand.
+        let engine_pkt = CliArgs::parse_from_iter(["vdpi", "engine", "packet"])
+            .expect("valid engine packet");
+        assert_eq!(
+            engine_pkt.command,
+            Some(Command::Engine {
+                mode: Some(EngineMode::Packet)
+            })
+        );
+
+        // `probe` and `probe --json`.
+        let probe = CliArgs::parse_from_iter(["vdpi", "probe"]).expect("valid probe");
+        assert_eq!(probe.command, Some(Command::Probe { json: false }));
+        let probe_json =
+            CliArgs::parse_from_iter(["vdpi", "probe", "--json"]).expect("valid probe --json");
+        assert_eq!(probe_json.command, Some(Command::Probe { json: true }));
+
+        // `packet-driver` subcommands with and without `--json`.
+        let status = CliArgs::parse_from_iter(["vdpi", "packet-driver", "status"])
+            .expect("valid packet-driver status");
+        assert_eq!(
+            status.command,
+            Some(Command::PacketDriver {
+                json: false,
+                action: PacketDriverCommand::Status,
+            })
+        );
+        let status_json = CliArgs::parse_from_iter(["vdpi", "packet-driver", "status", "--json"])
+            .expect("valid packet-driver status --json");
+        assert_eq!(
+            status_json.command,
+            Some(Command::PacketDriver {
+                json: true,
+                action: PacketDriverCommand::Status,
+            })
+        );
+        let install_json = CliArgs::parse_from_iter(["vdpi", "packet-driver", "--json", "install"])
+            .expect("valid packet-driver --json install");
+        assert_eq!(
+            install_json.command,
+            Some(Command::PacketDriver {
+                json: true,
+                action: PacketDriverCommand::Install,
+            })
+        );
+        let remove = CliArgs::parse_from_iter(["vdpi", "packet-driver", "remove"])
+            .expect("valid packet-driver remove");
+        assert_eq!(
+            remove.command,
+            Some(Command::PacketDriver {
+                json: false,
+                action: PacketDriverCommand::Remove,
+            })
+        );
+        let remove_json = CliArgs::parse_from_iter(["vdpi", "packet-driver", "remove", "--json"])
+            .expect("valid packet-driver remove --json");
+        assert_eq!(
+            remove_json.command,
+            Some(Command::PacketDriver {
+                json: true,
+                action: PacketDriverCommand::Remove,
+            })
+        );
     }
 }

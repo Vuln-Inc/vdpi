@@ -7,12 +7,14 @@ use tracing::{debug, warn};
 use vdpi_core::config::{RuntimeConfig, VpnCoexistence};
 
 use crate::models::{
-    ActionErrorCodeDto, ActionResultDto, AppIconRequestDto, DesktopSettingsPayloadDto,
-    DesktopStatusSnapshotDto, DiagnosticsReportDto, DnsConfigUpdateDto, EngineModeDto,
-    GuiPreferencesDto, ServiceOperationDto, ServiceStateDto, SplitTunnelPayloadDto,
-    SplitTunnelSaveRequestDto, UpdateCheckPayloadDto,
+    ActionErrorCodeDto, ActionResultDto, AppIconRequestDto, AutoProbeReportDto,
+    DesktopSettingsPayloadDto, DesktopStatusSnapshotDto, DiagnosticsReportDto, DnsConfigUpdateDto,
+    EngineModeDto, GuiPreferencesDto, LanShareUpdateDto, PacketDriverProgressDto,
+    ServiceOperationDto, ServiceStateDto, SplitTunnelPayloadDto, SplitTunnelSaveRequestDto,
+    UpdateCheckPayloadDto,
 };
 use crate::state::DesktopAppState;
+pub use crate::PACKET_DRIVER_PROGRESS_EVENT;
 use crate::{
     actions, app_icons, diagnostics, preferences, sidecar, split, status, tray, STATUS_EVENT_NAME,
     TRAY_ACTION_RESULT_EVENT,
@@ -159,6 +161,15 @@ pub(crate) fn busy_result_for_operation(active_op: Option<ServiceOperationDto>) 
         }
         Some(ServiceOperationDto::UpdatingApp) => {
             "Desktop application update is already in progress.".to_string()
+        }
+        Some(ServiceOperationDto::InstallingPacketDriver) => {
+            "Packet driver installation is already in progress.".to_string()
+        }
+        Some(ServiceOperationDto::RemovingPacketDriver) => {
+            "Packet driver removal is already in progress.".to_string()
+        }
+        Some(ServiceOperationDto::ProbingNetwork) => {
+            "Network auto-probe is already in progress.".to_string()
         }
         None => "Another service action is already in progress.".to_string(),
     };
@@ -459,8 +470,14 @@ pub async fn handle_tray_toggle_protection(
                 },
             )
             .await;
+            let app_for_toggle = app.clone();
             let mut result = match tokio::task::spawn_blocking(move || {
-                actions::toggle_protection(should_connect)
+                let st = app_for_toggle.state::<DesktopAppState>();
+                if !should_connect && st.temporary_session_active() {
+                    actions::stop_temporary_session(&st)
+                } else {
+                    actions::toggle_protection(should_connect)
+                }
             })
             .await
             {
@@ -1233,6 +1250,252 @@ pub async fn open_external_url(url: String) -> ActionResultDto {
 }
 
 #[tauri::command]
+pub async fn install_packet_driver(app: AppHandle) -> Result<ActionResultDto, String> {
+    let state = app.state::<DesktopAppState>();
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+    let Ok(_guard) = state.action_lock.try_lock() else {
+        return Ok(busy_result_for_operation(state.active_operation()));
+    };
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+
+    let op_guard =
+        ServiceOperationGuard::acquire(&app, ServiceOperationDto::InstallingPacketDriver).await;
+
+    let initial = tokio::task::spawn_blocking(|| vdpi_packet::inspect_packet_driver_status(None))
+        .await
+        .map_err(|err| format!("Failed to inspect packet driver status: {err}"))?;
+    if !initial.supported {
+        let message = initial.message.unwrap_or_else(|| {
+            "Packet Mode is not supported on this platform. Use TUN or Proxy mode instead."
+                .to_string()
+        });
+        let mut result = ActionResultDto {
+            ok: false,
+            message,
+            needs_restart: None,
+            cancelled: None,
+            code: Some(ActionErrorCodeDto::PacketUnsupported),
+            snapshot: None,
+        };
+        result.snapshot =
+            refresh_and_broadcast_status_with_readiness(&app, Some(op_guard), ReadinessWait::None)
+                .await
+                .ok();
+        return Ok(result);
+    }
+
+    #[cfg(target_os = "windows")]
+    if !vdpi::platform::windows_service::is_elevated() {
+        let _ = app.emit_to(
+            tray::MAIN_WINDOW_LABEL,
+            PACKET_DRIVER_PROGRESS_EVENT,
+            &PacketDriverProgressDto {
+                stage: "downloading".to_string(),
+                percent: Some(20),
+                downloaded_bytes: 0,
+                total_bytes: None,
+                message: "Requesting administrator permission to download and verify WinDivert..."
+                    .to_string(),
+            },
+        );
+        let outcome = tokio::task::spawn_blocking(|| {
+            crate::sidecar::run_vdpi_cli_elevated(&["packet-driver", "install"], 120)
+        })
+        .await
+        .map_err(|err| format!("Packet driver install task failed: {err}"))?;
+        let mut result = actions::packet_driver_sidecar_result(
+            outcome,
+            "WinDivert driver downloaded and verified.",
+            "Failed to install Packet Mode driver",
+        );
+        if result.ok {
+            let _ = app.emit_to(
+                tray::MAIN_WINDOW_LABEL,
+                PACKET_DRIVER_PROGRESS_EVENT,
+                &PacketDriverProgressDto {
+                    stage: "ready".to_string(),
+                    percent: Some(100),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    message: "WinDivert verified and ready.".to_string(),
+                },
+            );
+        }
+        result.snapshot =
+            refresh_and_broadcast_status_with_readiness(&app, Some(op_guard), ReadinessWait::None)
+                .await
+                .ok();
+        return Ok(result);
+    }
+
+    let app_for_progress = app.clone();
+    let install_outcome = vdpi_packet::ensure_packet_driver_installed(None, move |progress| {
+        let dto = PacketDriverProgressDto::from(progress);
+        if let Err(err) =
+            app_for_progress.emit_to(tray::MAIN_WINDOW_LABEL, PACKET_DRIVER_PROGRESS_EVENT, &dto)
+        {
+            debug!(
+                error = %err,
+                "failed to emit vdpi://packet-driver-progress event"
+            );
+        }
+    })
+    .await;
+
+    let mut result = match install_outcome {
+        Ok(driver_status) => {
+            if !driver_status.supported {
+                ActionResultDto {
+                    ok: false,
+                    message: driver_status.message.unwrap_or_else(|| {
+                        "Packet Mode is not supported on this platform.".to_string()
+                    }),
+                    needs_restart: None,
+                    cancelled: None,
+                    code: Some(ActionErrorCodeDto::PacketUnsupported),
+                    snapshot: None,
+                }
+            } else if driver_status.requires_driver_download && !driver_status.installed {
+                ActionResultDto {
+                    ok: false,
+                    message: driver_status.message.unwrap_or_else(|| {
+                        "WinDivert packet driver could not be installed.".to_string()
+                    }),
+                    needs_restart: None,
+                    cancelled: None,
+                    code: Some(ActionErrorCodeDto::PacketDriverMissing),
+                    snapshot: None,
+                }
+            } else if driver_status.requires_driver_download && !driver_status.verified {
+                ActionResultDto {
+                    ok: false,
+                    message: driver_status.message.unwrap_or_else(|| {
+                        "WinDivert packet driver failed SHA-256 verification.".to_string()
+                    }),
+                    needs_restart: None,
+                    cancelled: None,
+                    code: Some(ActionErrorCodeDto::PacketDriverInvalid),
+                    snapshot: None,
+                }
+            } else {
+                ActionResultDto {
+                    ok: true,
+                    message: "Packet driver installed and verified.".to_string(),
+                    needs_restart: Some(false),
+                    cancelled: None,
+                    code: None,
+                    snapshot: None,
+                }
+            }
+        }
+        Err(err) => ActionResultDto::error(format!(
+            "Failed to install packet driver: {}",
+            vdpi_core::dns::redact_urls_in_text(&format!("{err:#}"))
+        )),
+    };
+
+    result.snapshot =
+        refresh_and_broadcast_status_with_readiness(&app, Some(op_guard), ReadinessWait::None)
+            .await
+            .ok();
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn remove_packet_driver(app: AppHandle) -> Result<ActionResultDto, String> {
+    let state = app.state::<DesktopAppState>();
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+    let Ok(_guard) = state.action_lock.try_lock() else {
+        return Ok(busy_result_for_operation(state.active_operation()));
+    };
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+
+    let op_guard =
+        ServiceOperationGuard::acquire(&app, ServiceOperationDto::RemovingPacketDriver).await;
+    let mut result = tokio::task::spawn_blocking(actions::remove_packet_driver)
+        .await
+        .map_err(|err| format!("Failed to remove packet driver: {err}"))?;
+
+    result.snapshot =
+        refresh_and_broadcast_status_with_readiness(&app, Some(op_guard), ReadinessWait::None)
+            .await
+            .ok();
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn run_auto_probe(app: AppHandle) -> Result<AutoProbeReportDto, String> {
+    let state = app.state::<DesktopAppState>();
+    if state.is_quitting() {
+        return Err("Application is shutting down.".to_string());
+    }
+    if let Some(busy_msg) = diagnostics_busy_error(state.active_operation()) {
+        return Err(busy_msg);
+    }
+    let Ok(_guard) = state.action_lock.try_lock() else {
+        return Err(busy_result_for_operation(state.active_operation()).message);
+    };
+    if state.is_quitting() {
+        return Err("Application is shutting down.".to_string());
+    }
+
+    let op_guard = ServiceOperationGuard::acquire(&app, ServiceOperationDto::ProbingNetwork).await;
+    let app_clone = app.clone();
+    let snapshot = tokio::task::spawn_blocking(move || {
+        let st = app_clone.state::<DesktopAppState>();
+        status::collect_status_snapshot_for_readiness(&st, false)
+    })
+    .await
+    .map_err(|err| format!("Failed to collect status snapshot for auto-probe: {err}"))?;
+
+    let report = diagnostics::run_auto_probe(&snapshot).await;
+    let _ = refresh_and_broadcast_status_with_readiness(&app, Some(op_guard), ReadinessWait::None)
+        .await;
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn save_lan_share(
+    app: AppHandle,
+    update: LanShareUpdateDto,
+) -> Result<ActionResultDto, String> {
+    let state = app.state::<DesktopAppState>();
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+    let Ok(_guard) = state.action_lock.try_lock() else {
+        return Ok(busy_result_for_operation(state.active_operation()));
+    };
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+
+    let op_guard = ServiceOperationGuard::acquire(&app, ServiceOperationDto::SavingConfig).await;
+    let mut result = tokio::task::spawn_blocking(move || actions::save_lan_share(update))
+        .await
+        .map_err(|err| format!("Failed to save LAN Share settings: {err}"))?;
+
+    let wait = if result.ok && result.needs_restart != Some(true) && result.message.contains("restarted")
+    {
+        ReadinessWait::Live
+    } else {
+        ReadinessWait::None
+    };
+    result.snapshot = refresh_and_broadcast_status_with_readiness(&app, Some(op_guard), wait)
+        .await
+        .ok();
+    Ok(result)
+}
+
+#[tauri::command]
 pub fn quit_app(app: AppHandle) -> Result<(), String> {
     if let Some(state) = app.try_state::<DesktopAppState>() {
         state.set_quitting(true);
@@ -1328,6 +1591,8 @@ mod tests {
                 ready: true,
                 message: None,
             },
+            packet_driver: Default::default(),
+            lan_share: Default::default(),
             split_tunnel_mode: SplitTunnelModeDto::All,
             split_tunnel_count: 0,
             config_path: String::new(),
@@ -1532,6 +1797,8 @@ mod tests {
                 ready: true,
                 message: None,
             },
+            packet_driver: Default::default(),
+            lan_share: Default::default(),
             split_tunnel_mode: SplitTunnelModeDto::All,
             split_tunnel_count: 0,
             config_path: String::new(),
@@ -1661,6 +1928,9 @@ mod tests {
             Some(ServiceOperationDto::SwitchingEngine),
             Some(ServiceOperationDto::SavingConfig),
             Some(ServiceOperationDto::UpdatingApp),
+            Some(ServiceOperationDto::InstallingPacketDriver),
+            Some(ServiceOperationDto::RemovingPacketDriver),
+            Some(ServiceOperationDto::ProbingNetwork),
         ] {
             let res = busy_result_for_operation(op);
             assert!(!res.ok);

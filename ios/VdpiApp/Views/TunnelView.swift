@@ -56,7 +56,7 @@ struct TunnelView: View {
     }
 
     private var diagnosticsBadgeColor: Color? {
-        if manager.doctorState.running {
+        if manager.doctorState.running || manager.autoProbeState.running {
             return palette.warning
         }
         if manager.doctorState.error != nil {
@@ -510,7 +510,14 @@ struct TunnelView: View {
                         currentRateBytesPerSec: manager.currentRateBytesPerSec
                     )
                     InsetDivider(leadingInset: 16)
-                    keyValueRow(l10n.metricStrategy, value: VdpiFormatters.formatStageLabel(t.stageLabel, language: appLanguage))
+                    keyValueRow(
+                        l10n.metricStrategy,
+                        value: VdpiFormatters.formatStageDisplay(
+                            stageNumber: t.stageNumber,
+                            stageLabel: t.stageLabel,
+                            language: appLanguage
+                        ) ?? VdpiFormatters.formatStageLabel(t.stageLabel, language: appLanguage)
+                    )
                     InsetDivider(leadingInset: 16)
                     keyValueRow(l10n.metricDns, value: dnsValue)
                     InsetDivider(leadingInset: 16)

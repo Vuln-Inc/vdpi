@@ -1167,6 +1167,28 @@ fn run_service_runtime(handle: ServiceStatusHandle, cfg: RuntimeConfig) -> Resul
     let power_notify_guard = SuspendResumeNotificationGuard::register();
 
     let result = rt.block_on(async move {
+        if cfg.engine == EngineMode::Packet {
+            match run_packet_service_runtime(handle, cfg.clone(), stop_rx.clone()).await {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    error!(
+                        error = %err,
+                        "Windows Packet mode service failed to initialize; falling back to proxy engine mode"
+                    );
+                    let _ = vdpi_packet::stop_packet_driver_service();
+                    let mut fallback_cfg = cfg;
+                    fallback_cfg.engine = EngineMode::Proxy;
+                    return run_proxy_service_runtime(
+                        handle,
+                        fallback_cfg,
+                        stop_rx,
+                        reconcile_rx,
+                        reconcile_events,
+                    )
+                    .await;
+                }
+            }
+        }
         if cfg.engine == EngineMode::Tun {
             match find_verified_wintun_dll() {
                 Ok(_) => {
@@ -1213,6 +1235,142 @@ fn run_service_runtime(handle: ServiceStatusHandle, cfg: RuntimeConfig) -> Resul
 
     drop(power_notify_guard);
     result
+}
+
+async fn run_packet_service_runtime(
+    handle: ServiceStatusHandle,
+    cfg: RuntimeConfig,
+    mut stop_rx: watch::Receiver<Option<StopReason>>,
+) -> Result<()> {
+    report_pending_status(handle, SERVICE_START_PENDING);
+
+    let driver_status = vdpi_packet::inspect_packet_driver_status(None);
+    if !driver_status.installed || !driver_status.verified {
+        vdpi_packet::ensure_packet_driver_installed(None, |_| {}).await?;
+    }
+
+    let ctx = EngineContext::new(cfg.clone())?;
+    ctx.attach_cache_file(windows_service_cache_path()).await;
+
+    let health_listener = bind_loopback_health_listener(DEFAULT_TUN_HEALTH_PORT)?;
+    let health_addr = health_listener.local_addr()?;
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let lan_proxy_task = if cfg.lan_share {
+        let mut lan_cfg = cfg.clone();
+        lan_cfg.addr = std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
+        match EngineContext::new(lan_cfg).and_then(|lan_ctx| {
+            bind_listeners(&lan_ctx).map(|bound| (lan_ctx, bound))
+        }) {
+            Ok((lan_ctx, bound_lan)) => Some(tokio::spawn(serve_until_shutdown(
+                bound_lan,
+                lan_ctx,
+                shutdown_rx.clone(),
+            ))),
+            Err(err) => {
+                warn!(error = %err, "LAN Share proxy listener failed to bind in Windows Packet service");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let meta_dns = cfg.dns_addr.clone();
+    let meta_fn: HealthMetaFn = Arc::new(move || HealthRuntimeMeta {
+        engine: EngineMode::Packet,
+        tun_interface: Some("windivert".to_string()),
+        physical_nic: None,
+        vpn_conflict: None,
+        dns_addr: Some(meta_dns.clone()),
+    });
+    let health_task = tokio::spawn(serve_health_until_shutdown(
+        health_listener,
+        ctx.clone(),
+        meta_fn,
+        shutdown_rx.clone(),
+    ));
+
+    write_runtime_state_with_meta(
+        health_addr,
+        None,
+        EngineMode::Packet,
+        Some("windivert".to_string()),
+        None,
+    );
+
+    let packet_cfg = vdpi_packet::PacketEngineConfig {
+        desync_tcp: true,
+        desync_udp: cfg.udp_desync_preburst,
+        bad_checksum_fake: true,
+        low_ttl_fake: 3,
+        split_pos: cfg.chunk_size.clamp(1, 32),
+        fake_repeats: 2,
+        block_quic: cfg.block_quic,
+        bypass_ips: Vec::new(),
+        driver_dir: None,
+    };
+    let packet_stats = Arc::new(vdpi_packet::PacketEngineStats::default());
+    let (packet_done_tx, mut packet_done_rx) = watch::channel(false);
+    let engine_shutdown_rx = shutdown_rx.clone();
+    let mut packet_task = tokio::spawn(async move {
+        let res = vdpi_packet::run_packet_engine(packet_cfg, packet_stats, engine_shutdown_rx).await;
+        let _ = packet_done_tx.send(true);
+        res
+    });
+
+    report_service_status(
+        handle,
+        SERVICE_RUNNING,
+        SERVICE_ACCEPTED_CONTROLS,
+        NO_ERROR,
+        0,
+        0,
+    );
+    info!(
+        engine = "packet",
+        backend = "windivert",
+        lan_share = cfg.lan_share,
+        "vdpi Windows service running in Packet mode"
+    );
+
+    tokio::select! {
+        _ = async {
+            while stop_rx.borrow().is_none() {
+                if stop_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        } => {
+            info!("Windows service stop requested; shutting down Packet mode");
+        }
+        _ = async {
+            while !*packet_done_rx.borrow() {
+                if packet_done_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        } => {}
+    }
+
+    report_pending_status(handle, SERVICE_STOP_PENDING);
+    let _ = shutdown_tx.send(true);
+    let packet_res = match tokio::time::timeout(Duration::from_secs(5), &mut packet_task).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(join_err)) => Err(anyhow::anyhow!("packet engine task panicked: {join_err}")),
+        Err(_) => {
+            packet_task.abort();
+            Ok(())
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(3), health_task).await;
+    if let Some(task) = lan_proxy_task {
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+    }
+    clear_runtime_state(std::process::id());
+    let _ = tokio::task::spawn_blocking(vdpi_packet::stop_packet_driver_service).await;
+    packet_res
 }
 
 async fn run_tun_service_runtime(

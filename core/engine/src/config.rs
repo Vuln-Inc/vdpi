@@ -36,6 +36,10 @@ pub enum EngineMode {
     /// Transparent system-wide virtual TUN adapter (Wintun / utun / /dev/net/tun).
     #[cfg_attr(feature = "cli", value(name = "tun"))]
     Tun,
+    /// Raw-packet kernel filter mode (Windows WinDivert on-demand / Linux NFQUEUE).
+    /// Advanced last-resort mode for strict ISPs when TUN and Proxy do not work.
+    #[cfg_attr(feature = "cli", value(name = "packet"))]
+    Packet,
 }
 
 impl EngineMode {
@@ -43,6 +47,7 @@ impl EngineMode {
         match self {
             Self::Proxy => "proxy",
             Self::Tun => "tun",
+            Self::Packet => "packet",
         }
     }
 }
@@ -238,6 +243,12 @@ pub struct RuntimeConfig {
     pub connect_timeout: Duration,
     pub vpn_coexistence: VpnCoexistence,
     pub tun_ipv6: bool,
+    /// Opt-in LAN & console share: bind local proxy + DNS for RFC1918 private LAN peers only.
+    pub lan_share: bool,
+    /// Pure-userspace UDP/QUIC/WebRTC low-TTL decoy pre-burst in TUN mode across all platforms.
+    pub udp_desync_preburst: bool,
+    /// Persisted acknowledgement of the Packet Mode anti-cheat & last-resort disclaimer.
+    pub packet_warning_accepted: bool,
     pub debug: bool,
     pub quiet: bool,
     pub windows_service: bool,
@@ -267,6 +278,9 @@ impl Default for RuntimeConfig {
             connect_timeout: Duration::from_millis(8000),
             vpn_coexistence: VpnCoexistence::AutoYield,
             tun_ipv6: false,
+            lan_share: false,
+            udp_desync_preburst: true,
+            packet_warning_accepted: false,
             debug: false,
             quiet: false,
             windows_service: false,

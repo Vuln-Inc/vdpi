@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-02
+
+### Added
+- Expanded the adaptive userspace TLS desync engine to 11 stages and added userspace UDP/QUIC low-TTL pre-burst across Windows, macOS, Linux, Android, and iOS.
+- Added optional last-resort Packet Mode using on-demand SHA-256-verified WinDivert v2.2.2-A on Windows (never bundled in default releases, with automatic driver stop and unload on pause, stop, or switch to TUN) and NFQUEUE on Linux.
+- Added fast 5-second Auto-Probe (`vdpi probe`) to detect and cache a working desync strategy for the current ISP.
+- Added opt-in LAN and Console Share (`--lan-share`) restricted to local RFC1918 subnets.
+
+### Changed
+- Updated Desktop onboarding, README documentation, and engine switchers to explain TUN (default), Proxy, and Packet Mode along with Packet Mode anticheat and antivirus warnings.
+
 ## [0.6.6] - 2026-12-01
 
 ### Added
@@ -299,7 +310,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Configured `CODE_SIGN_ENTITLEMENTS` in iOS `project.yml` so XcodeGen preserves `.entitlements` files.
 - Fixed release workflow entitlement verification and restricted automatic release runs to version tags and manual dispatch.
 
-[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.6...HEAD
+[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.6...v0.7.0
 [0.6.6]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.3...v0.6.4

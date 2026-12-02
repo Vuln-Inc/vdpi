@@ -497,7 +497,7 @@ const FALLBACK_STYLES = `
   display: block;
   width: 100%;
   height: auto;
-  max-height: 104px;
+  max-height: 86px;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -581,13 +581,56 @@ const FALLBACK_STYLES = `
 :where(.onboarding-compare-card) {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
+  gap: 6px;
+  padding: 10px 12px;
   border-radius: var(--radius-lg, 10px);
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.10));
   background: var(--bg-surface, #131518);
   min-width: 0;
   box-sizing: border-box;
+}
+
+:where(.onboarding-packet-callout) {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: var(--radius-lg, 10px);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.10));
+  border-left: 3px solid var(--status-warning, #FF9F0A);
+  background: var(--bg-surface, #131518);
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+:where(.onboarding-packet-desc) {
+  margin: 0;
+  font-size: var(--text-sm, 12px);
+  font-weight: var(--weight-regular, 400);
+  line-height: 17px;
+  color: var(--ink-secondary, #A1A6B0);
+}
+
+:where(.onboarding-packet-warn) {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--status-warning-fg, #FF9F0A);
+}
+
+:where(.onboarding-packet-warn svg) {
+  margin-top: 1.5px;
+  flex-shrink: 0;
+}
+
+:where(.onboarding-packet-note) {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--ink-tertiary, #949BA8);
 }
 
 :where(.onboarding-compare-header) {
@@ -865,6 +908,7 @@ const FALLBACK_STYLES = `
 :where([data-theme="light"] .onboarding-lang-card),
 :where([data-theme="light"] .onboarding-system-lang-row),
 :where([data-theme="light"] .onboarding-compare-card),
+:where([data-theme="light"] .onboarding-packet-callout),
 :where([data-theme="light"] .onboarding-control-card),
 :where([data-theme="light"] .onboarding-engine-bar),
 :where([data-theme="light"] .onboarding-mode-card),
@@ -881,6 +925,7 @@ const FALLBACK_STYLES = `
   :where(:root:not([data-theme="dark"]) .onboarding-lang-card),
   :where(:root:not([data-theme="dark"]) .onboarding-system-lang-row),
   :where(:root:not([data-theme="dark"]) .onboarding-compare-card),
+  :where(:root:not([data-theme="dark"]) .onboarding-packet-callout),
   :where(:root:not([data-theme="dark"]) .onboarding-control-card),
   :where(:root:not([data-theme="dark"]) .onboarding-engine-bar),
   :where(:root:not([data-theme="dark"]) .onboarding-mode-card),
@@ -1615,7 +1660,9 @@ export function OnboardingModal({
   const installedEngineLabel =
     status?.configuredEngine === "proxy"
       ? tOnboarding(lang, "engineProxyOption")
-      : "TUN";
+      : status?.configuredEngine === "packet"
+        ? tOnboarding(lang, "enginePacketTitle")
+        : "TUN";
   const installedStateLabel =
     status?.serviceState === "running"
       ? tOnboarding(lang, "stateRunning")
@@ -1628,10 +1675,17 @@ export function OnboardingModal({
       : launchMode === "run"
         ? effectiveEngine === "tun"
           ? tOnboarding(lang, "ctaRunTun")
-          : tOnboarding(lang, "ctaRunProxy")
+          : effectiveEngine === "packet"
+            ? tOnboarding(lang, "ctaRunPacket")
+            : tOnboarding(lang, "ctaRunProxy")
         : effectiveEngine === "tun"
           ? tOnboarding(lang, "ctaInstallTun")
-          : tOnboarding(lang, "ctaInstallProxy");
+          : effectiveEngine === "packet"
+            ? tOnboarding(lang, "ctaInstallPacket")
+            : tOnboarding(lang, "ctaInstallProxy");
+
+  const packetModeSupported =
+    status?.packetDriver?.supported !== false && status?.platform !== "macos";
 
   const dismissLabel = isReplay
     ? tOnboarding(lang, "btnClose")
@@ -1920,6 +1974,35 @@ export function OnboardingModal({
                   </ul>
                 </section>
               </div>
+
+              <section
+                className="onboarding-packet-callout"
+                data-testid="onboarding-packet-callout"
+              >
+                <div className="onboarding-compare-header">
+                  <h3 className="onboarding-card-title">
+                    {tOnboarding(lang, "enginePacketTitle")}
+                  </h3>
+                  <span className="badge badge-warn">
+                    {tOnboarding(lang, "enginePacketBadge")}
+                  </span>
+                </div>
+                {packetModeSupported ? (
+                  <>
+                    <p className="onboarding-packet-desc">
+                      {tOnboarding(lang, "enginePacketPoint1")}
+                    </p>
+                    <p className="onboarding-packet-warn">
+                      <IconAlert size={13} />
+                      <span>{tOnboarding(lang, "enginePacketWarning")}</span>
+                    </p>
+                  </>
+                ) : (
+                  <p className="onboarding-packet-desc">
+                    {tOnboarding(lang, "enginePacketUnsupportedHint")}
+                  </p>
+                )}
+              </section>
             </>
           ) : null}
 
@@ -2067,6 +2150,14 @@ export function OnboardingModal({
                           : tOnboarding(lang, "engineProxyHint")}
                       </p>
                     )}
+                    {packetModeSupported ? (
+                      <p
+                        className="onboarding-packet-note"
+                        data-testid="onboarding-packet-note"
+                      >
+                        {tOnboarding(lang, "startModesSummary")}
+                      </p>
+                    ) : null}
                   </div>
 
                   <div

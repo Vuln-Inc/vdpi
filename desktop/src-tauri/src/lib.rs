@@ -32,6 +32,9 @@ pub const TRAY_ACTION_RESULT_EVENT: &str = "vdpi://tray-action-result";
 /// Event channel carrying live [`models::AppUpdateProgressDto`] updates during desktop self-update.
 pub const APP_UPDATE_PROGRESS_EVENT: &str = "vdpi://app-update-progress";
 
+/// Event channel carrying live [`models::PacketDriverProgressDto`] updates during packet driver installation.
+pub const PACKET_DRIVER_PROGRESS_EVENT: &str = "vdpi://packet-driver-progress";
+
 const VISIBLE_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const HIDDEN_TRAY_POLL_INTERVAL: Duration = Duration::from_secs(15);
 const MIN_WAKE_INTERVAL: Duration = Duration::from_millis(500);
@@ -646,6 +649,10 @@ pub fn run() {
             commands::open_app_folder,
             commands::open_external_url,
             commands::quit_app,
+            commands::install_packet_driver,
+            commands::remove_packet_driver,
+            commands::run_auto_probe,
+            commands::save_lan_share,
         ])
         .build(tauri::generate_context!());
 

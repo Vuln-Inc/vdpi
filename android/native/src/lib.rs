@@ -16,7 +16,7 @@ use vdpi_core::binder::OutboundBinder;
 use vdpi_core::desync::EngineContext;
 #[cfg(unix)]
 use vdpi_tun::config::TunProfile;
-use vdpi_tun::doctor::run_doctor;
+use vdpi_tun::doctor::{run_auto_probe_with_binder, run_doctor_with_binder};
 use vdpi_tun::events::EventRing;
 use vdpi_tun::pipeline::TunStats;
 
@@ -467,14 +467,23 @@ pub fn snapshot_json() -> String {
     serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string())
 }
 
+fn active_outbound_binder(mgr: &TunnelManager) -> Option<Arc<dyn OutboundBinder>> {
+    mgr.active
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|t| t.ctx.outbound_binder.clone())
+}
+
 pub fn run_doctor_json(config_json: &str) -> String {
     let cfg = AndroidConfig::from_json_str(config_json).unwrap_or_default();
     let Ok(mgr) = manager() else {
         return r#"{"ok":false,"checks":[]}"#.to_string();
     };
+    let binder = active_outbound_binder(mgr);
     mgr.events
         .push("info", "doctor", "running live connectivity diagnostics");
-    let report = mgr.runtime.block_on(run_doctor(&cfg));
+    let report = mgr.runtime.block_on(run_doctor_with_binder(&cfg, binder));
     let passed = report.checks.iter().filter(|c| c.passed).count();
     mgr.events.push(
         if report.ok { "info" } else { "warn" },
@@ -485,4 +494,78 @@ pub fn run_doctor_json(config_json: &str) -> String {
         ),
     );
     serde_json::to_string(&report).unwrap_or_else(|_| r#"{"ok":false,"checks":[]}"#.to_string())
+}
+
+pub fn run_auto_probe_json(config_json: &str) -> String {
+    const FALLBACK: &str = r#"{"ok":false,"hosts":[],"recommended_mode":"tun","elapsed_ms":0,"winning_stage":null,"stage_label":null,"detail":"runtime unavailable"}"#;
+    let cfg = AndroidConfig::from_json_str(config_json).unwrap_or_default();
+    let Ok(mgr) = manager() else {
+        return FALLBACK.to_string();
+    };
+    let binder = active_outbound_binder(mgr);
+    let mut runtime_cfg = cfg.into_runtime_config();
+    runtime_cfg.disable_system_dns_fallback = true;
+    mgr.events
+        .push("info", "probe", "running 5-second ISP auto-probe");
+    let report = mgr
+        .runtime
+        .block_on(run_auto_probe_with_binder(&runtime_cfg, binder));
+
+    if report.ok {
+        let active_ctx = mgr
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|t| t.ctx.clone());
+        if let Some(ctx) = active_ctx {
+            let winning = report.winning_stage;
+            let host_wins: Vec<(String, u8)> = report
+                .hosts
+                .iter()
+                .filter_map(|h| {
+                    h.winning_stage
+                        .filter(|&s| (1..=11).contains(&s))
+                        .map(|s| (h.host.to_ascii_lowercase(), s))
+                })
+                .collect();
+            mgr.runtime.block_on(async move {
+                if !host_wins.is_empty() {
+                    let mut guard = ctx.adaptive_cache.write().await;
+                    for (host, stage_num) in host_wins {
+                        guard.insert(
+                            host,
+                            vdpi_core::desync::LearnedStrategy::from_u8(stage_num - 1),
+                        );
+                    }
+                    ctx.telemetry
+                        .learned_hosts
+                        .store(guard.len(), std::sync::atomic::Ordering::Relaxed);
+                }
+                if let Some(stage_num) = winning.filter(|&s| (1..=11).contains(&s)) {
+                    let strat = vdpi_core::desync::LearnedStrategy::from_u8(stage_num - 1);
+                    ctx.preferred_isp_stage
+                        .store(strat as u8, std::sync::atomic::Ordering::Relaxed);
+                }
+                vdpi_tun::flush_engine_cache(&ctx).await;
+            });
+        }
+    }
+
+    let reachable_count = report.hosts.iter().filter(|h| h.reachable).count();
+    let stage_summary = match (report.winning_stage, report.stage_label.as_deref()) {
+        (Some(num), Some(label)) => format!("stage {num} ({label})"),
+        (Some(num), None) => format!("stage {num}"),
+        _ => "no winning stage".to_string(),
+    };
+    mgr.events.push(
+        if report.ok { "info" } else { "warn" },
+        "probe",
+        format!(
+            "auto-probe finished in {}ms ({reachable_count}/{} hosts, {stage_summary})",
+            report.elapsed_ms,
+            report.hosts.len()
+        ),
+    );
+    serde_json::to_string(&report).unwrap_or_else(|_| FALLBACK.to_string())
 }

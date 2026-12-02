@@ -5,6 +5,7 @@ import type {
   ActionResult,
   AppIconRequest,
   AppUpdateProgress,
+  AutoProbeReport,
   CliVersionRelation,
   DesktopSettingsPayload,
   DesktopStatusSnapshot,
@@ -14,7 +15,10 @@ import type {
   DnsConfigUpdate,
   EngineMode,
   GuiPreferences,
+  LanShareStatus,
   LiveTelemetry,
+  PacketDriverProgress,
+  PacketDriverStatus,
   ServiceOperation,
   ServiceState,
   SplitTunnelMode,
@@ -36,22 +40,27 @@ import {
 
 export const STATUS_EVENT = "vdpi://status";
 export const APP_UPDATE_PROGRESS_EVENT = "vdpi://app-update-progress";
+export const PACKET_DRIVER_PROGRESS_EVENT = "vdpi://packet-driver-progress";
 
 export type AppFolderTarget = "config" | "logs" | "app";
 
-const APP_VERSION = "0.6.6";
+const APP_VERSION = "0.7.0";
+const WINDIVERT_VERSION = "2.2.2-A";
 const READ_IPC_TIMEOUT_MS = 15_000;
 const APP_ICONS_TIMEOUT_MS = 10_000;
 const UPDATE_IPC_TIMEOUT_MS = 25_000;
 const APP_UPDATE_IPC_TIMEOUT_MS = 180_000;
 const DIAGNOSTICS_IPC_TIMEOUT_MS = 30_000;
+const AUTO_PROBE_TIMEOUT_MS = 45_000;
 const SERVICE_ACTION_TIMEOUT_MS = 180_000;
+const PACKET_DRIVER_TIMEOUT_MS = 180_000;
 const MAX_DOMAIN_ENTRIES = 512;
 const MAX_SPLIT_TUNNEL_APPS = 256;
 const MOCK_CONFIG_DIR = "C:\\Users\\demo\\AppData\\Roaming\\vdpi";
 const MOCK_CONFIG_PATH = `${MOCK_CONFIG_DIR}\\config.toml`;
 const MOCK_LOGS_DIR = `${MOCK_CONFIG_DIR}\\logs`;
 const MOCK_APP_DIR = "C:\\Program Files\\vdpi";
+const MOCK_PACKET_DRIVER_DIR = "C:\\ProgramData\\vdpi\\runtime\\packet";
 const EMPTY_INCLUDE_WARNING =
   "Warning: empty Include protects no apps until at least one application is added.";
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
@@ -436,6 +445,17 @@ function displayNameFromExe(exeName: string): string {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
+function formatEngineLabel(engine: EngineMode): string {
+  switch (engine) {
+    case "tun":
+      return "TUN";
+    case "packet":
+      return "Packet";
+    case "proxy":
+      return "Proxy";
+  }
+}
+
 interface MockStore {
   snapshotSeq: number;
   serviceState: ServiceState;
@@ -448,6 +468,8 @@ interface MockStore {
   temporarySession: boolean;
   vpnConflict: string | null;
   wintun: WintunStatus;
+  packetDriver: PacketDriverStatus;
+  lanShare: LanShareStatus;
   traySupported: boolean;
   configWarning: string | null;
   settings: DesktopSettingsPayload;
@@ -466,17 +488,23 @@ function buildLiveTelemetry(
 ): LiveTelemetry {
   const step = DETERMINISTIC_TELEMETRY_STEPS[0];
   const isTun = settings.engine === "tun";
+  const isPacket = settings.engine === "packet";
+  const tracksUdp = isTun || isPacket;
   return {
     running: true,
     engine: settings.engine,
     addr: "127.0.0.1",
     port: 18080,
-    socksPort: isTun ? null : 11080,
+    socksPort: settings.engine === "proxy" ? 11080 : null,
     tunInterface: isTun ? "vdpi-tun0" : null,
-    physicalNic: isTun ? "Ethernet" : null,
+    physicalNic: tracksUdp ? "Ethernet" : null,
     vpnConflict,
     version: version ?? previous?.version ?? APP_VERSION,
-    mode: isTun ? "tun-adaptive" : "proxy-adaptive",
+    mode: isTun
+      ? "tun-adaptive"
+      : isPacket
+        ? "packet-desync"
+        : "proxy-adaptive",
     dohEnabled: settings.effectiveDoh,
     dnsDisplay: settings.dnsDisplay,
     blockQuic: settings.blockQuic,
@@ -484,13 +512,13 @@ function buildLiveTelemetry(
     totalConnections: previous?.totalConnections ?? 412,
     learnedHosts: previous?.learnedHosts ?? 24,
     ispStage: previous?.ispStage ?? "ComboMultiRecord",
-    udpFlowsActive: isTun
+    udpFlowsActive: tracksUdp
       ? (previous?.udpFlowsActive ?? step.udpFlowsActive)
       : 0,
     quicBlocked:
-      isTun && settings.blockQuic ? (previous?.quicBlocked ?? 34) : 0,
+      tracksUdp && settings.blockQuic ? (previous?.quicBlocked ?? 34) : 0,
     dnsQueries: previous?.dnsQueries ?? 286,
-    rssKb: isTun ? 18432 : 12288,
+    rssKb: isTun ? 18432 : isPacket ? 14336 : 12288,
     bytesRx: previous?.bytesRx ?? 48_234_496,
     bytesTx: previous?.bytesTx ?? 9_646_899,
     rxRateBps: step.rxRateBps,
@@ -506,6 +534,7 @@ function createInitialMockStore(): MockStore {
   const previewOnboarding = search?.get("onboarding") === "1";
   const previewNotInstalled =
     previewOnboarding || search?.get("not_installed") === "1";
+  const previewPacketReady = search?.get("packet_ready") === "1";
   const previewThemeParam = search?.get("theme");
   const previewTheme =
     previewThemeParam === "dark" || previewThemeParam === "light"
@@ -527,6 +556,8 @@ function createInitialMockStore(): MockStore {
     includeDomains: [],
     splitTunnelMode: "exclude",
     splitTunnelApps: ["Discord.exe", "steam.exe"],
+    lanShare: false,
+    packetWarningAccepted: previewPacketReady,
     gui: {
       theme: previewTheme,
       language: "system",
@@ -554,6 +585,26 @@ function createInitialMockStore(): MockStore {
       ready: true,
       message: null,
     },
+    packetDriver: {
+      supported: true,
+      backend: "windivert",
+      requiresDriverDownload: true,
+      installed: previewPacketReady,
+      verified: previewPacketReady,
+      driverActive: false,
+      anticheatWarning: true,
+      version: WINDIVERT_VERSION,
+      installDir: MOCK_PACKET_DRIVER_DIR,
+      message: null,
+    },
+    lanShare: {
+      enabled: false,
+      lanIp: "192.168.1.42",
+      httpPort: 18080,
+      proxyPort: 18080,
+      socksPort: 11080,
+      dnsPort: 53,
+    },
     traySupported: true,
     configWarning: null,
     settings,
@@ -571,6 +622,9 @@ let mockStore: MockStore = createInitialMockStore();
 const mockSubscribers = new Set<(snapshot: DesktopStatusSnapshot) => void>();
 const mockAppUpdateSubscribers = new Set<
   (progress: AppUpdateProgress) => void
+>();
+const mockPacketDriverSubscribers = new Set<
+  (progress: PacketDriverProgress) => void
 >();
 let mockTickerId: ReturnType<typeof setInterval> | null = null;
 let mockVisibilityListening = false;
@@ -618,6 +672,8 @@ function cloneSnapshot(store: MockStore): DesktopStatusSnapshot {
       ready: store.wintun.ready,
       message: store.wintun.message,
     },
+    packetDriver: { ...store.packetDriver },
+    lanShare: { ...store.lanShare },
     splitTunnelMode: store.settings.splitTunnelMode,
     splitTunnelCount: store.settings.splitTunnelApps.length,
     configPath: MOCK_CONFIG_PATH,
@@ -675,6 +731,10 @@ function emitMockStatus(): void {
         ...snapshot,
         live: snapshot.live ? { ...snapshot.live } : null,
         wintun: { ...snapshot.wintun },
+        packetDriver: snapshot.packetDriver
+          ? { ...snapshot.packetDriver }
+          : undefined,
+        lanShare: snapshot.lanShare ? { ...snapshot.lanShare } : undefined,
       });
     } catch {
       // Isolate individual subscriber failures.
@@ -689,7 +749,9 @@ function advanceMockTelemetryTick(): void {
   mockStore.tickIndex =
     (mockStore.tickIndex + 1) % DETERMINISTIC_TELEMETRY_STEPS.length;
   const step = DETERMINISTIC_TELEMETRY_STEPS[mockStore.tickIndex];
-  const isTun = mockStore.settings.engine === "tun";
+  const tracksUdp =
+    mockStore.settings.engine === "tun" ||
+    mockStore.settings.engine === "packet";
 
   mockStore.live = {
     ...mockStore.live,
@@ -699,10 +761,10 @@ function advanceMockTelemetryTick(): void {
     bytesTx: mockStore.live.bytesTx + step.txRateBps,
     activeConnections: step.activeConnections,
     totalConnections: mockStore.live.totalConnections + step.tlsDelta,
-    udpFlowsActive: isTun ? step.udpFlowsActive : 0,
+    udpFlowsActive: tracksUdp ? step.udpFlowsActive : 0,
     dnsQueries: mockStore.live.dnsQueries + step.dnsDelta,
     quicBlocked:
-      isTun && mockStore.settings.blockQuic
+      tracksUdp && mockStore.settings.blockQuic
         ? mockStore.live.quicBlocked + step.quicDelta
         : mockStore.live.quicBlocked,
     tlsHandshakes: mockStore.live.tlsHandshakes + step.tlsDelta,
@@ -823,7 +885,7 @@ function buildMockDiagnosticsReport(store: MockStore): DiagnosticsReport {
   const ranAtMs = Date.now();
   const isRunning = store.serviceState === "running" && store.live !== null;
   const isNotInstalled = store.serviceState === "not_installed";
-  const engineLabel = store.settings.engine === "tun" ? "TUN" : "Proxy";
+  const engineLabel = formatEngineLabel(store.settings.engine);
 
   const splitSummary = formatSplitSummaryLabel(
     store.settings.splitTunnelMode,
@@ -873,7 +935,7 @@ function buildMockDiagnosticsReport(store: MockStore): DiagnosticsReport {
         summary:
           store.settings.engine === "tun"
             ? "wintun.dll verified and ready for TUN adapter"
-            : "wintun.dll available (not required in Proxy mode)",
+            : `wintun.dll available (not required in ${engineLabel} mode)`,
         detail: null,
       }
     : {
@@ -964,14 +1026,18 @@ function buildMockDiagnosticsReport(store: MockStore): DiagnosticsReport {
           target:
             store.settings.engine === "tun"
               ? (store.live.tunInterface ?? "vdpi-tun0")
-              : `${store.live.addr}:${store.live.port}`,
+              : store.settings.engine === "packet"
+                ? `WinDivert ${store.packetDriver.version}`
+                : `${store.live.addr}:${store.live.port}`,
           status: "pass",
           latencyMs: 2,
           summary: `${engineLabel} active (v${APP_VERSION}) · ${store.live.activeConnections} TCP flows`,
           detail:
             store.settings.engine === "tun"
               ? `Adapter ${store.live.tunInterface ?? "vdpi-tun0"} via ${store.live.physicalNic ?? "Ethernet"} · adaptive stage ${store.live.ispStage ?? "ComboMultiRecord"}`
-              : `HTTP ${store.live.addr}:${store.live.port} · SOCKS5 :${store.live.socksPort ?? 11080}`,
+              : store.settings.engine === "packet"
+                ? `Packet filter via ${store.packetDriver.backend} (${store.packetDriver.version}) · adaptive stage ${store.live.ispStage ?? "ComboMultiRecord"}`
+                : `HTTP ${store.live.addr}:${store.live.port} · SOCKS5 :${store.live.socksPort ?? 11080}`,
         }
       : {
           id: "service_hygiene",
@@ -1029,6 +1095,7 @@ export function resetMockIpcState(): void {
   removeMockVisibilityListener();
   mockSubscribers.clear();
   mockAppUpdateSubscribers.clear();
+  mockPacketDriverSubscribers.clear();
   mockStore = createInitialMockStore();
 }
 
@@ -1132,6 +1199,10 @@ export async function toggleProtection(
     }
     mockStore.serviceState = "stopped";
     mockStore.live = null;
+    mockStore.packetDriver = {
+      ...mockStore.packetDriver,
+      driverActive: false,
+    };
     emitMockStatus();
     return {
       ok: true,
@@ -1139,14 +1210,23 @@ export async function toggleProtection(
     };
   }
 
+  const engineLabel = formatEngineLabel(mockStore.settings.engine);
   if (isActive) {
     return {
       ok: true,
-      message: `Protection is already active (${mockStore.settings.engine === "tun" ? "TUN" : "Proxy"}).`,
+      message: `Protection is already active (${engineLabel}).`,
     };
   }
 
   mockStore.serviceState = "running";
+  if (mockStore.settings.engine === "packet") {
+    mockStore.packetDriver = {
+      ...mockStore.packetDriver,
+      installed: true,
+      verified: true,
+      driverActive: true,
+    };
+  }
   mockStore.live = buildLiveTelemetry(
     mockStore.settings,
     mockStore.vpnConflict,
@@ -1156,7 +1236,7 @@ export async function toggleProtection(
   emitMockStatus();
   return {
     ok: true,
-    message: `Protection active (${mockStore.settings.engine === "tun" ? "TUN" : "Proxy"}).`,
+    message: `Protection active (${engineLabel}).`,
   };
 }
 
@@ -1169,7 +1249,7 @@ export async function switchEngine(engine: EngineMode): Promise<ActionResult> {
     );
   }
 
-  const label = engine === "tun" ? "TUN" : "Proxy";
+  const label = formatEngineLabel(engine);
   if (mockStore.settings.engine === engine) {
     return {
       ok: true,
@@ -1181,10 +1261,19 @@ export async function switchEngine(engine: EngineMode): Promise<ActionResult> {
   mockStore.settings = {
     ...mockStore.settings,
     engine,
+    packetWarningAccepted:
+      engine === "packet" ? true : mockStore.settings.packetWarningAccepted,
   };
   mockStore.wintun = {
     ...mockStore.wintun,
     required: engine === "tun",
+  };
+  mockStore.packetDriver = {
+    ...mockStore.packetDriver,
+    installed: engine === "packet" ? true : mockStore.packetDriver.installed,
+    verified: engine === "packet" ? true : mockStore.packetDriver.verified,
+    driverActive:
+      engine === "packet" && mockStore.serviceState === "running",
   };
 
   if (mockStore.serviceState === "running") {
@@ -1580,10 +1669,22 @@ export async function installService(
   mockStore.settings = {
     ...mockStore.settings,
     engine: targetEngine,
+    packetWarningAccepted:
+      targetEngine === "packet"
+        ? true
+        : mockStore.settings.packetWarningAccepted,
   };
   mockStore.wintun = {
     ...mockStore.wintun,
     required: targetEngine === "tun",
+  };
+  mockStore.packetDriver = {
+    ...mockStore.packetDriver,
+    installed:
+      targetEngine === "packet" ? true : mockStore.packetDriver.installed,
+    verified:
+      targetEngine === "packet" ? true : mockStore.packetDriver.verified,
+    driverActive: targetEngine === "packet",
   };
   mockStore.serviceState = "running";
   mockStore.temporarySession = false;
@@ -1640,10 +1741,22 @@ export async function startTemporarySession(
   mockStore.settings = {
     ...mockStore.settings,
     engine: targetEngine,
+    packetWarningAccepted:
+      targetEngine === "packet"
+        ? true
+        : mockStore.settings.packetWarningAccepted,
   };
   mockStore.wintun = {
     ...mockStore.wintun,
     required: targetEngine === "tun",
+  };
+  mockStore.packetDriver = {
+    ...mockStore.packetDriver,
+    installed:
+      targetEngine === "packet" ? true : mockStore.packetDriver.installed,
+    verified:
+      targetEngine === "packet" ? true : mockStore.packetDriver.verified,
+    driverActive: targetEngine === "packet",
   };
   mockStore.temporarySession = true;
   mockStore.live = buildLiveTelemetry(
@@ -1656,7 +1769,7 @@ export async function startTemporarySession(
 
   return {
     ok: true,
-    message: `Temporary ${targetEngine === "tun" ? "TUN" : "Proxy"} session started for this session.`,
+    message: `Temporary ${formatEngineLabel(targetEngine)} session started for this session.`,
     snapshot: cloneSnapshot(mockStore),
   };
 }
@@ -1672,6 +1785,10 @@ export async function stopTemporarySession(): Promise<ActionResult> {
   mockStore.temporarySession = false;
   if (mockStore.serviceState === "not_installed") {
     mockStore.live = null;
+    mockStore.packetDriver = {
+      ...mockStore.packetDriver,
+      driverActive: false,
+    };
   }
   emitMockStatus();
 
@@ -1818,6 +1935,14 @@ export async function repairService(
     ...mockStore.wintun,
     required: targetEngine === "tun",
   };
+  mockStore.packetDriver = {
+    ...mockStore.packetDriver,
+    installed:
+      targetEngine === "packet" ? true : mockStore.packetDriver.installed,
+    verified:
+      targetEngine === "packet" ? true : mockStore.packetDriver.verified,
+    driverActive: targetEngine === "packet",
+  };
   mockStore.serviceState = "running";
   mockStore.installedVersion = mockStore.bundledEngineVersion;
   mockStore.liveVersionStale = false;
@@ -1856,6 +1981,10 @@ export async function uninstallService(): Promise<ActionResult> {
   mockStore.installedVersion = null;
   mockStore.liveVersionStale = false;
   mockStore.live = null;
+  mockStore.packetDriver = {
+    ...mockStore.packetDriver,
+    driverActive: false,
+  };
   emitMockStatus();
 
   return {
@@ -1877,6 +2006,10 @@ export async function resetNetworkSettings(): Promise<ActionResult> {
     mockStore.serviceState = "stopped";
   }
   mockStore.live = null;
+  mockStore.packetDriver = {
+    ...mockStore.packetDriver,
+    driverActive: false,
+  };
   emitMockStatus();
 
   return {
@@ -2153,6 +2286,236 @@ export async function quitApp(): Promise<ActionResult> {
     ok: false,
     message:
       "Preview mode: Quit GUI is only available in the native desktop app.",
+  };
+}
+
+export async function installPacketDriver(): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invokeWithTimeout<ActionResult>(
+      "install_packet_driver",
+      PACKET_DRIVER_TIMEOUT_MS,
+    );
+  }
+
+  if (!mockStore.packetDriver.supported) {
+    return {
+      ok: false,
+      code: "packet_unsupported",
+      message:
+        mockStore.packetDriver.message ??
+        "Packet Mode is not supported on this platform.",
+      snapshot: cloneSnapshot(mockStore),
+    };
+  }
+
+  const emitMockProgress = (progress: PacketDriverProgress) => {
+    for (const subscriber of Array.from(mockPacketDriverSubscribers)) {
+      try {
+        subscriber({ ...progress });
+      } catch {
+        // Isolate individual subscriber failures.
+      }
+    }
+  };
+
+  if (mockStore.packetDriver.requiresDriverDownload) {
+    const totalBytes = 414_720;
+    emitMockProgress({
+      stage: "downloading",
+      downloadedBytes: 204_800,
+      totalBytes,
+      percent: 49,
+      message: `Downloading WinDivert ${mockStore.packetDriver.version}...`,
+    });
+    emitMockProgress({
+      stage: "verifying",
+      downloadedBytes: totalBytes,
+      totalBytes,
+      percent: 100,
+      message: `Verifying WinDivert ${mockStore.packetDriver.version} SHA-256 checksums...`,
+    });
+    emitMockProgress({
+      stage: "ready",
+      downloadedBytes: totalBytes,
+      totalBytes,
+      percent: 100,
+      message: `WinDivert ${mockStore.packetDriver.version} verified and ready.`,
+    });
+  }
+
+  mockStore.packetDriver = {
+    ...mockStore.packetDriver,
+    installed: true,
+    verified: true,
+    message: null,
+  };
+  mockStore.settings = {
+    ...mockStore.settings,
+    packetWarningAccepted: true,
+  };
+  emitMockStatus();
+
+  return {
+    ok: true,
+    message: mockStore.packetDriver.requiresDriverDownload
+      ? `WinDivert ${mockStore.packetDriver.version} downloaded and verified.`
+      : "Native kernel NFQUEUE is ready.",
+    snapshot: cloneSnapshot(mockStore),
+  };
+}
+
+export async function removePacketDriver(): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invokeWithTimeout<ActionResult>(
+      "remove_packet_driver",
+      SERVICE_ACTION_TIMEOUT_MS,
+    );
+  }
+
+  const wasPacketEngine = mockStore.settings.engine === "packet";
+  if (wasPacketEngine) {
+    const fallbackEngine: EngineMode = mockStore.wintun.ready ? "tun" : "proxy";
+    mockStore.settings = {
+      ...mockStore.settings,
+      engine: fallbackEngine,
+    };
+    mockStore.wintun = {
+      ...mockStore.wintun,
+      required: fallbackEngine === "tun",
+    };
+    if (mockStore.serviceState === "running") {
+      mockStore.live = buildLiveTelemetry(
+        mockStore.settings,
+        mockStore.vpnConflict,
+        mockStore.live,
+        mockStore.installedVersion,
+      );
+    }
+  }
+
+  mockStore.packetDriver = {
+    ...mockStore.packetDriver,
+    installed: !mockStore.packetDriver.requiresDriverDownload && mockStore.packetDriver.supported,
+    verified: !mockStore.packetDriver.requiresDriverDownload && mockStore.packetDriver.supported,
+    driverActive: false,
+    message: null,
+  };
+  emitMockStatus();
+
+  return {
+    ok: true,
+    message: mockStore.packetDriver.requiresDriverDownload
+      ? `WinDivert ${mockStore.packetDriver.version} unloaded and driver files removed.`
+      : "Packet Mode NFQUEUE rules cleaned up.",
+    snapshot: cloneSnapshot(mockStore),
+  };
+}
+
+export async function runAutoProbe(): Promise<AutoProbeReport> {
+  if (isTauriRuntime()) {
+    return invokeWithTimeout<AutoProbeReport>(
+      "run_auto_probe",
+      AUTO_PROBE_TIMEOUT_MS,
+    );
+  }
+
+  const recommendedEngine: EngineMode = mockStore.wintun.ready
+    ? "tun"
+    : "proxy";
+  return {
+    ranAtMs: Date.now(),
+    elapsedMs: 420,
+    dpiDetected: true,
+    dnsPoisoned: false,
+    recommendedEngine,
+    recommendedMode: "combo",
+    summary:
+      "SNI DPI detected on Discord and Roblox; ComboMultiRecord desync succeeded in TUN mode.",
+    hosts: [
+      {
+        host: "discord.com",
+        directOk: false,
+        desyncOk: true,
+        bestStage: "ComboMultiRecord",
+        latencyMs: 28,
+        detail: "TLS 1.3 ServerHello received after SNI record split",
+      },
+      {
+        host: "gateway.discord.gg",
+        directOk: false,
+        desyncOk: true,
+        bestStage: "ComboMultiRecord",
+        latencyMs: 31,
+        detail: "TLS 1.3 ServerHello received after SNI record split",
+      },
+      {
+        host: "roblox.com",
+        directOk: false,
+        desyncOk: true,
+        bestStage: "ComboMultiRecord",
+        latencyMs: 39,
+        detail: "TLS 1.3 ServerHello received after SNI record split",
+      },
+      {
+        host: "cloudflare.com",
+        directOk: true,
+        desyncOk: true,
+        bestStage: null,
+        latencyMs: 14,
+        detail: "Direct TLS 1.3 handshake succeeded",
+      },
+    ],
+  };
+}
+
+export async function saveLanShare(enabled: boolean): Promise<ActionResult> {
+  const nextEnabled = Boolean(enabled);
+  if (isTauriRuntime()) {
+    return invokeWithTimeout<ActionResult>(
+      "save_lan_share",
+      SERVICE_ACTION_TIMEOUT_MS,
+      { enabled: nextEnabled, update: { enabled: nextEnabled } },
+    );
+  }
+
+  mockStore.lanShare = {
+    ...mockStore.lanShare,
+    enabled: nextEnabled,
+  };
+  mockStore.settings = {
+    ...mockStore.settings,
+    lanShare: nextEnabled,
+  };
+  emitMockStatus();
+
+  return {
+    ok: true,
+    message: nextEnabled
+      ? "LAN & Console Share enabled (RFC1918 private peers only)."
+      : "LAN & Console Share disabled.",
+    needsRestart: false,
+    snapshot: cloneSnapshot(mockStore),
+  };
+}
+
+export async function listenPacketDriverProgress(
+  cb: (progress: PacketDriverProgress) => void,
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    const unlisten: UnlistenFn = await listen<PacketDriverProgress>(
+      PACKET_DRIVER_PROGRESS_EVENT,
+      (event: { payload: PacketDriverProgress }) => {
+        cb(event.payload);
+      },
+    );
+    return () => {
+      unlisten();
+    };
+  }
+
+  mockPacketDriverSubscribers.add(cb);
+  return () => {
+    mockPacketDriverSubscribers.delete(cb);
   };
 }
 

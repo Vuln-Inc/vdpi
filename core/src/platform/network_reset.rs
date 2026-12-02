@@ -36,7 +36,7 @@ pub enum SubsystemStatus {
 #[serde(rename_all = "camelCase")]
 pub struct SubsystemResetItem {
     /// Canonical identifier: `"service"`, `"proxy"`, `"env_proxy"`, `"winhttp"`,
-    /// `"tun_routes"`, `"dns_override"`, or `"dns_cache"`.
+    /// `"tun_routes"`, `"packet_driver"`, `"dns_override"`, or `"dns_cache"`.
     pub id: String,
     pub status: SubsystemStatus,
     pub detail: Option<String>,
@@ -281,6 +281,8 @@ fn subsystem_label(id: &str, lang: Lang) -> &str {
         ("winhttp", Lang::Tr) => "WinHTTP proxy",
         ("tun_routes", Lang::En) => "TUN adapter & routes",
         ("tun_routes", Lang::Tr) => "TUN bağdaştırıcısı ve rotalar",
+        ("packet_driver", Lang::En) => "Packet Mode driver / rules",
+        ("packet_driver", Lang::Tr) => "Paket Modu sürücüsü / kuralları",
         ("dns_override", Lang::En) => "DNS override",
         ("dns_override", Lang::Tr) => "DNS geçersiz kılma",
         ("dns_cache", Lang::En) => "DNS resolver cache",
@@ -350,10 +352,12 @@ fn should_clear_runtime_states(
 ///    runtime `state.json` files when daemons were cleanly stopped.
 /// 2. Resets OS proxy / PAC / environment variables (and WinHTTP on Windows).
 /// 3. Cleans up TUN adapters, routes, and DNS overrides.
-/// 4. Flushes the OS DNS resolver cache unconditionally.
+/// 4. Stops and cleans up any active Packet Mode driver service (Windows WinDivert) or
+///    Linux NFQUEUE rules.
+/// 5. Flushes the OS DNS resolver cache unconditionally.
 pub fn reset_network_defaults(scope: ResetScope) -> NetworkResetReport {
     let effective_elevated = matches!(scope, ResetScope::Full) && process_is_elevated();
-    let mut items = Vec::with_capacity(7);
+    let mut items = Vec::with_capacity(8);
 
     // 1. Stop running daemons / services and clear stale runtime state files only when
     //    daemons/services were actually stopped cleanly without privileged skips or errors.
@@ -393,7 +397,10 @@ pub fn reset_network_defaults(scope: ResetScope) -> NetworkResetReport {
     // 3. OS TUN / routes / DNS override reset.
     reset_tun_and_dns_subsystems(scope, effective_elevated, &mut items);
 
-    // 4. Unconditional DNS resolver cache flush.
+    // 4. Packet Mode kernel driver / NFQUEUE rules cleanup.
+    reset_packet_driver_subsystem(effective_elevated, &mut items);
+
+    // 5. Unconditional DNS resolver cache flush.
     items.push(flush_os_dns_cache(effective_elevated));
 
     NetworkResetReport {
@@ -737,6 +744,61 @@ fn reset_tun_and_dns_subsystems(
             SubsystemStatus::AlreadyDefault,
             None,
         ));
+    }
+}
+
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
+fn packet_driver_reset_item(
+    was_active: bool,
+    res: std::result::Result<(), String>,
+) -> SubsystemResetItem {
+    match res {
+        Ok(()) if was_active => make_item("packet_driver", SubsystemStatus::Reset, None),
+        Ok(()) => make_item("packet_driver", SubsystemStatus::AlreadyDefault, None),
+        Err(detail) => make_item("packet_driver", SubsystemStatus::Failed, Some(detail)),
+    }
+}
+
+fn reset_packet_driver_subsystem(
+    effective_elevated: bool,
+    items: &mut Vec<SubsystemResetItem>,
+) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let cap = vdpi_packet::packet_capability();
+        if !cap.supported {
+            return;
+        }
+        let status = vdpi_packet::inspect_packet_driver_status(None);
+        if !effective_elevated {
+            if status.driver_active || status.installed {
+                #[cfg(target_os = "windows")]
+                let reason = "WinDivert driver service cleanup requires admin privileges";
+                #[cfg(target_os = "linux")]
+                let reason = "Linux NFQUEUE rule cleanup requires root privileges";
+                #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+                let reason = "Packet Mode driver cleanup requires elevated privileges";
+                items.push(make_item(
+                    "packet_driver",
+                    SubsystemStatus::SkippedPrivileges,
+                    Some(reason.to_string()),
+                ));
+            } else {
+                items.push(make_item(
+                    "packet_driver",
+                    SubsystemStatus::AlreadyDefault,
+                    None,
+                ));
+            }
+            return;
+        }
+
+        let res = vdpi_packet::stop_packet_driver_service().map_err(|err| format!("{err:#}"));
+        items.push(packet_driver_reset_item(status.driver_active, res));
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (effective_elevated, items);
     }
 }
 
@@ -1243,5 +1305,35 @@ mod tests {
             missing_dll.detail.as_deref(),
             Some("failed to load dnsapi.dll")
         );
+    }
+
+    #[test]
+    fn packet_driver_reset_item_maps_active_idle_and_errors_and_labels_cleanly() {
+        let reset = packet_driver_reset_item(true, Ok(()));
+        assert_eq!(reset.id, "packet_driver");
+        assert_eq!(reset.status, SubsystemStatus::Reset);
+        assert!(reset.detail.is_none());
+
+        let idle = packet_driver_reset_item(false, Ok(()));
+        assert_eq!(idle.id, "packet_driver");
+        assert_eq!(idle.status, SubsystemStatus::AlreadyDefault);
+        assert!(idle.detail.is_none());
+
+        let failed = packet_driver_reset_item(true, Err("scm delete failed".to_string()));
+        assert_eq!(failed.id, "packet_driver");
+        assert_eq!(failed.status, SubsystemStatus::Failed);
+        assert_eq!(failed.detail.as_deref(), Some("scm delete failed"));
+
+        let report = NetworkResetReport {
+            scope: ResetScope::Full,
+            elevated: true,
+            items: vec![reset],
+        };
+        let en = report.format_cli_summary(Lang::En);
+        assert!(en.contains("Packet Mode driver / rules: reset to defaults"));
+        assert!(!en.contains('\u{2014}'));
+        let tr = report.format_cli_summary(Lang::Tr);
+        assert!(tr.contains("Paket Modu sürücüsü / kuralları: varsayılana sıfırlandı"));
+        assert!(!tr.contains('\u{2014}'));
     }
 }

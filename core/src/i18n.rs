@@ -382,6 +382,244 @@ pub fn tr(en: &'static str, tr_text: &'static str) -> &'static str {
     tr_for(active_lang(), en, tr_text)
 }
 
+/// Total number of adaptive userspace TLS ClientHello desync stages in v0.7.0.
+pub const DESYNC_STAGE_COUNT: usize = 11;
+
+/// Packet Mode title (EN / TR).
+pub const fn packet_mode_title_for(lang: Lang) -> &'static str {
+    tr_for(lang, "Packet Mode (Last Resort)", "Paket Modu (Son Çare)")
+}
+
+/// Packet Mode title in the active UI language.
+pub fn packet_mode_title() -> &'static str {
+    packet_mode_title_for(active_lang())
+}
+
+/// Concise single-line Packet Mode description (fits within 60 columns in TUI hints).
+pub const fn packet_mode_short_desc_for(lang: Lang) -> &'static str {
+    tr_for(
+        lang,
+        "Raw packet desync (last resort, anti-cheat conflicts).",
+        "Ham paket desync (son çare, hile koruması çakışması).",
+    )
+}
+
+/// Concise single-line Packet Mode description in the active UI language.
+pub fn packet_mode_short_desc() -> &'static str {
+    packet_mode_short_desc_for(active_lang())
+}
+
+/// macOS notice shown where Packet Mode is hidden/disabled.
+pub const fn packet_mode_macos_note_for(lang: Lang) -> &'static str {
+    tr_for(
+        lang,
+        "Packet Mode is unavailable on macOS - use TUN (utun) or Proxy.",
+        "Paket Modu macOS üzerinde kullanılamaz - TUN (utun) veya Proxy kullanın.",
+    )
+}
+
+/// macOS notice in the active UI language.
+pub fn packet_mode_macos_note() -> &'static str {
+    packet_mode_macos_note_for(active_lang())
+}
+
+/// Packet Mode confirmation modal heading.
+pub const fn packet_mode_warning_title_for(lang: Lang) -> &'static str {
+    tr_for(
+        lang,
+        "Confirm Packet Mode (Last Resort)",
+        "Paket Modunu Onayla (Son Çare)",
+    )
+}
+
+/// Packet Mode confirmation modal heading in the active UI language.
+pub fn packet_mode_warning_title() -> &'static str {
+    packet_mode_warning_title_for(active_lang())
+}
+
+/// Full anti-cheat, antivirus PUA, last-resort, and automatic driver unload warning
+/// shown before enabling Packet Mode or persisting `packet_warning_accepted = true`.
+pub const fn packet_mode_warning_body_for(lang: Lang) -> &'static str {
+    tr_for(
+        lang,
+        "Use Packet Mode only as a last resort when TUN and Proxy fail on your ISP. On Windows it downloads signed WinDivert on demand (SHA-256 verified, never bundled). Kernel anti-cheats (Riot Vanguard, FACEIT AC, EAC, BattlEye) conflict with WinDivert and antivirus tools may flag it as PUA. Pausing, stopping, or switching back to TUN or Proxy automatically stops and unloads the driver.",
+        "Paket Modunu yalnızca TUN ve Proxy internet sağlayıcınızda işe yaramadığında son çare olarak kullanın. Windows üzerinde imzalı WinDivert gerektiğinde indirilir (SHA-256 doğrulamalı, paketle gelmez). Çekirdek hile korumaları (Riot Vanguard, FACEIT AC, EAC, BattlEye) WinDivert ile çakışır ve antivirüs yazılımları PUA uyarısı verebilir. Duraklatma, durdurma veya TUN/Proxy moduna dönüşte sürücü otomatik olarak durdurulur ve bellekten kaldırılır.",
+    )
+}
+
+/// Full Packet Mode warning body in the active UI language.
+pub fn packet_mode_warning_body() -> &'static str {
+    packet_mode_warning_body_for(active_lang())
+}
+
+/// Unbracketed Packet Mode anti-cheat badge label for Control Center status rows.
+pub const fn packet_anticheat_badge_for(lang: Lang) -> &'static str {
+    tr_for(lang, "ANTI-CHEAT", "HİLE KORUMASI")
+}
+
+/// Unbracketed Packet Mode anti-cheat badge label in the active UI language.
+pub fn packet_anticheat_badge() -> &'static str {
+    packet_anticheat_badge_for(active_lang())
+}
+
+/// Bracketed Packet Mode anti-cheat active badge for full-width dashboard status bars.
+pub const fn packet_anticheat_active_badge_for(lang: Lang) -> &'static str {
+    tr_for(lang, "[ANTI-CHEAT ACTIVE]", "[HİLE KORUMASI ETKİN]")
+}
+
+/// Bracketed Packet Mode anti-cheat active badge in the active UI language.
+pub fn packet_anticheat_active_badge() -> &'static str {
+    packet_anticheat_active_badge_for(active_lang())
+}
+
+/// Compact bracketed Packet Mode anti-cheat badge for narrow terminals.
+pub const fn packet_anticheat_compact_badge_for(lang: Lang) -> &'static str {
+    tr_for(lang, "[ANTI-CHEAT]", "[HİLE KOR.]")
+}
+
+/// Compact bracketed Packet Mode anti-cheat badge in the active UI language.
+pub fn packet_anticheat_compact_badge() -> &'static str {
+    packet_anticheat_compact_badge_for(active_lang())
+}
+
+/// Short label for opt-in LAN Share.
+pub const fn lan_share_label_for(lang: Lang) -> &'static str {
+    tr_for(lang, "LAN Share", "LAN Paylaşımı")
+}
+
+/// Short label for opt-in LAN Share in the active UI language.
+pub fn lan_share_label() -> &'static str {
+    lan_share_label_for(active_lang())
+}
+
+/// Formatted LAN Share status line showing the active local RFC1918 endpoint.
+pub fn lan_share_status_line_for(lang: Lang, addr: &str) -> String {
+    let trimmed = addr.trim();
+    match lang {
+        Lang::En => format!("LAN Share: {trimmed} (local RFC1918 only)"),
+        Lang::Tr => format!("LAN Paylaşımı: {trimmed} (yalnızca yerel RFC1918)"),
+    }
+}
+
+/// Formatted LAN Share status line in the active UI language.
+pub fn lan_share_status_line(addr: &str) -> String {
+    lan_share_status_line_for(active_lang(), addr)
+}
+
+/// Disabled label for LAN Share.
+pub const fn lan_share_disabled_for(lang: Lang) -> &'static str {
+    tr_for(lang, "Disabled", "Kapalı")
+}
+
+/// Disabled label for LAN Share in the active UI language.
+pub fn lan_share_disabled() -> &'static str {
+    lan_share_disabled_for(active_lang())
+}
+
+/// Human-readable localized label for each of the 11 adaptive userspace TLS desync stages.
+pub const fn desync_stage_label_for(
+    lang: Lang,
+    stage: crate::desync::LearnedStrategy,
+) -> &'static str {
+    use crate::desync::LearnedStrategy;
+    match stage {
+        LearnedStrategy::Primary => tr_for(lang, "Combo Multi-Record", "Çoklu Kayıt Kombo"),
+        LearnedStrategy::OobSniDesync => tr_for(lang, "OOB SNI Desync", "OOB SNI Desync"),
+        LearnedStrategy::MultiRecordOob => tr_for(lang, "Multi-Record + OOB", "Çoklu Kayıt + OOB"),
+        LearnedStrategy::FineFragment => tr_for(lang, "Fine Fragment", "İnce Parçalama"),
+        LearnedStrategy::DeepRecordStorm => {
+            tr_for(lang, "Deep Record Storm", "Derin Kayıt Fırtınası")
+        }
+        LearnedStrategy::SlowSniSlice => tr_for(lang, "Slow SNI Slice", "Yavaş SNI Dilimleme"),
+        LearnedStrategy::DirectPassthrough => {
+            tr_for(lang, "Direct Passthrough", "Doğrudan Geçiş")
+        }
+        LearnedStrategy::MicroPacedSniLead => {
+            tr_for(lang, "Micro-Paced SNI Lead", "Mikro Hızlı SNI Başlangıç")
+        }
+        LearnedStrategy::TlsRecordFloodOob => {
+            tr_for(lang, "TLS Record Flood + OOB", "TLS Kayıt Seli + OOB")
+        }
+        LearnedStrategy::ReverseTlsHeaderSplit => {
+            tr_for(lang, "Reverse TLS Header Split", "Ters TLS Başlık Bölme")
+        }
+        LearnedStrategy::HybridMaxDesync => {
+            tr_for(lang, "Hybrid Max Desync", "Hibrit Maksimum Desync")
+        }
+    }
+}
+
+/// Localized label for a [`crate::desync::LearnedStrategy`] in the active UI language.
+pub fn desync_stage_label(stage: crate::desync::LearnedStrategy) -> &'static str {
+    desync_stage_label_for(active_lang(), stage)
+}
+
+/// Compact localized label for each of the 11 adaptive TLS desync stages.
+pub const fn desync_stage_short_label_for(
+    lang: Lang,
+    stage: crate::desync::LearnedStrategy,
+) -> &'static str {
+    use crate::desync::LearnedStrategy;
+    match stage {
+        LearnedStrategy::Primary => tr_for(lang, "Combo", "Kombo"),
+        LearnedStrategy::OobSniDesync => tr_for(lang, "OOB SNI", "OOB SNI"),
+        LearnedStrategy::MultiRecordOob => tr_for(lang, "Multi + OOB", "Çoklu + OOB"),
+        LearnedStrategy::FineFragment => tr_for(lang, "Fine Fragment", "İnce Parçalama"),
+        LearnedStrategy::DeepRecordStorm => tr_for(lang, "Deep Storm", "Derin Fırtına"),
+        LearnedStrategy::SlowSniSlice => tr_for(lang, "Slow SNI", "Yavaş SNI"),
+        LearnedStrategy::DirectPassthrough => tr_for(lang, "Passthrough", "Doğrudan Geçiş"),
+        LearnedStrategy::MicroPacedSniLead => tr_for(lang, "Micro SNI", "Mikro SNI"),
+        LearnedStrategy::TlsRecordFloodOob => tr_for(lang, "Flood + OOB", "Sel + OOB"),
+        LearnedStrategy::ReverseTlsHeaderSplit => tr_for(lang, "Header Split", "Başlık Bölme"),
+        LearnedStrategy::HybridMaxDesync => tr_for(lang, "Hybrid Max", "Hibrit Maks."),
+    }
+}
+
+/// Compact localized label for a [`crate::desync::LearnedStrategy`] in the active UI language.
+pub fn desync_stage_short_label(stage: crate::desync::LearnedStrategy) -> &'static str {
+    desync_stage_short_label_for(active_lang(), stage)
+}
+
+/// Resolves a 1-indexed stage number (`1..=11`) to its localized desync stage label.
+pub const fn desync_stage_label_by_number_for(lang: Lang, stage_number: u8) -> Option<&'static str> {
+    use crate::desync::LearnedStrategy;
+    let stage = match stage_number {
+        1 => LearnedStrategy::Primary,
+        2 => LearnedStrategy::OobSniDesync,
+        3 => LearnedStrategy::MultiRecordOob,
+        4 => LearnedStrategy::FineFragment,
+        5 => LearnedStrategy::DeepRecordStorm,
+        6 => LearnedStrategy::SlowSniSlice,
+        7 => LearnedStrategy::DirectPassthrough,
+        8 => LearnedStrategy::MicroPacedSniLead,
+        9 => LearnedStrategy::TlsRecordFloodOob,
+        10 => LearnedStrategy::ReverseTlsHeaderSplit,
+        11 => LearnedStrategy::HybridMaxDesync,
+        _ => return None,
+    };
+    Some(desync_stage_label_for(lang, stage))
+}
+
+/// Resolves a canonical [`crate::desync::LearnedStrategy::label`] string to its localized label.
+pub fn desync_stage_label_by_name_for(lang: Lang, raw: &str) -> Option<&'static str> {
+    use crate::desync::LearnedStrategy;
+    let stage = match raw.trim() {
+        "ComboMultiRecord" => LearnedStrategy::Primary,
+        "OobSniDesync" => LearnedStrategy::OobSniDesync,
+        "MultiRecordOob" => LearnedStrategy::MultiRecordOob,
+        "FineFragment" => LearnedStrategy::FineFragment,
+        "DeepRecordStorm" => LearnedStrategy::DeepRecordStorm,
+        "SlowSniSlice" => LearnedStrategy::SlowSniSlice,
+        "DirectPassthrough" => LearnedStrategy::DirectPassthrough,
+        "MicroPacedSniLead" => LearnedStrategy::MicroPacedSniLead,
+        "TlsRecordFloodOob" => LearnedStrategy::TlsRecordFloodOob,
+        "ReverseTlsHeaderSplit" => LearnedStrategy::ReverseTlsHeaderSplit,
+        "HybridMaxDesync" => LearnedStrategy::HybridMaxDesync,
+        _ => return None,
+    };
+    Some(desync_stage_label_for(lang, stage))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,5 +816,105 @@ mod tests {
 
         assert_eq!(active_lang(), Lang::En);
         assert_eq!(tr("Quit", "Çıkış"), "Quit");
+    }
+
+    #[test]
+    fn v070_packet_lan_and_eleven_stage_strings_have_en_tr_parity_and_no_em_dash_or_emoji() {
+        use crate::desync::LearnedStrategy;
+
+        let all_stages = [
+            LearnedStrategy::Primary,
+            LearnedStrategy::OobSniDesync,
+            LearnedStrategy::MultiRecordOob,
+            LearnedStrategy::FineFragment,
+            LearnedStrategy::DeepRecordStorm,
+            LearnedStrategy::SlowSniSlice,
+            LearnedStrategy::DirectPassthrough,
+            LearnedStrategy::MicroPacedSniLead,
+            LearnedStrategy::TlsRecordFloodOob,
+            LearnedStrategy::ReverseTlsHeaderSplit,
+            LearnedStrategy::HybridMaxDesync,
+        ];
+        assert_eq!(all_stages.len(), DESYNC_STAGE_COUNT);
+
+        let mut strings: Vec<String> = Vec::new();
+        for lang in [Lang::En, Lang::Tr] {
+            let title = packet_mode_title_for(lang);
+            let short_desc = packet_mode_short_desc_for(lang);
+            let macos_note = packet_mode_macos_note_for(lang);
+            let warn_title = packet_mode_warning_title_for(lang);
+            let warn_body = packet_mode_warning_body_for(lang);
+            let badge = packet_anticheat_badge_for(lang);
+            let active_badge = packet_anticheat_active_badge_for(lang);
+            let compact_badge = packet_anticheat_compact_badge_for(lang);
+            let lan_label = lan_share_label_for(lang);
+            let lan_line = lan_share_status_line_for(lang, "192.168.1.42:8080");
+            let lan_off = lan_share_disabled_for(lang);
+
+            assert!(!title.is_empty());
+            assert!(short_desc.chars().count() <= 60);
+            assert!(macos_note.contains("macOS"));
+            assert!(!warn_title.is_empty());
+            assert!(warn_body.contains("Vanguard"));
+            assert!(warn_body.contains("FACEIT"));
+            assert!(warn_body.contains("EAC"));
+            assert!(warn_body.contains("BattlEye"));
+            assert!(warn_body.contains("PUA"));
+            assert!(warn_body.contains("WinDivert"));
+            assert!(!badge.is_empty());
+            assert!(active_badge.starts_with('[') && active_badge.ends_with(']'));
+            assert!(compact_badge.starts_with('[') && compact_badge.ends_with(']'));
+            assert!(!lan_label.is_empty());
+            assert!(lan_line.contains("192.168.1.42:8080"));
+            assert!(lan_line.contains("RFC1918"));
+            assert!(!lan_off.is_empty());
+
+            strings.extend([
+                title.to_string(),
+                short_desc.to_string(),
+                macos_note.to_string(),
+                warn_title.to_string(),
+                warn_body.to_string(),
+                badge.to_string(),
+                active_badge.to_string(),
+                compact_badge.to_string(),
+                lan_label.to_string(),
+                lan_line,
+                lan_off.to_string(),
+            ]);
+
+            for (idx, stage) in all_stages.iter().enumerate() {
+                let stage_num = (idx + 1) as u8;
+                let full = desync_stage_label_for(lang, *stage);
+                let short = desync_stage_short_label_for(lang, *stage);
+                assert!(!full.is_empty());
+                assert!(!short.is_empty());
+                assert_eq!(desync_stage_label_by_number_for(lang, stage_num), Some(full));
+                assert_eq!(
+                    desync_stage_label_by_name_for(lang, stage.label()),
+                    Some(full)
+                );
+                strings.push(full.to_string());
+                strings.push(short.to_string());
+            }
+            assert_eq!(desync_stage_label_by_number_for(lang, 0), None);
+            assert_eq!(desync_stage_label_by_number_for(lang, 12), None);
+            assert_eq!(desync_stage_label_by_name_for(lang, "UnknownStage"), None);
+        }
+
+        // Verify EN warning mentions automatic unload and TR warning mentions otomatik + kaldırılır.
+        assert!(packet_mode_warning_body_for(Lang::En).contains("automatically stops and unloads"));
+        assert!(packet_mode_warning_body_for(Lang::Tr).contains("otomatik olarak durdurulur"));
+
+        // Zero em dashes (U+2014) and zero emoji/pictographic codepoints.
+        for s in &strings {
+            assert!(!s.contains('\u{2014}'), "em dash found in: {s}");
+            assert!(
+                !s.chars()
+                    .any(|ch| ('\u{1F300}'..='\u{1FAFF}').contains(&ch)
+                        || ('\u{2600}'..='\u{27BF}').contains(&ch)),
+                "emoji found in: {s}"
+            );
+        }
     }
 }

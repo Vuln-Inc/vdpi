@@ -22,10 +22,12 @@ import {
   tDiagnostics,
   type DiagnosticsStringKey,
 } from "../i18n/diagnostics";
-import { tOverview } from "../i18n/overview";
+import { formatStageLabelLocalized, tOverview } from "../i18n/overview";
 import { formatClockTime, formatLatency, scrubUrlsInText } from "../lib/format";
-import { runDiagnostics, type AppFolderTarget } from "../lib/ipc";
+import { runAutoProbe, runDiagnostics, type AppFolderTarget } from "../lib/ipc";
 import type {
+  AutoProbeHostResult,
+  AutoProbeReport,
   DesktopStatusSnapshot,
   DiagnosticCheckItem,
   DiagnosticsReport,
@@ -46,6 +48,7 @@ export interface DiagnosticsViewProps {
   onInstallService?: (engine?: EngineMode) => void | Promise<void>;
   onOpenAppFolder?: (kind: AppFolderTarget) => void | Promise<void>;
   onResetNetwork?: () => void | Promise<void>;
+  onRunAutoProbe?: () => Promise<AutoProbeReport>;
 }
 
 interface ProbeCatalogItem {
@@ -883,10 +886,13 @@ function formatContextSubtitle(
 
   const resolvedState = serviceStateOverride ?? status.serviceState;
 
+  const activeMode = status.live?.engine ?? status.configuredEngine;
   const engineLabel =
-    (status.live?.engine ?? status.configuredEngine) === "tun"
+    activeMode === "tun"
       ? tDiagnostics(lang, "engineTun")
-      : tDiagnostics(lang, "engineProxy");
+      : activeMode === "packet"
+        ? tDiagnostics(lang, "enginePacket")
+        : tDiagnostics(lang, "engineProxy");
 
   const stateLabel =
     resolvedState === "not_installed"
@@ -1035,6 +1041,119 @@ interface RecoveryAction {
   onClick: () => void;
 }
 
+function resolveStageNumber(stage: string): number {
+  const numericMatch = /^stage\s*(\d{1,2})\b/i.exec(stage.trim());
+  if (numericMatch) {
+    const parsed = Number.parseInt(numericMatch[1], 10);
+    if (parsed >= 1 && parsed <= 11) return parsed;
+  }
+  switch (stage) {
+    case "ComboMultiRecord":
+    case "Combo":
+      return 1;
+    case "OobSniDesync":
+    case "OOB SNI":
+      return 2;
+    case "MultiRecordOob":
+    case "Multi + OOB":
+      return 3;
+    case "FineFragment":
+    case "Fine Fragment":
+      return 4;
+    case "DeepRecordStorm":
+    case "Deep Storm":
+      return 5;
+    case "SlowSniSlice":
+    case "Slow SNI":
+      return 6;
+    case "LowTtlFake":
+    case "LowTtlDecoy":
+    case "TtlFake":
+    case "Low-TTL Decoy":
+      return 7;
+    case "LowTtlMultiRecord":
+    case "LowTtlMulti":
+    case "TtlMultiRecord":
+    case "Low-TTL + Multi":
+      return 8;
+    case "MicroFragment":
+    case "MicroSniSplit":
+    case "SingleByteSni":
+    case "Micro Fragment":
+      return 9;
+    case "PaddedSplit":
+    case "TlsPaddingSplit":
+    case "ClientHelloPadding":
+    case "Padded Split":
+      return 10;
+    case "DirectPassthrough":
+    case "Passthrough":
+      return 11;
+    default:
+      return 1;
+  }
+}
+
+function formatProbeElapsed(elapsedMs: number): string {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return "--";
+  if (elapsedMs < 1000) return `${Math.round(elapsedMs)} ms`;
+  return `${(elapsedMs / 1000).toFixed(1)}s`;
+}
+
+function renderAutoProbeHostRow(
+  host: AutoProbeHostResult,
+  lang: ResolvedLanguage,
+) {
+  const isReachable = host.directOk || host.desyncOk;
+  const rowStatus: DiagStatus = isReachable ? "pass" : "fail";
+  const stageText = host.bestStage
+    ? tDiagnostics(lang, "autoProbeStageValue", {
+        stage: resolveStageNumber(host.bestStage),
+        label: formatStageLabelLocalized(lang, host.bestStage),
+      })
+    : host.directOk
+      ? tOverview(lang, "stagePassthrough")
+      : tDiagnostics(lang, "autoProbeNoStageFound");
+
+  return (
+    <tr key={host.host} data-probe-host={host.host} data-status={rowStatus}>
+      <td className="diag-col-check">
+        <div className="diag-check-cell">
+          <span className="diag-check-name mono">{host.host}</span>
+          {host.detail ? (
+            <p className="diag-check-summary">{host.detail}</p>
+          ) : null}
+        </div>
+      </td>
+
+      <td className="diag-col-target">
+        <span className="diag-target" title={stageText}>
+          {stageText}
+        </span>
+      </td>
+
+      <td className="diag-col-latency">
+        <span className="diag-latency tabular-nums">
+          {formatLatency(host.latencyMs)}
+        </span>
+      </td>
+
+      <td className="diag-col-status">
+        <span
+          className={`diag-status-pill diag-status-pill--${rowStatus}`}
+          data-status={rowStatus}
+        >
+          <span
+            className={`diag-status-dot diag-status-dot--${rowStatus}`}
+            aria-hidden="true"
+          />
+          <span>{tDiagnostics(lang, STATUS_LABEL_KEYS[rowStatus])}</span>
+        </span>
+      </td>
+    </tr>
+  );
+}
+
 function DiagnosticsViewComponent({
   status,
   serviceState,
@@ -1046,6 +1165,7 @@ function DiagnosticsViewComponent({
   onInstallService,
   onOpenAppFolder,
   onResetNetwork,
+  onRunAutoProbe,
 }: DiagnosticsViewProps) {
   const { lang } = useLang();
   const langRef = useRef(lang);
@@ -1069,12 +1189,16 @@ function DiagnosticsViewComponent({
   } | null>(null);
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [probeReport, setProbeReport] = useState<AutoProbeReport | null>(null);
+  const [probeError, setProbeError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
 
   const previewPanelId = useId();
   const mountedRef = useRef(true);
   const inFlightRef = useRef(false);
+  const probeInFlightRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
   const statusRef = useRef(status);
   statusRef.current = status;
@@ -1435,6 +1559,63 @@ function DiagnosticsViewComponent({
     }
   }, [onPushToast]);
 
+  const handleRunAutoProbe = useCallback(async () => {
+    if (probeInFlightRef.current || isBusyRef.current) return;
+    probeInFlightRef.current = true;
+    setProbing(true);
+    setProbeError(null);
+
+    try {
+      const nextProbe = onRunAutoProbe
+        ? await onRunAutoProbe()
+        : await runAutoProbe();
+      if (!mountedRef.current) return;
+      setProbeReport(nextProbe);
+    } catch (error) {
+      if (!mountedRef.current) return;
+      const message = getErrorMessage(error, langRef.current);
+      const safeMessage =
+        message || tDiagnostics(langRef.current, "autoProbeErrorFallback");
+      setProbeReport(null);
+      setProbeError(safeMessage);
+      onPushToast?.("error", safeMessage);
+    } finally {
+      probeInFlightRef.current = false;
+      if (mountedRef.current) {
+        setProbing(false);
+      }
+    }
+  }, [onPushToast, onRunAutoProbe]);
+
+  const probeSummary = useMemo(() => {
+    if (!probeReport) return null;
+    const total = probeReport.hosts.length;
+    const passed = probeReport.hosts.filter(
+      (h: AutoProbeHostResult) => h.directOk || h.desyncOk,
+    ).length;
+    const firstStageHost = probeReport.hosts.find(
+      (h: AutoProbeHostResult) => (h.directOk || h.desyncOk) && h.bestStage,
+    );
+    const winningStage = firstStageHost?.bestStage ?? null;
+    const stageNumber = winningStage ? resolveStageNumber(winningStage) : 1;
+    const stageLabel = winningStage
+      ? formatStageLabelLocalized(lang, winningStage)
+      : tOverview(lang, "stagePassthrough");
+    const packetFallbackRecommended =
+      probeReport.recommendedEngine === "packet" && passed === 0;
+    return {
+      total,
+      passed,
+      stageNumber,
+      stageLabel,
+      packetFallbackRecommended,
+      elapsed: formatProbeElapsed(probeReport.elapsedMs),
+    };
+  }, [lang, probeReport]);
+
+  const packetModeSupported =
+    status?.packetDriver?.supported !== false && status?.platform !== "macos";
+
   const hasRedactedText = Boolean(
     report && report.redactedText.trim().length > 0,
   );
@@ -1527,8 +1708,31 @@ function DiagnosticsViewComponent({
 
           <button
             type="button"
+            className="btn btn-secondary diag-btn diag-btn--secondary"
+            disabled={probing || running || isBusy}
+            aria-busy={probing}
+            data-testid="btn-run-auto-probe"
+            onClick={() => {
+              void handleRunAutoProbe();
+            }}
+          >
+            {probing ? (
+              <span className="spinner diag-spinner" aria-hidden="true" />
+            ) : (
+              <IconDiagnostics size={14} />
+            )}
+            <span>
+              {tDiagnostics(
+                lang,
+                probing ? "btnRunningAutoProbe" : "btnRunAutoProbe",
+              )}
+            </span>
+          </button>
+
+          <button
+            type="button"
             className="btn btn-primary diag-btn diag-btn--primary"
-            disabled={running || isBusy}
+            disabled={running || probing || isBusy}
             aria-busy={running}
             onClick={() => {
               void handleRunDiagnostics();
@@ -1571,6 +1775,158 @@ function DiagnosticsViewComponent({
           }
           onAction={onNavigate ? () => onNavigate("installation") : undefined}
         />
+      ) : null}
+
+      {probeError ? (
+        <InlineBanner
+          tone="error"
+          title={tDiagnostics(lang, "autoProbeCardTitle")}
+          description={probeError}
+          action={
+            <button
+              type="button"
+              className="inline-banner__action"
+              disabled={probing || running || isBusy}
+              onClick={() => {
+                void handleRunAutoProbe();
+              }}
+            >
+              {tDiagnostics(lang, "retry")}
+            </button>
+          }
+        />
+      ) : null}
+
+      {probing && !probeReport ? (
+        <section
+          className="card diag-card diag-running-state"
+          aria-live="polite"
+          aria-busy="true"
+          data-testid="auto-probe-running"
+        >
+          <span className="spinner diag-spinner" aria-hidden="true" />
+          <div>
+            <p className="diag-running-state__title">
+              {tDiagnostics(lang, "autoProbeRunningTitle")}
+            </p>
+            <p className="diag-running-state__desc">
+              {tDiagnostics(lang, "autoProbeRunningDesc")}
+            </p>
+          </div>
+        </section>
+      ) : null}
+
+      {probeReport && probeSummary ? (
+        <>
+          {probeSummary.packetFallbackRecommended ? (
+            <InlineBanner
+              tone="warn"
+              title={tDiagnostics(lang, "autoProbeRecPacketFallbackTitle")}
+              description={
+                packetModeSupported
+                  ? tDiagnostics(lang, "autoProbeRecPacketFallbackDesc")
+                  : tDiagnostics(lang, "autoProbeRecPacketFallbackMac")
+              }
+              actionLabel={
+                packetModeSupported && onNavigate
+                  ? tDiagnostics(lang, "autoProbeBtnOpenPacketMode")
+                  : undefined
+              }
+              onAction={
+                packetModeSupported && onNavigate
+                  ? () => onNavigate("installation")
+                  : undefined
+              }
+            />
+          ) : probeSummary.passed === probeSummary.total &&
+            probeSummary.total > 0 ? (
+            <div
+              className="inline-banner diag-summary-banner diag-summary-banner--pass"
+              data-tone="success"
+              role="status"
+              aria-live="polite"
+              data-testid="auto-probe-recommendation"
+            >
+              <span className="diag-summary-banner__icon" aria-hidden="true">
+                <IconCheck size={16} />
+              </span>
+              <div className="diag-summary-banner__content">
+                <p className="diag-summary-banner__title">
+                  {tDiagnostics(lang, "autoProbeRecommendationTitle")}
+                </p>
+                <p className="diag-summary-banner__description">
+                  {tDiagnostics(
+                    lang,
+                    probeReport.recommendedEngine === "tun"
+                      ? "autoProbeRecTunReady"
+                      : "autoProbeRecProxyReady",
+                    {
+                      stage: probeSummary.stageNumber,
+                      label: probeSummary.stageLabel,
+                    },
+                  )}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <InlineBanner
+              tone="warn"
+              title={tDiagnostics(lang, "autoProbeRecommendationTitle")}
+              description={tDiagnostics(lang, "autoProbeRecPartial", {
+                passed: probeSummary.passed,
+                total: probeSummary.total,
+                stage: probeSummary.stageNumber,
+                label: probeSummary.stageLabel,
+              })}
+            />
+          )}
+
+          <section
+            className="card card-flush diag-card diag-results-card"
+            data-running={probing ? "true" : "false"}
+            aria-label={tDiagnostics(lang, "autoProbeAriaResults")}
+            data-testid="auto-probe-results-card"
+          >
+            <div className="diag-results-head">
+              <h2 className="diag-results-title">
+                {tDiagnostics(lang, "autoProbeCardTitle")}
+              </h2>
+              <span className="diag-results-meta tabular-nums">
+                {tDiagnostics(lang, "autoProbeSummaryPassed", {
+                  elapsed: probeSummary.elapsed,
+                  passed: probeSummary.passed,
+                  total: probeSummary.total,
+                })}
+              </span>
+            </div>
+
+            <div className="diag-table-wrap">
+              <table className="diag-table">
+                <thead>
+                  <tr>
+                    <th scope="col" className="diag-col-check">
+                      {tDiagnostics(lang, "autoProbeColHost")}
+                    </th>
+                    <th scope="col" className="diag-col-target">
+                      {tDiagnostics(lang, "autoProbeColStage")}
+                    </th>
+                    <th scope="col" className="diag-col-latency">
+                      {tDiagnostics(lang, "autoProbeColLatency")}
+                    </th>
+                    <th scope="col" className="diag-col-status">
+                      {tDiagnostics(lang, "autoProbeColStatus")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {probeReport.hosts.map((host) =>
+                    renderAutoProbeHostRow(host, lang),
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
       ) : null}
 
       {runError ? (
@@ -1864,7 +2220,8 @@ function areDiagnosticsPropsEqual(
     prev.onStartProtection !== next.onStartProtection ||
     prev.onInstallService !== next.onInstallService ||
     prev.onOpenAppFolder !== next.onOpenAppFolder ||
-    prev.onResetNetwork !== next.onResetNetwork
+    prev.onResetNetwork !== next.onResetNetwork ||
+    prev.onRunAutoProbe !== next.onRunAutoProbe
   ) {
     return false;
   }
@@ -1893,6 +2250,7 @@ function areDiagnosticsPropsEqual(
     prevStatus.configWarning === nextStatus.configWarning &&
     prevStatus.wintun.required === nextStatus.wintun.required &&
     prevStatus.wintun.ready === nextStatus.wintun.ready &&
+    prevStatus.packetDriver?.supported === nextStatus.packetDriver?.supported &&
     (prevLive?.running ?? false) === (nextLive?.running ?? false) &&
     prevLive?.engine === nextLive?.engine &&
     prevLive?.vpnConflict === nextLive?.vpnConflict &&

@@ -8,6 +8,11 @@ mod netstack;
 pub mod packet;
 pub mod pipeline;
 
+pub use crate::doctor::{
+    recommend_auto_probe_mode, run_auto_probe, run_auto_probe_with_binder, AutoProbeHostResult,
+    AutoProbeReport, AUTO_PROBE_BUDGET,
+};
+
 use crate::config::TunnelConfig;
 use crate::events::EngineEvent;
 use crate::pipeline::TunStats;

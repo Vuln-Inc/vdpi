@@ -16,6 +16,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { IconExternal } from "./components/Icons";
 import { InlineBanner } from "./components/InlineBanner";
 import { OnboardingModal } from "./components/OnboardingModal";
+import { PacketModeWarningModal } from "./components/PacketModeWarningModal";
 import { Sidebar } from "./components/Sidebar";
 import {
   ToastStack,
@@ -42,13 +43,18 @@ import { acquireModalLock } from "./lib/modalLock";
 import {
   checkUpdates,
   installAppUpdate,
+  installPacketDriver,
   installService,
   isTauriRuntime,
+  listenPacketDriverProgress,
   openAppFolder,
   openExternalUrl,
+  removePacketDriver,
   repairService,
   resetNetworkSettings,
+  runAutoProbe,
   saveGuiPreferences,
+  saveLanShare,
   startTemporarySession,
   stopTemporarySession,
   subscribeAppUpdateProgress,
@@ -63,12 +69,14 @@ import type {
   ActionResult,
   ActivityEvent,
   AppUpdateProgress,
+  AutoProbeReport,
   DesktopSettingsPayload,
   DesktopStatusSnapshot,
   EngineMode,
   GuiPreferences,
   LanguagePreference,
   NavTab,
+  PacketDriverProgress,
   ThemePreference,
   UpdateCheckPayload,
 } from "./types";
@@ -299,6 +307,12 @@ function resolveActionResultMessage(
       return tShell(lang, "installWintunMissing");
     case "already_up_to_date":
       return tShell(lang, "upgradeAlreadyUpToDate");
+    case "packet_unsupported":
+      return tShell(lang, "errorPacketUnsupported");
+    case "packet_driver_missing":
+      return tShell(lang, "errorPacketDriverMissing");
+    case "packet_driver_invalid":
+      return tShell(lang, "errorPacketDriverInvalid");
     default:
       return safeActionMessage(lang, result.message, fallback);
   }
@@ -385,6 +399,11 @@ function guiPrefsEqual(a: GuiPreferences, b: GuiPreferences): boolean {
 }
 
 type UpdatePromptKind = "engine" | "app";
+
+type PendingPacketIntent =
+  | { kind: "switch" }
+  | { kind: "install"; resolve?: (result: ActionResult | void) => void }
+  | { kind: "session"; resolve?: (result: ActionResult) => void };
 
 interface UpdatePromptFeedback {
   tone: "info" | "error";
@@ -880,6 +899,12 @@ function AppShellContent({
   const [pendingTab, setPendingTab] = useState<NavTab | null>(null);
   const [confirmSwitchToTunOpen, setConfirmSwitchToTunOpen] = useState(false);
   const [confirmResetNetworkOpen, setConfirmResetNetworkOpen] = useState(false);
+  const [pendingPacketIntent, setPendingPacketIntent] =
+    useState<PendingPacketIntent | null>(null);
+  const [packetModalBusy, setPacketModalBusy] = useState(false);
+  const [packetModalError, setPacketModalError] = useState<string | null>(null);
+  const [packetDriverProgress, setPacketDriverProgress] =
+    useState<PacketDriverProgress | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckPayload | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updatePromptDismissed, setUpdatePromptDismissed] = useState(false);
@@ -959,6 +984,14 @@ function AppShellContent({
 
   platformRef.current = status?.platform;
   langRef.current = lang;
+  const statusRef = useRef<DesktopStatusSnapshot | null>(status);
+  statusRef.current = status;
+  const pendingPacketIntentRef = useRef<PendingPacketIntent | null>(
+    pendingPacketIntent,
+  );
+  pendingPacketIntentRef.current = pendingPacketIntent;
+  const packetModalBusyRef = useRef<boolean>(packetModalBusy);
+  packetModalBusyRef.current = packetModalBusy;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1153,6 +1186,36 @@ function AppShellContent({
     };
   }, []);
 
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    void listenPacketDriverProgress((progress) => {
+      if (disposed || !mountedRef.current) {
+        return;
+      }
+      setPacketDriverProgress(progress);
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // Ignore subscription errors outside native Tauri webview.
+      });
+
+    return () => {
+      disposed = true;
+      if (unlisten) {
+        unlisten();
+        unlisten = null;
+      }
+    };
+  }, []);
+
   const effectiveBusyAction = busyAction ?? status?.pendingOperation ?? null;
   const effectiveBusyActionRef = useRef<string | null>(effectiveBusyAction);
   effectiveBusyActionRef.current = effectiveBusyAction;
@@ -1199,6 +1262,8 @@ function AppShellContent({
   const onboardingOpenRef = useRef(onboardingOpen);
   onboardingOpenRef.current = onboardingOpen;
 
+  const packetWarningOpen = pendingPacketIntent !== null;
+
   const updatePromptOpen =
     updatePromptKind !== null &&
     !updatePromptDismissed &&
@@ -1207,6 +1272,7 @@ function AppShellContent({
     pendingTab === null &&
     !confirmSwitchToTunOpen &&
     !confirmResetNetworkOpen &&
+    !packetWarningOpen &&
     !childModalOpen &&
     !onboardingOpen &&
     (updatePromptUpgrading || effectiveBusyAction === null);
@@ -1334,7 +1400,36 @@ function AppShellContent({
     setDismissedUpgradeKey(key);
   }, []);
 
+  const handleCancelPacketWarning = useCallback(() => {
+    if (packetModalBusyRef.current) {
+      return;
+    }
+    const intent = pendingPacketIntentRef.current;
+    setPendingPacketIntent(null);
+    setPacketModalError(null);
+    setPacketDriverProgress(null);
+    if (intent?.kind === "install") {
+      intent.resolve?.({
+        ok: false,
+        cancelled: true,
+        message: tShell(langRef.current, "installCancelled"),
+      });
+    } else if (intent?.kind === "session") {
+      intent.resolve?.({
+        ok: false,
+        cancelled: true,
+        message: tShell(langRef.current, "sessionStartCancelled"),
+      });
+    }
+  }, []);
+
   const handleCloseModal = useCallback(() => {
+    if (packetWarningOpen) {
+      if (!packetModalBusy) {
+        handleCancelPacketWarning();
+      }
+      return;
+    }
     if (confirmResetNetworkOpen) {
       if (!resetNetworkBusy) {
         setConfirmResetNetworkOpen(false);
@@ -1362,6 +1457,9 @@ function AppShellContent({
     confirmResetNetworkOpen,
     confirmSwitchToTunOpen,
     effectiveBusyAction,
+    handleCancelPacketWarning,
+    packetModalBusy,
+    packetWarningOpen,
     pendingTab,
     resetNetworkBusy,
     updatePromptOpen,
@@ -1372,6 +1470,7 @@ function AppShellContent({
     pendingTab !== null ||
     confirmSwitchToTunOpen ||
     confirmResetNetworkOpen ||
+    packetWarningOpen ||
     childModalOpen ||
     updatePromptOpen ||
     onboardingOpen;
@@ -1663,7 +1762,7 @@ function AppShellContent({
     [handleToggleProtection],
   );
 
-  const handleSwitchEngine = useCallback(
+  const executeSwitchEngine = useCallback(
     async (engine: EngineMode) => {
       if (
         busyActionRef.current !== null ||
@@ -1676,7 +1775,13 @@ function AppShellContent({
         return;
       }
 
-      setBusy(engine === "tun" ? "switch-engine:tun" : "switch-engine:proxy");
+      setBusy(
+        engine === "tun"
+          ? "switch-engine:tun"
+          : engine === "packet"
+            ? "switch-engine:packet"
+            : "switch-engine:proxy",
+      );
       try {
         const result = await switchEngine(engine);
         if (!mountedRef.current) {
@@ -1693,7 +1798,8 @@ function AppShellContent({
         }
 
         const currentLang = langRef.current;
-        const label = engine === "tun" ? "TUN" : "Proxy";
+        const label =
+          engine === "tun" ? "TUN" : engine === "packet" ? "Packet" : "Proxy";
         if (result.cancelled) {
           pushToast(
             "info",
@@ -1768,6 +1874,38 @@ function AppShellContent({
     ],
   );
 
+  const handleSwitchEngine = useCallback(
+    async (engine: EngineMode) => {
+      if (
+        busyActionRef.current !== null ||
+        effectiveBusyActionRef.current !== null
+      ) {
+        return;
+      }
+
+      if (isEngineEffective(engine)) {
+        return;
+      }
+
+      if (engine === "packet") {
+        if (
+          statusRef.current?.packetDriver?.supported === false ||
+          statusRef.current?.platform === "macos"
+        ) {
+          pushToast("error", tShell(langRef.current, "errorPacketUnsupported"));
+          return;
+        }
+        setPacketModalError(null);
+        setPacketDriverProgress(null);
+        setPendingPacketIntent({ kind: "switch" });
+        return;
+      }
+
+      await executeSwitchEngine(engine);
+    },
+    [executeSwitchEngine, isEngineEffective, pushToast],
+  );
+
   const handleSwitchToTun = useCallback(() => {
     if (
       busyActionRef.current !== null ||
@@ -1794,7 +1932,7 @@ function AppShellContent({
     void handleSwitchEngine("tun");
   }, [handleSwitchEngine]);
 
-  const handleInstallService = useCallback(
+  const executeInstallService = useCallback(
     async (engine?: EngineMode): Promise<ActionResult | void> => {
       if (
         busyActionRef.current !== null ||
@@ -1926,7 +2064,42 @@ function AppShellContent({
     ],
   );
 
-  const handleStartTemporarySession = useCallback(
+  const handleInstallService = useCallback(
+    async (engine?: EngineMode): Promise<ActionResult | void> => {
+      if (
+        busyActionRef.current !== null ||
+        effectiveBusyActionRef.current !== null
+      ) {
+        return {
+          ok: false,
+          code: "busy",
+          message: tShell(langRef.current, "actionBusy"),
+        };
+      }
+
+      const targetEngine = engine ?? activeEngine;
+      if (targetEngine === "packet") {
+        if (
+          statusRef.current?.packetDriver?.supported === false ||
+          statusRef.current?.platform === "macos"
+        ) {
+          const msg = tShell(langRef.current, "errorPacketUnsupported");
+          pushToast("error", msg);
+          return { ok: false, code: "packet_unsupported", message: msg };
+        }
+        return new Promise<ActionResult | void>((resolve) => {
+          setPacketModalError(null);
+          setPacketDriverProgress(null);
+          setPendingPacketIntent({ kind: "install", resolve });
+        });
+      }
+
+      return executeInstallService(engine);
+    },
+    [activeEngine, executeInstallService, pushToast],
+  );
+
+  const executeStartTemporarySession = useCallback(
     async (engine?: EngineMode): Promise<ActionResult> => {
       if (
         busyActionRef.current !== null ||
@@ -1940,7 +2113,12 @@ function AppShellContent({
       }
 
       const targetEngine: EngineMode = engine ?? "tun";
-      const engineLabel = targetEngine === "tun" ? "TUN" : "Proxy";
+      const engineLabel =
+        targetEngine === "tun"
+          ? "TUN"
+          : targetEngine === "packet"
+            ? "Packet"
+            : "Proxy";
       setInstallError(null);
       setBusy("start-session");
       try {
@@ -1998,6 +2176,411 @@ function AppShellContent({
           langRef.current,
           err,
           tShell(langRef.current, "sessionStartFailed"),
+        );
+        if (mountedRef.current) {
+          pushToast("error", message);
+        }
+        return { ok: false, message };
+      } finally {
+        setBusy(null);
+      }
+    },
+    [ingestActionSnapshot, pushToast, setBusy, syncAfterServiceMutation],
+  );
+
+  const handleStartTemporarySession = useCallback(
+    async (engine?: EngineMode): Promise<ActionResult> => {
+      if (
+        busyActionRef.current !== null ||
+        effectiveBusyActionRef.current !== null
+      ) {
+        return {
+          ok: false,
+          code: "busy",
+          message: tShell(langRef.current, "actionBusy"),
+        };
+      }
+
+      const targetEngine: EngineMode = engine ?? "tun";
+      if (targetEngine === "packet") {
+        if (
+          statusRef.current?.packetDriver?.supported === false ||
+          statusRef.current?.platform === "macos"
+        ) {
+          const msg = tShell(langRef.current, "errorPacketUnsupported");
+          pushToast("error", msg);
+          return { ok: false, code: "packet_unsupported", message: msg };
+        }
+        return new Promise<ActionResult>((resolve) => {
+          setPacketModalError(null);
+          setPacketDriverProgress(null);
+          setPendingPacketIntent({ kind: "session", resolve });
+        });
+      }
+
+      return executeStartTemporarySession(engine);
+    },
+    [executeStartTemporarySession, pushToast],
+  );
+
+  const handleConfirmPacketWarning = useCallback(async () => {
+    const intent = pendingPacketIntentRef.current;
+    if (!intent || packetModalBusyRef.current) {
+      return;
+    }
+    if (
+      busyActionRef.current !== null ||
+      effectiveBusyActionRef.current !== null
+    ) {
+      return;
+    }
+
+    const currentStatus = statusRef.current;
+    if (
+      currentStatus?.packetDriver?.supported === false ||
+      currentStatus?.platform === "macos"
+    ) {
+      const msg = tShell(langRef.current, "errorPacketUnsupported");
+      setPacketModalError(msg);
+      return;
+    }
+
+    setPacketModalBusy(true);
+    setPacketModalError(null);
+
+    const needsWindowsDriverDownload =
+      currentStatus?.platform === "windows" &&
+      (currentStatus.packetDriver?.requiresDriverDownload ?? true) &&
+      !(
+        currentStatus.packetDriver?.installed &&
+        currentStatus.packetDriver?.verified
+      );
+
+    try {
+      if (needsWindowsDriverDownload) {
+        setBusy("install-packet-driver");
+        const driverResult = await installPacketDriver();
+        setBusy(null);
+        if (!mountedRef.current) {
+          return;
+        }
+        if (driverResult.snapshot) {
+          ingestActionSnapshot(driverResult.snapshot);
+        }
+        if (driverResult.cancelled) {
+          const msg = safeActionMessage(
+            langRef.current,
+            driverResult.message,
+            tShell(langRef.current, "packetDriverDownloadCancelled"),
+          );
+          setPacketModalError(msg);
+          setPacketDriverProgress(null);
+          return;
+        }
+        if (!driverResult.ok) {
+          const msg = resolveActionResultMessage(
+            langRef.current,
+            driverResult,
+            tShell(langRef.current, "packetDriverDownloadFailed"),
+          );
+          setPacketModalError(msg);
+          setPacketDriverProgress(null);
+          pushToast("error", msg);
+          return;
+        }
+        await syncAfterServiceMutation(driverResult.snapshot);
+        if (!mountedRef.current) {
+          return;
+        }
+      }
+
+      setPendingPacketIntent(null);
+      setPacketDriverProgress(null);
+      if (intent.kind === "switch") {
+        await executeSwitchEngine("packet");
+      } else if (intent.kind === "install") {
+        const res = await executeInstallService("packet");
+        intent.resolve?.(res);
+      } else if (intent.kind === "session") {
+        const res = await executeStartTemporarySession("packet");
+        intent.resolve?.(res);
+      }
+    } catch (err) {
+      setBusy(null);
+      if (mountedRef.current) {
+        const msg = getLocalizedErrorMessage(
+          langRef.current,
+          err,
+          tShell(langRef.current, "packetDriverDownloadFailed"),
+        );
+        setPacketModalError(msg);
+        setPacketDriverProgress(null);
+        pushToast("error", msg);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setPacketModalBusy(false);
+      }
+    }
+  }, [
+    executeInstallService,
+    executeStartTemporarySession,
+    executeSwitchEngine,
+    ingestActionSnapshot,
+    pushToast,
+    setBusy,
+    syncAfterServiceMutation,
+  ]);
+
+  const handleInstallPacketDriver = useCallback(async () => {
+    if (
+      busyActionRef.current !== null ||
+      effectiveBusyActionRef.current !== null
+    ) {
+      return;
+    }
+    if (
+      statusRef.current?.packetDriver?.supported === false ||
+      statusRef.current?.platform === "macos"
+    ) {
+      pushToast("error", tShell(langRef.current, "errorPacketUnsupported"));
+      return;
+    }
+
+    setPacketDriverProgress(null);
+    setBusy("install-packet-driver");
+    try {
+      const result = await installPacketDriver();
+      if (!mountedRef.current) {
+        return;
+      }
+      if (!result.cancelled && !isCalmTransientCode(result.code)) {
+        await syncAfterServiceMutation(result.snapshot);
+        if (!mountedRef.current) {
+          return;
+        }
+      } else if (result.snapshot) {
+        ingestActionSnapshot(result.snapshot);
+      }
+
+      const currentLang = langRef.current;
+      if (result.cancelled) {
+        pushToast(
+          "info",
+          safeActionMessage(
+            currentLang,
+            result.message,
+            tShell(currentLang, "packetDriverDownloadCancelled"),
+          ),
+        );
+      } else if (!result.ok && isCalmTransientCode(result.code)) {
+        pushToast(
+          "info",
+          resolveActionResultMessage(
+            currentLang,
+            result,
+            tShell(currentLang, "actionBusy"),
+          ),
+        );
+      } else if (!result.ok) {
+        pushToast(
+          "error",
+          resolveActionResultMessage(
+            currentLang,
+            result,
+            tShell(currentLang, "packetDriverDownloadFailed"),
+          ),
+        );
+      } else {
+        pushToast(
+          "success",
+          safeActionMessage(
+            currentLang,
+            result.message,
+            tShell(currentLang, "packetDriverDownloadSuccess"),
+          ),
+        );
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        pushToast(
+          "error",
+          getLocalizedErrorMessage(
+            langRef.current,
+            err,
+            tShell(langRef.current, "packetDriverDownloadFailed"),
+          ),
+        );
+      }
+    } finally {
+      setBusy(null);
+      if (mountedRef.current) {
+        setPacketDriverProgress(null);
+      }
+    }
+  }, [ingestActionSnapshot, pushToast, setBusy, syncAfterServiceMutation]);
+
+  const handleRemovePacketDriver = useCallback(async () => {
+    if (
+      busyActionRef.current !== null ||
+      effectiveBusyActionRef.current !== null
+    ) {
+      return;
+    }
+
+    setBusy("remove-packet-driver");
+    try {
+      const result = await removePacketDriver();
+      if (!mountedRef.current) {
+        return;
+      }
+      if (!result.cancelled && !isCalmTransientCode(result.code)) {
+        await syncAfterServiceMutation(result.snapshot);
+        if (!mountedRef.current) {
+          return;
+        }
+      } else if (result.snapshot) {
+        ingestActionSnapshot(result.snapshot);
+      }
+
+      const currentLang = langRef.current;
+      if (result.cancelled) {
+        pushToast(
+          "info",
+          safeActionMessage(
+            currentLang,
+            result.message,
+            tShell(currentLang, "packetDriverRemoveCancelled"),
+          ),
+        );
+      } else if (!result.ok && isCalmTransientCode(result.code)) {
+        pushToast(
+          "info",
+          resolveActionResultMessage(
+            currentLang,
+            result,
+            tShell(currentLang, "actionBusy"),
+          ),
+        );
+      } else if (!result.ok) {
+        pushToast(
+          "error",
+          resolveActionResultMessage(
+            currentLang,
+            result,
+            tShell(currentLang, "packetDriverRemoveFailed"),
+          ),
+        );
+      } else {
+        pushToast(
+          "success",
+          safeActionMessage(
+            currentLang,
+            result.message,
+            tShell(currentLang, "packetDriverRemoveSuccess"),
+          ),
+        );
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        pushToast(
+          "error",
+          getLocalizedErrorMessage(
+            langRef.current,
+            err,
+            tShell(langRef.current, "packetDriverRemoveFailed"),
+          ),
+        );
+      }
+    } finally {
+      setBusy(null);
+    }
+  }, [ingestActionSnapshot, pushToast, setBusy, syncAfterServiceMutation]);
+
+  const handleRunAutoProbe = useCallback(async (): Promise<AutoProbeReport> => {
+    return runAutoProbe();
+  }, []);
+
+  const handleSaveLanShare = useCallback(
+    async (enabled: boolean): Promise<ActionResult> => {
+      if (
+        busyActionRef.current !== null ||
+        effectiveBusyActionRef.current !== null
+      ) {
+        return {
+          ok: false,
+          code: "busy",
+          message: tShell(langRef.current, "actionBusy"),
+        };
+      }
+
+      setBusy("save-lan-share");
+      try {
+        const result = await saveLanShare(enabled);
+        if (!mountedRef.current) {
+          return result;
+        }
+        if (!result.cancelled && !isCalmTransientCode(result.code)) {
+          await syncAfterServiceMutation(result.snapshot);
+          if (!mountedRef.current) {
+            return result;
+          }
+        } else if (result.snapshot) {
+          ingestActionSnapshot(result.snapshot);
+        }
+
+        const currentLang = langRef.current;
+        if (result.cancelled) {
+          pushToast(
+            "info",
+            safeActionMessage(
+              currentLang,
+              result.message,
+              tShell(currentLang, "actionBusy"),
+            ),
+          );
+        } else if (!result.ok && isCalmTransientCode(result.code)) {
+          pushToast(
+            "info",
+            resolveActionResultMessage(
+              currentLang,
+              result,
+              tShell(currentLang, "actionBusy"),
+            ),
+          );
+        } else if (!result.ok) {
+          pushToast(
+            "error",
+            resolveActionResultMessage(
+              currentLang,
+              result,
+              tShell(currentLang, "actionBusy"),
+            ),
+          );
+        } else if (result.needsRestart) {
+          pushToast(
+            "warn",
+            safeActionMessage(
+              currentLang,
+              result.message,
+              tShell(currentLang, "actionNeedsRestart"),
+            ),
+          );
+        } else if (result.message?.trim()) {
+          pushToast(
+            "success",
+            localizeActionMessage(
+              currentLang,
+              scrubUrlsInText(result.message.trim()),
+            ),
+          );
+        }
+        return result;
+      } catch (err) {
+        const message = getLocalizedErrorMessage(
+          langRef.current,
+          err,
+          tShell(langRef.current, "actionBusy"),
         );
         if (mountedRef.current) {
           pushToast("error", message);
@@ -2919,6 +3502,10 @@ function AppShellContent({
     setPendingTab(null);
     setConfirmSwitchToTunOpen(false);
     setConfirmResetNetworkOpen(false);
+    setPendingPacketIntent(null);
+    setPacketModalBusy(false);
+    setPacketModalError(null);
+    setPacketDriverProgress(null);
     setChildModalOpen(false);
     setInstallError(null);
     setActiveTab("overview");
@@ -3118,6 +3705,7 @@ function AppShellContent({
                 onInstallService={handleInstallServiceVoid}
                 onOpenAppFolder={handleOpenAppFolder}
                 onResetNetwork={handleRequestResetNetwork}
+                onRunAutoProbe={handleRunAutoProbe}
               />
             ) : null}
 
@@ -3128,6 +3716,7 @@ function AppShellContent({
                 updateInfo={updateInfo}
                 checkingUpdates={checkingUpdates}
                 appUpdateProgress={appUpdateProgress}
+                packetDriverProgress={packetDriverProgress}
                 busyAction={effectiveBusyAction}
                 installError={installError}
                 onInstallService={handleInstallServiceVoid}
@@ -3135,6 +3724,8 @@ function AppShellContent({
                 onUpgradeService={handleUpgradeService}
                 onRepairService={handleRepairService}
                 onUninstallService={handleUninstallService}
+                onInstallPacketDriver={handleInstallPacketDriver}
+                onRemovePacketDriver={handleRemovePacketDriver}
                 onResetNetwork={handleRequestResetNetwork}
                 onCheckUpdates={handleCheckUpdates}
                 onInstallAppUpdate={handleInstallAppUpdate}
@@ -3161,6 +3752,7 @@ function AppShellContent({
                 onInstallService={handleInstallServiceVoid}
                 onUpgradeService={handleUpgradeService}
                 onUninstallService={handleUninstallService}
+                onSaveLanShare={handleSaveLanShare}
                 onResetNetwork={handleRequestResetNetwork}
                 onOpenTutorial={handleOpenTutorial}
                 onCheckUpdates={handleCheckUpdates}
@@ -3235,6 +3827,17 @@ function AppShellContent({
         cancelLabel={tShell(lang, "cancel")}
         onConfirm={handleConfirmSwitchToTun}
         onCancel={handleCancelSwitchToTun}
+      />
+
+      <PacketModeWarningModal
+        open={packetWarningOpen}
+        platform={status?.platform}
+        driverStatus={status?.packetDriver ?? null}
+        progress={packetDriverProgress}
+        errorMessage={packetModalError}
+        busy={packetModalBusy}
+        onConfirm={handleConfirmPacketWarning}
+        onCancel={handleCancelPacketWarning}
       />
 
       <ConfirmDialog

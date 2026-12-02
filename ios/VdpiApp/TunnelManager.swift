@@ -42,6 +42,22 @@ public struct DoctorUiState: Equatable, Sendable {
     }
 }
 
+public struct AutoProbeUiState: Equatable, Sendable {
+    public var running: Bool
+    public var report: AutoProbeReport?
+    public var error: String?
+
+    public init(
+        running: Bool = false,
+        report: AutoProbeReport? = nil,
+        error: String? = nil
+    ) {
+        self.running = running
+        self.report = report
+        self.error = error
+    }
+}
+
 public enum SettingsImportError: LocalizedError, Equatable, Sendable {
     case emptyPayload
     case invalidJSON
@@ -74,6 +90,7 @@ public final class TunnelManager: ObservableObject {
     @Published var errorMessage: String? = nil
     @Published var telemetry: TelemetrySnapshot = .idle
     @Published var doctorState: DoctorUiState = DoctorUiState()
+    @Published var autoProbeState: AutoProbeUiState = AutoProbeUiState()
     @Published var pendingReconnect: Bool = false
     @Published var reconnectPopupVisible: Bool = false
     @Published var pendingChangeSummary: String = ""
@@ -96,7 +113,7 @@ public final class TunnelManager: ObservableObject {
                 return trimmed
             }
         }
-        return "0.6.6"
+        return "0.7.0"
     }
 
     private static let providerConfigSettingsKey = "vdpiSettingsJSON"
@@ -136,6 +153,7 @@ public final class TunnelManager: ObservableObject {
     private var onDemandSyncTask: Task<Void, Never>?
     private var clearCacheTask: Task<Void, Never>?
     private var doctorTask: Task<Void, Never>?
+    private var autoProbeTask: Task<Void, Never>?
     private var telemetryTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var updateCheckTask: Task<Void, Never>?
@@ -174,6 +192,7 @@ public final class TunnelManager: ObservableObject {
         onDemandSyncTask?.cancel()
         clearCacheTask?.cancel()
         doctorTask?.cancel()
+        autoProbeTask?.cancel()
         telemetryTask?.cancel()
         toastTask?.cancel()
         updateCheckTask?.cancel()
@@ -764,6 +783,33 @@ public final class TunnelManager: ObservableObject {
         }
     }
 
+    func runAutoProbe() {
+        guard !autoProbeState.running else { return }
+        autoProbeState = AutoProbeUiState(running: true, report: nil, error: nil)
+        let configJson = settings.toNativeConfigJSON()
+
+        autoProbeTask?.cancel()
+        autoProbeTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.autoProbeTask = nil }
+
+            let report = await Task.detached(priority: .userInitiated) {
+                VdpiNativeBridge.runAutoProbe(configJson: configJson)
+            }.value
+            guard !Task.isCancelled else { return }
+            if report.hosts.isEmpty {
+                let fallbackErr = report.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.autoProbeState = AutoProbeUiState(
+                    running: false,
+                    report: nil,
+                    error: fallbackErr.isEmpty ? self.l10n.autoProbeErrorNoResults : fallbackErr
+                )
+            } else {
+                self.autoProbeState = AutoProbeUiState(running: false, report: report, error: nil)
+            }
+        }
+    }
+
     func showToast(_ message: String) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -996,6 +1042,40 @@ public final class TunnelManager: ObservableObject {
             }
         } else {
             lines.append(loc.reportProbesNotRun)
+        }
+
+        if let probeReport = autoProbeState.report, !probeReport.hosts.isEmpty {
+            let reachableCount = probeReport.hosts.filter(\.reachable).count
+            lines.append("")
+            lines.append(
+                loc.reportAutoProbeHeader(
+                    reachable: reachableCount,
+                    total: probeReport.hosts.count,
+                    elapsedMs: probeReport.elapsedMs
+                )
+            )
+            if let stageText = VdpiFormatters.formatStageDisplay(
+                stageNumber: probeReport.winningStage,
+                stageLabel: probeReport.stageLabel,
+                language: lang
+            ) {
+                lines.append(loc.reportAutoProbeStage(stageText))
+            }
+            for host in probeReport.hosts {
+                let badge = host.reachable ? loc.reportBadgePass : loc.reportBadgeFail
+                var entry = "- [\(badge)] \(host.host) (\(host.latencyMs) ms)"
+                if let hostStage = VdpiFormatters.formatStageDisplay(
+                    stageNumber: host.winningStage,
+                    stageLabel: host.stageLabel,
+                    language: lang
+                ) {
+                    entry += " · \(hostStage)"
+                }
+                if !host.detail.isEmpty {
+                    entry += " - \(Self.redactHttpsUrls(in: host.detail))"
+                }
+                lines.append(entry)
+            }
         }
 
         return lines.joined(separator: "\n")

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum EngineModeDto {
     Tun,
     Proxy,
+    Packet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +97,9 @@ pub enum ServiceOperationDto {
     StartingSession,
     StoppingSession,
     UpdatingApp,
+    InstallingPacketDriver,
+    RemovingPacketDriver,
+    ProbingNetwork,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +135,9 @@ pub enum ActionErrorCodeDto {
     WintunMissing,
     WintunInvalid,
     AlreadyUpToDate,
+    PacketDriverMissing,
+    PacketDriverInvalid,
+    PacketUnsupported,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,6 +180,123 @@ pub struct WintunStatusDto {
     pub message: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PacketDriverStatusDto {
+    pub supported: bool,
+    pub backend: String,
+    pub requires_driver_download: bool,
+    pub installed: bool,
+    pub verified: bool,
+    pub driver_active: bool,
+    pub anticheat_warning: bool,
+    pub version: String,
+    pub install_dir: Option<String>,
+    pub message: Option<String>,
+}
+
+impl From<vdpi_packet::PacketDriverStatus> for PacketDriverStatusDto {
+    fn from(value: vdpi_packet::PacketDriverStatus) -> Self {
+        Self {
+            supported: value.supported,
+            backend: value.backend,
+            requires_driver_download: value.requires_driver_download,
+            installed: value.installed,
+            verified: value.verified,
+            driver_active: value.driver_active,
+            anticheat_warning: value.anticheat_warning,
+            version: value.version,
+            install_dir: value.install_dir.map(|p| p.display().to_string()),
+            message: value.message,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PacketDriverProgressDto {
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: Option<u8>,
+    pub message: String,
+}
+
+impl From<vdpi_packet::PacketDriverProgress> for PacketDriverProgressDto {
+    fn from(value: vdpi_packet::PacketDriverProgress) -> Self {
+        let percent = value.total_bytes.and_then(|total| {
+            if total == 0 {
+                None
+            } else {
+                let pct = (u128::from(value.downloaded_bytes) * 100 / u128::from(total)).min(100);
+                Some(pct as u8)
+            }
+        });
+        Self {
+            stage: value.stage,
+            downloaded_bytes: value.downloaded_bytes,
+            total_bytes: value.total_bytes,
+            percent,
+            message: value.message,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LanShareStatusDto {
+    pub enabled: bool,
+    pub lan_ip: Option<String>,
+    pub http_port: u16,
+    pub socks_port: Option<u16>,
+    pub dns_port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanShareUpdateDto {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AutoProbeHostResultDto {
+    pub host: String,
+    pub direct_ok: bool,
+    pub desync_ok: bool,
+    pub best_stage: Option<String>,
+    pub latency_ms: Option<u64>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AutoProbeReportDto {
+    pub ran_at_ms: u64,
+    pub elapsed_ms: u64,
+    pub dpi_detected: bool,
+    pub dns_poisoned: bool,
+    pub recommended_engine: EngineModeDto,
+    pub recommended_mode: Option<String>,
+    pub summary: String,
+    pub hosts: Vec<AutoProbeHostResultDto>,
+}
+
+impl Default for AutoProbeReportDto {
+    fn default() -> Self {
+        Self {
+            ran_at_ms: 0,
+            elapsed_ms: 0,
+            dpi_detected: false,
+            dns_poisoned: false,
+            recommended_engine: EngineModeDto::Tun,
+            recommended_mode: None,
+            summary: String::new(),
+            hosts: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopStatusSnapshotDto {
@@ -185,6 +309,10 @@ pub struct DesktopStatusSnapshotDto {
     pub live: Option<LiveTelemetryDto>,
     pub vpn_conflict: Option<String>,
     pub wintun: WintunStatusDto,
+    #[serde(default)]
+    pub packet_driver: PacketDriverStatusDto,
+    #[serde(default)]
+    pub lan_share: LanShareStatusDto,
     pub split_tunnel_mode: SplitTunnelModeDto,
     pub split_tunnel_count: usize,
     pub config_path: String,

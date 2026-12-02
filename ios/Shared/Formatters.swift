@@ -44,6 +44,23 @@ public enum VdpiFormatters {
         return eventTimeFormatter.string(from: date)
     }
 
+    public static func defaultStageKey(forStageNumber stageNumber: UInt8) -> String {
+        switch stageNumber {
+        case 1: return "ComboMultiRecord"
+        case 2: return "OobSniDesync"
+        case 3: return "MultiRecordOob"
+        case 4: return "FineFragment"
+        case 5: return "DeepRecordStorm"
+        case 6: return "SlowSniSlice"
+        case 7: return "DirectPassthrough"
+        case 8: return "MicroPacedSniLead"
+        case 9: return "TlsRecordFloodOob"
+        case 10: return "ReverseTlsHeaderSplit"
+        case 11: return "HybridMaxDesync"
+        default: return ""
+        }
+    }
+
     public static func formatStageLabel(_ stageLabel: String) -> String {
         formatStageLabel(stageLabel, language: .en)
     }
@@ -65,6 +82,14 @@ public enum VdpiFormatters {
             return l10n.stageSlowSni
         case "DirectPassthrough":
             return l10n.stagePassthrough
+        case "MicroPacedSniLead":
+            return l10n.stageMicroPacedSni
+        case "TlsRecordFloodOob":
+            return l10n.stageRecordFloodOob
+        case "ReverseTlsHeaderSplit":
+            return l10n.stageReverseTlsHeader
+        case "HybridMaxDesync":
+            return l10n.stageHybridMax
         default:
             return stageLabel
         }
@@ -72,6 +97,28 @@ public enum VdpiFormatters {
 
     public static func formatStageShort(stageNumber: UInt8, label: String) -> String {
         "S\(stageNumber) · \(label)"
+    }
+
+    public static func formatStageDisplay(
+        stageNumber: UInt8?,
+        stageLabel: String?,
+        language: AppLanguage
+    ) -> String? {
+        let trimmedLabel = stageLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let stageNumber, (1...11).contains(stageNumber) {
+            let resolvedKey = trimmedLabel.isEmpty
+                ? defaultStageKey(forStageNumber: stageNumber)
+                : trimmedLabel
+            let localized = formatStageLabel(resolvedKey, language: language)
+            if localized.isEmpty {
+                return "S\(stageNumber)"
+            }
+            return formatStageShort(stageNumber: stageNumber, label: localized)
+        }
+        if !trimmedLabel.isEmpty {
+            return formatStageLabel(trimmedLabel, language: language)
+        }
+        return nil
     }
 
     /// Validates IPv4, IPv6, or HTTPS DoH endpoint strings (parity with Rust `parse_doh_url_validated`).

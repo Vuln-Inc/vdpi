@@ -13,6 +13,7 @@ import type {
   ActionResult,
   AppUpdateProgress,
   DesktopStatusSnapshot,
+  EngineMode,
   UpdateCheckPayload,
 } from "../types";
 
@@ -29,6 +30,10 @@ let appUpdateProgressListener: ((progress: AppUpdateProgress) => void) | null =
   null;
 let upgradeServiceOverride: (() => Promise<ActionResult>) | null = null;
 let resetNetworkSettingsOverride: (() => Promise<ActionResult>) | null = null;
+let onSwitchEngineCall: ((engine: EngineMode) => void) | null = null;
+let onInstallPacketDriverCall: (() => void) | null = null;
+let onSaveLanShareCall: ((enabled: boolean) => void) | null = null;
+let onRunAutoProbeCall: (() => void) | null = null;
 
 vi.mock("../lib/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/ipc")>();
@@ -72,6 +77,26 @@ vi.mock("../lib/ipc", async (importOriginal) => {
       upgradeServiceOverride
         ? upgradeServiceOverride()
         : actual.upgradeService(),
+    switchEngine: async (engine: EngineMode) => {
+      onSwitchEngineCall?.(engine);
+      return actual.switchEngine(engine);
+    },
+    installPacketDriver: async () => {
+      onInstallPacketDriverCall?.();
+      return actual.installPacketDriver();
+    },
+    saveLanShare: async (enabled: boolean) => {
+      onSaveLanShareCall?.(enabled);
+      const result = await actual.saveLanShare(enabled);
+      return {
+        ...result,
+        snapshot: result.snapshot ? applyOverride(result.snapshot) : undefined,
+      };
+    },
+    runAutoProbe: async () => {
+      onRunAutoProbeCall?.();
+      return actual.runAutoProbe();
+    },
     resetNetworkSettings: async () => {
       if (resetNetworkSettingsOverride) {
         return resetNetworkSettingsOverride();
@@ -115,6 +140,10 @@ describe("App", () => {
     appUpdateProgressListener = null;
     upgradeServiceOverride = null;
     resetNetworkSettingsOverride = null;
+    onSwitchEngineCall = null;
+    onInstallPacketDriverCall = null;
+    onSaveLanShareCall = null;
+    onRunAutoProbeCall = null;
     resetMockIpcState();
     vi.clearAllMocks();
   });
@@ -128,6 +157,10 @@ describe("App", () => {
     appUpdateProgressListener = null;
     upgradeServiceOverride = null;
     resetNetworkSettingsOverride = null;
+    onSwitchEngineCall = null;
+    onInstallPacketDriverCall = null;
+    onSaveLanShareCall = null;
+    onRunAutoProbeCall = null;
     resetMockIpcState();
   });
 
@@ -1212,6 +1245,202 @@ describe("App", () => {
       await screen.findByText(
         "Update verified and installed. Restarting vdpi Desktop...",
       ),
+    ).toBeInTheDocument();
+  });
+
+  it("opens PacketModeWarningModal from Overview and Installation instead of switching immediately and leaves TUN untouched on cancel", async () => {
+    const switchSpy = vi.fn();
+    const installDriverSpy = vi.fn();
+    onSwitchEngineCall = switchSpy;
+    onInstallPacketDriverCall = installDriverSpy;
+
+    render(<App />);
+    await screen.findByRole("heading", { name: "Protected" });
+
+    // 1. Overview: clicking Packet opens PacketModeWarningModal without calling switchEngine
+    const overviewEngineGroup = screen.getByRole("radiogroup");
+    expect(
+      within(overviewEngineGroup).getByRole("radio", { name: "TUN" }),
+    ).toHaveAttribute("aria-checked", "true");
+    const overviewPacketRadio = within(overviewEngineGroup).getByRole("radio", {
+      name: "Packet",
+    });
+    expect(overviewPacketRadio).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(overviewPacketRadio);
+    const overviewModal = await screen.findByTestId("packet-warning-modal");
+    expect(overviewModal).toHaveAttribute("role", "alertdialog");
+    expect(
+      within(overviewModal).getByTestId("packet-warning-confirm"),
+    ).toBeDisabled();
+    expect(switchSpy).not.toHaveBeenCalled();
+    expect(installDriverSpy).not.toHaveBeenCalled();
+
+    // Canceling closes the modal and leaves TUN untouched
+    fireEvent.click(within(overviewModal).getByTestId("packet-warning-cancel"));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("packet-warning-modal"),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      within(overviewEngineGroup).getByRole("radio", { name: "TUN" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      within(overviewEngineGroup).getByRole("radio", { name: "Packet" }),
+    ).toHaveAttribute("aria-checked", "false");
+    expect(switchSpy).not.toHaveBeenCalled();
+    expect(installDriverSpy).not.toHaveBeenCalled();
+
+    // 2. Installation: clicking Packet also opens PacketModeWarningModal without switching
+    fireEvent.click(getNavButton("Installation"));
+    await screen.findByRole("heading", { name: "Installation" });
+
+    const installEngineGroup = screen.getByRole("radiogroup", {
+      name: "Engine Mode",
+    });
+    expect(
+      within(installEngineGroup).getByRole("radio", { name: "TUN" }),
+    ).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(
+      within(installEngineGroup).getByRole("radio", { name: "Packet" }),
+    );
+
+    const installModal = await screen.findByTestId("packet-warning-modal");
+    expect(installModal).toHaveAttribute("role", "alertdialog");
+    expect(switchSpy).not.toHaveBeenCalled();
+    expect(installDriverSpy).not.toHaveBeenCalled();
+
+    // Pressing Escape cancels cleanly and keeps TUN selected
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("packet-warning-modal"),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      within(installEngineGroup).getByRole("radio", { name: "TUN" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(switchSpy).not.toHaveBeenCalled();
+    expect(installDriverSpy).not.toHaveBeenCalled();
+  });
+
+  it("hides Packet Mode in Overview and Installation when packetDriver.supported is false (macOS)", async () => {
+    statusSnapshotOverride = {
+      platform: "macos",
+      packetDriver: {
+        supported: false,
+        backend: "unsupported",
+        requiresDriverDownload: false,
+        installed: false,
+        verified: false,
+        driverActive: false,
+        anticheatWarning: false,
+        version: "2.2.2-A",
+        installDir: null,
+        message: "Packet Mode is not supported on macOS.",
+      },
+    };
+
+    render(<App />);
+    await screen.findByRole("heading", { name: "Protected" });
+
+    const overviewEngineGroup = screen.getByRole("radiogroup");
+    expect(
+      within(overviewEngineGroup).getByRole("radio", { name: "TUN" }),
+    ).toBeInTheDocument();
+    expect(
+      within(overviewEngineGroup).getByRole("radio", { name: "Proxy" }),
+    ).toBeInTheDocument();
+    expect(
+      within(overviewEngineGroup).queryByRole("radio", { name: /Packet/i }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(getNavButton("Installation"));
+    await screen.findByRole("heading", { name: "Installation" });
+
+    const installEngineGroup = screen.getByRole("radiogroup", {
+      name: "Engine Mode",
+    });
+    expect(
+      within(installEngineGroup).getByRole("radio", { name: "TUN" }),
+    ).toBeInTheDocument();
+    expect(
+      within(installEngineGroup).getByRole("radio", { name: "Proxy" }),
+    ).toBeInTheDocument();
+    expect(
+      within(installEngineGroup).queryByRole("radio", { name: /Packet/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders LAN & Console Share toggle in Settings and invokes saveLanShare IPC cleanly", async () => {
+    const lanShareSpy = vi.fn();
+    onSaveLanShareCall = lanShareSpy;
+
+    render(<App />);
+    await screen.findByRole("heading", { name: "Protected" });
+
+    fireEvent.click(getNavButton("Settings"));
+    const lanCard = await screen.findByTestId("settings-lan-share-card");
+    expect(
+      within(lanCard).getByRole("heading", { name: "LAN & Console Share" }),
+    ).toBeInTheDocument();
+
+    const lanSwitch = within(lanCard).getByRole("switch", {
+      name: "Enable LAN & Console Share",
+    });
+    const statusBadge = within(lanCard).getByTestId("lan-share-status-badge");
+    expect(lanSwitch).toHaveAttribute("aria-checked", "false");
+    expect(statusBadge).toHaveTextContent("Off");
+
+    // Enable LAN & Console Share
+    fireEvent.click(lanSwitch);
+    await waitFor(() => {
+      expect(lanShareSpy).toHaveBeenCalledWith(true);
+      expect(lanSwitch).toHaveAttribute("aria-checked", "true");
+      expect(lanSwitch).toBeEnabled();
+    });
+    expect(statusBadge).toHaveTextContent("Active on LAN");
+
+    // Disable LAN & Console Share
+    fireEvent.click(lanSwitch);
+    await waitFor(() => {
+      expect(lanShareSpy).toHaveBeenCalledWith(false);
+      expect(lanSwitch).toHaveAttribute("aria-checked", "false");
+      expect(lanSwitch).toBeEnabled();
+    });
+    expect(statusBadge).toHaveTextContent("Off");
+  });
+
+  it("renders Auto-Probe button in Diagnostics and invokes runAutoProbe IPC cleanly", async () => {
+    const autoProbeSpy = vi.fn();
+    onRunAutoProbeCall = autoProbeSpy;
+
+    render(<App />);
+    await screen.findByRole("heading", { name: "Protected" });
+
+    fireEvent.click(getNavButton("Diagnostics"));
+    await screen.findByRole("heading", { name: "Diagnostics" });
+
+    const autoProbeBtn = screen.getByRole("button", {
+      name: "Run 5s Auto-Probe",
+    });
+    expect(autoProbeBtn).toBeEnabled();
+    expect(autoProbeBtn).toHaveAttribute("data-testid", "btn-run-auto-probe");
+
+    fireEvent.click(autoProbeBtn);
+    await waitFor(() => {
+      expect(autoProbeSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const probeResults = await screen.findByTestId("auto-probe-results-card");
+    expect(within(probeResults).getByText("discord.com")).toBeInTheDocument();
+    expect(within(probeResults).getByText("roblox.com")).toBeInTheDocument();
+    expect(
+      within(probeResults).getByText("cloudflare.com"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("auto-probe-recommendation"),
     ).toBeInTheDocument();
   });
 });

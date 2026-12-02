@@ -3,6 +3,8 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import {
   IconAlert,
   IconCheck,
+  IconCopy,
+  IconDns,
   IconExternal,
   IconEye,
   IconFolder,
@@ -33,6 +35,7 @@ import {
   openExternalUrl,
   quitApp,
   saveGuiPreferences,
+  saveLanShare,
   uninstallService,
 } from "../lib/ipc";
 import type {
@@ -63,6 +66,7 @@ export interface SettingsViewProps {
   onInstallService?: (engine?: EngineMode) => void | Promise<void>;
   onUpgradeService?: () => void | Promise<void>;
   onUninstallService?: () => void | Promise<void>;
+  onSaveLanShare?: (enabled: boolean) => Promise<ActionResult | void> | void;
   onResetNetwork?: () => void | Promise<void>;
   onOpenTutorial?: () => void;
   onNavigate?: (tab: NavTab) => void;
@@ -454,6 +458,130 @@ const FALLBACK_STYLES = `
   gap: var(--space-2, 8px);
 }
 
+:where(.settings-lan-section) {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--border-hairline, rgba(255, 255, 255, 0.07));
+  background: var(--bg-surface-subtle, rgba(255, 255, 255, 0.02));
+}
+
+:where(.settings-lan-grid) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+:where(.settings-lan-tile) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  background: var(--bg-surface, #131518);
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+:where(.settings-lan-tile__copy) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+:where(.settings-lan-tile__label) {
+  font-size: var(--text-xs, 11px);
+  font-weight: var(--weight-medium, 500);
+  line-height: 15px;
+  color: var(--ink-tertiary, #949BA8);
+}
+
+:where(.settings-lan-tile__value) {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: var(--text-sm, 12px);
+  font-weight: var(--weight-medium, 500);
+  line-height: 17px;
+  color: var(--ink-primary, #F3F4F6);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+:where(.settings-lan-copy-btn) {
+  min-width: 68px;
+  flex-shrink: 0;
+}
+
+:where(.settings-lan-guides-head) {
+  margin: 0;
+  font-size: var(--text-xs, 11px);
+  font-weight: var(--weight-semibold, 600);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-tertiary, #949BA8);
+}
+
+:where(.settings-lan-guides) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+:where(.settings-lan-guide) {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border-hairline, rgba(255, 255, 255, 0.07));
+  background: var(--bg-surface, #131518);
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+:where(.settings-lan-guide__title) {
+  font-size: var(--text-sm, 12px);
+  font-weight: var(--weight-semibold, 600);
+  line-height: 16px;
+  color: var(--ink-primary, #F3F4F6);
+}
+
+:where(.settings-lan-guide__steps) {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--ink-secondary, #A1A6B0);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+:where(.settings-note--security) {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+:where(.settings-note--security svg) {
+  margin-top: 2px;
+  flex-shrink: 0;
+  color: var(--ink-tertiary, #949BA8);
+}
+
+@media (max-width: 720px) {
+  :where(.settings-lan-grid),
+  :where(.settings-lan-guides) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :where(.settings-spinner) {
     animation: none;
@@ -573,6 +701,48 @@ function formatServiceState(
   }
 }
 
+async function copyLanValueToClipboard(
+  text: string,
+  lang: ResolvedLanguage,
+): Promise<void> {
+  if (
+    typeof navigator !== "undefined" &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === "function"
+  ) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fall through to execCommand("copy").
+    }
+  }
+  if (typeof document === "undefined") {
+    throw new Error(tShell(lang, "clipboardUnavailable"));
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-9999px";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus();
+    textarea.select();
+    const ok =
+      typeof document.execCommand === "function" &&
+      document.execCommand("copy");
+    if (!ok) {
+      throw new Error(tShell(lang, "copyCommandFailed"));
+    }
+  } finally {
+    document.body.removeChild(textarea);
+  }
+}
+
 function SettingsViewComponent({
   status,
   settings,
@@ -588,6 +758,7 @@ function SettingsViewComponent({
   onInstallService,
   onUpgradeService,
   onUninstallService,
+  onSaveLanShare,
   onResetNetwork,
   onOpenTutorial,
   onNavigate,
@@ -597,6 +768,8 @@ function SettingsViewComponent({
   const { lang } = useLang();
   const mountedRef = useRef(true);
   const savingPrefsRef = useRef(false);
+  const savingLanShareRef = useRef(false);
+  const lanCopyTimerRef = useRef<number | null>(null);
   const serviceBusyRef = useRef(false);
   const checkingUpdatesRef = useRef(false);
   const openingFolderRef = useRef(false);
@@ -628,6 +801,10 @@ function SettingsViewComponent({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (lanCopyTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(lanCopyTimerRef.current);
+        lanCopyTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -639,6 +816,9 @@ function SettingsViewComponent({
   }));
   const confirmedPrefsRef = useRef<GuiPreferences>(prefs);
   const [savingPrefs, setSavingPrefs] = useState(false);
+  const [lanShareOverride, setLanShareOverride] = useState<boolean | null>(null);
+  const [savingLanShare, setSavingLanShare] = useState(false);
+  const [copiedLanKey, setCopiedLanKey] = useState<string | null>(null);
 
   const [serviceBusy, setServiceBusy] = useState<
     "install" | "upgrade" | "uninstall" | null
@@ -751,11 +931,38 @@ function SettingsViewComponent({
     normalizedBusy === "reset-network" ||
     normalizedBusy === "resetting_network" ||
     status?.pendingOperation === "resetting_network";
+  const isSavingLanShareBusy =
+    savingLanShare ||
+    normalizedBusy === "save-lan-share" ||
+    normalizedBusy === "saving_lan_share" ||
+    status?.pendingOperation === "saving_lan_share";
   const anyServiceBusy =
     serviceBusy !== null ||
     isCentralBusy ||
     isResettingNetwork ||
     Boolean(status?.pendingOperation);
+
+  const persistedLanShareEnabled = Boolean(
+    status?.lanShare?.enabled ?? settings?.lanShare ?? false,
+  );
+  const lanShareEnabled = lanShareOverride ?? persistedLanShareEnabled;
+  const lanIp = status?.lanShare?.lanIp?.trim() || null;
+  const lanHttpPort =
+    status?.lanShare?.httpPort ??
+    status?.lanShare?.proxyPort ??
+    status?.live?.port ??
+    8080;
+  const lanSocksPort =
+    status?.lanShare?.socksPort ?? status?.live?.socksPort ?? 1080;
+  const lanDnsPort = status?.lanShare?.dnsPort ?? 53;
+  const lanIpDisplay = lanIp ?? tSettings(lang, "lanShareIpUnavailable");
+  const lanGuideIp = lanIp ?? "192.168.x.x";
+
+  useEffect(() => {
+    if (!savingLanShareRef.current) {
+      setLanShareOverride(null);
+    }
+  }, [persistedLanShareEnabled]);
   const showUpgradeAction = Boolean(
     onUpgradeService &&
       status &&
@@ -877,6 +1084,99 @@ function SettingsViewComponent({
       savingPrefsRef.current = false;
       if (mountedRef.current) {
         setSavingPrefs(false);
+      }
+    }
+  };
+
+  const handleToggleLanShare = async (nextEnabled: boolean) => {
+    if (savingLanShareRef.current || anyServiceBusy) return;
+    savingLanShareRef.current = true;
+    setLanShareOverride(nextEnabled);
+    setSavingLanShare(true);
+    try {
+      if (onSaveLanShare) {
+        const res = asActionResult(await onSaveLanShare(nextEnabled));
+        if (mountedRef.current && res && (!res.ok || res.cancelled)) {
+          setLanShareOverride(null);
+        }
+        return;
+      }
+      const response: unknown = await saveLanShare(nextEnabled);
+      if (!mountedRef.current) return;
+      const action = asActionResult(response);
+      if (action && !action.ok) {
+        setLanShareOverride(null);
+        onPushToast(
+          "error",
+          localizeActionMessage(
+            lang,
+            scrubUrlsInText(
+              action.message?.trim() || tSettings(lang, "lanShareSaveFailed"),
+            ),
+          ),
+        );
+        return;
+      }
+      await onServiceChanged();
+      if (!mountedRef.current) return;
+      onPushToast(
+        "success",
+        localizeActionMessage(
+          lang,
+          action?.message?.trim() ||
+            tSettings(
+              lang,
+              nextEnabled ? "lanShareSavedEnabled" : "lanShareSavedDisabled",
+            ),
+        ),
+      );
+    } catch (err) {
+      if (mountedRef.current) {
+        setLanShareOverride(null);
+        onPushToast(
+          "error",
+          localizeActionMessage(
+            lang,
+            getErrorMessage(err, tSettings(lang, "lanShareSaveFailed")),
+          ),
+        );
+      }
+    } finally {
+      savingLanShareRef.current = false;
+      if (mountedRef.current) {
+        setSavingLanShare(false);
+        setLanShareOverride(null);
+      }
+    }
+  };
+
+  const handleCopyLanEndpoint = async (
+    key: string,
+    label: string,
+    value: string,
+  ) => {
+    try {
+      await copyLanValueToClipboard(value, lang);
+      if (!mountedRef.current) return;
+      setCopiedLanKey(key);
+      if (lanCopyTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(lanCopyTimerRef.current);
+      }
+      if (typeof window !== "undefined") {
+        lanCopyTimerRef.current = window.setTimeout(() => {
+          if (mountedRef.current) {
+            setCopiedLanKey(null);
+          }
+          lanCopyTimerRef.current = null;
+        }, 1800);
+      }
+      onPushToast("success", tSettings(lang, "lanShareCopiedToast", { label }));
+    } catch (err) {
+      if (mountedRef.current) {
+        onPushToast(
+          "error",
+          getErrorMessage(err, tShell(lang, "copyCommandFailed")),
+        );
       }
     }
   };
@@ -1216,6 +1516,80 @@ function SettingsViewComponent({
   const startMinimizedDescId = `${idPrefix}-start-minimized-desc`;
   const themeLabelId = `${idPrefix}-theme-label`;
   const languageLabelId = `${idPrefix}-language-label`;
+  const lanShareLabelId = `${idPrefix}-lan-share-label`;
+  const lanShareDescId = `${idPrefix}-lan-share-desc`;
+
+  const lanEndpoints = [
+    {
+      key: "ip",
+      label: tSettings(lang, "lanShareIpLabel"),
+      display: lanIpDisplay,
+      copyValue: lanIp,
+    },
+    {
+      key: "http",
+      label: tSettings(lang, "lanShareHttpPortLabel"),
+      display: lanIp ? `${lanIp}:${lanHttpPort}` : `:${lanHttpPort}`,
+      copyValue: lanIp ? `${lanIp}:${lanHttpPort}` : String(lanHttpPort),
+    },
+    {
+      key: "socks",
+      label: tSettings(lang, "lanShareSocksPortLabel"),
+      display:
+        lanSocksPort !== null
+          ? lanIp
+            ? `${lanIp}:${lanSocksPort}`
+            : `:${lanSocksPort}`
+          : "-",
+      copyValue:
+        lanSocksPort !== null
+          ? lanIp
+            ? `${lanIp}:${lanSocksPort}`
+            : String(lanSocksPort)
+          : null,
+    },
+    {
+      key: "dns",
+      label: tSettings(lang, "lanShareDnsPortLabel"),
+      display: lanIp ? `${lanIp}:${lanDnsPort}` : `:${lanDnsPort}`,
+      copyValue: lanIp ? `${lanIp}:${lanDnsPort}` : String(lanDnsPort),
+    },
+  ];
+
+  const lanGuides = [
+    {
+      key: "ps5",
+      title: tSettings(lang, "lanShareGuidePs5Title"),
+      steps: tSettings(lang, "lanShareGuidePs5Steps", {
+        ip: lanGuideIp,
+        port: lanHttpPort,
+      }),
+    },
+    {
+      key: "xbox",
+      title: tSettings(lang, "lanShareGuideXboxTitle"),
+      steps: tSettings(lang, "lanShareGuideXboxSteps", {
+        ip: lanGuideIp,
+        dnsPort: lanDnsPort,
+      }),
+    },
+    {
+      key: "switch",
+      title: tSettings(lang, "lanShareGuideSwitchTitle"),
+      steps: tSettings(lang, "lanShareGuideSwitchSteps", {
+        ip: lanGuideIp,
+        port: lanHttpPort,
+      }),
+    },
+    {
+      key: "tv",
+      title: tSettings(lang, "lanShareGuideSmartTvTitle"),
+      steps: tSettings(lang, "lanShareGuideSmartTvSteps", {
+        ip: lanGuideIp,
+        port: lanHttpPort,
+      }),
+    },
+  ];
 
   return (
     <div className="view-stack view-settings">
@@ -1546,6 +1920,128 @@ function SettingsViewComponent({
             {tSettings(lang, "serviceWintunMissingNote")}
           </p>
         ) : null}
+      </section>
+
+      {/* 2b. LAN & Console Share (opt-in, default OFF) */}
+      <section
+        className="card card-flush settings-card"
+        aria-labelledby={`${idPrefix}-lan-share-heading`}
+        data-testid="settings-lan-share-card"
+      >
+        <div className="settings-card__header">
+          <div className="settings-card__heading">
+            <span className="settings-card__icon" aria-hidden="true">
+              <IconDns size={16} />
+            </span>
+            <h2
+              id={`${idPrefix}-lan-share-heading`}
+              className="settings-card__title"
+            >
+              {tSettings(lang, "lanShareHeading")}
+            </h2>
+          </div>
+          <span
+            className={
+              lanShareEnabled
+                ? "settings-badge settings-badge--active"
+                : "settings-badge"
+            }
+            data-testid="lan-share-status-badge"
+          >
+            <span className="settings-badge__dot" aria-hidden="true" />
+            {lanShareEnabled
+              ? tSettings(lang, "lanShareBadgeEnabled")
+              : tSettings(lang, "lanShareBadgeDisabled")}
+          </span>
+        </div>
+
+        <div className="settings-list">
+          <div className="settings-row">
+            <div className="settings-row__copy">
+              <span id={lanShareLabelId} className="settings-row__label">
+                {tSettings(lang, "lanShareToggleLabel")}
+              </span>
+              <p id={lanShareDescId} className="settings-row__desc">
+                {tSettings(lang, "lanShareToggleDesc")}
+              </p>
+            </div>
+            <div className="settings-row__control">
+              <Switch
+                id={`${idPrefix}-lan-share-switch`}
+                checked={lanShareEnabled}
+                disabled={isSavingLanShareBusy || anyServiceBusy}
+                ariaLabelledBy={lanShareLabelId}
+                ariaDescribedBy={lanShareDescId}
+                onChange={(checked) => {
+                  void handleToggleLanShare(checked);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="settings-lan-section">
+          <div className="settings-lan-grid">
+            {lanEndpoints.map((ep) => {
+              const isCopied = copiedLanKey === ep.key;
+              return (
+                <div key={ep.key} className="settings-lan-tile">
+                  <div className="settings-lan-tile__copy">
+                    <span className="settings-lan-tile__label">{ep.label}</span>
+                    <span
+                      className="settings-lan-tile__value"
+                      title={ep.display}
+                      data-testid={`lan-endpoint-${ep.key}`}
+                    >
+                      {ep.display}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm settings-lan-copy-btn"
+                    disabled={!ep.copyValue}
+                    aria-label={tSettings(lang, "lanShareCopyAria", {
+                      label: ep.label,
+                    })}
+                    onClick={() => {
+                      if (ep.copyValue) {
+                        void handleCopyLanEndpoint(
+                          ep.key,
+                          ep.label,
+                          ep.copyValue,
+                        );
+                      }
+                    }}
+                  >
+                    {isCopied ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                    <span>
+                      {isCopied
+                        ? tSettings(lang, "lanShareBtnCopied")
+                        : tSettings(lang, "lanShareBtnCopy")}
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <p className="settings-lan-guides-head">
+            {tSettings(lang, "lanShareGuidesTitle")}
+          </p>
+          <div className="settings-lan-guides">
+            {lanGuides.map((guide) => (
+              <div key={guide.key} className="settings-lan-guide">
+                <span className="settings-lan-guide__title">{guide.title}</span>
+                <p className="settings-lan-guide__steps">{guide.steps}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <p className="settings-note settings-note--security">
+          <IconShield size={13} />
+          <span>{tSettings(lang, "lanShareSecurityNote")}</span>
+        </p>
       </section>
 
       {/* 3. Appearance */}
@@ -1983,6 +2479,7 @@ function areSettingsPropsEqual(
     prev.onInstallService !== next.onInstallService ||
     prev.onUpgradeService !== next.onUpgradeService ||
     prev.onUninstallService !== next.onUninstallService ||
+    prev.onSaveLanShare !== next.onSaveLanShare ||
     prev.onResetNetwork !== next.onResetNetwork ||
     prev.onOpenTutorial !== next.onOpenTutorial ||
     prev.onNavigate !== next.onNavigate ||
@@ -2015,7 +2512,13 @@ function areSettingsPropsEqual(
     prevStatus.wintun.ready === nextStatus.wintun.ready &&
     prevStatus.live?.version === nextStatus.live?.version &&
     prevStatus.configPath === nextStatus.configPath &&
-    prevStatus.logsDir === nextStatus.logsDir
+    prevStatus.logsDir === nextStatus.logsDir &&
+    prevStatus.lanShare?.enabled === nextStatus.lanShare?.enabled &&
+    prevStatus.lanShare?.lanIp === nextStatus.lanShare?.lanIp &&
+    prevStatus.lanShare?.httpPort === nextStatus.lanShare?.httpPort &&
+    prevStatus.lanShare?.proxyPort === nextStatus.lanShare?.proxyPort &&
+    prevStatus.lanShare?.socksPort === nextStatus.lanShare?.socksPort &&
+    prevStatus.lanShare?.dnsPort === nextStatus.lanShare?.dnsPort
   );
 }
 

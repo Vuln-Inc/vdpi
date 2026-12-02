@@ -149,6 +149,13 @@ char *vdpi_ios_snapshot_json(void);
 char *vdpi_ios_run_doctor_json(const char *config_json);
 
 /**
+ * Runs the fast 5-second local ISP Auto-Probe across desync stages 1..=11 using `config_json`.
+ * Returns a newly allocated UTF-8 JSON `AutoProbeReport`.
+ * Must be freed with `vdpi_ios_free_string` (or `vdpi_ios_string_free`).
+ */
+char *vdpi_ios_run_auto_probe(const char *config_json);
+
+/**
  * Returns the newly allocated UTF-8 engine semver string.
  * Must be freed with `vdpi_ios_string_free`.
  */
@@ -158,6 +165,12 @@ char *vdpi_ios_version(void);
  * Frees any string returned by `vdpi_ios_*` functions. Safe to call with NULL.
  */
 void vdpi_ios_string_free(char *ptr);
+
+/**
+ * Alias for `vdpi_ios_string_free`. Frees any string returned by `vdpi_ios_*` functions.
+ * Safe to call with NULL.
+ */
+void vdpi_ios_free_string(char *ptr);
 
 #ifdef __cplusplus
 }

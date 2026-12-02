@@ -1,7 +1,7 @@
 use crate::{
     clear_engine_cache, engine_version, notify_route_change, push_packet, push_packets,
-    run_doctor_json, snapshot_json, start_tunnel, start_tunnel_batched, start_tunnel_fd,
-    stop_tunnel, BatchedPacketCallback, IosConfig, PacketCallback, WritePacketFn,
+    run_auto_probe_json, run_doctor_json, snapshot_json, start_tunnel, start_tunnel_batched,
+    start_tunnel_fd, stop_tunnel, BatchedPacketCallback, IosConfig, PacketCallback, WritePacketFn,
     WritePacketsBatchFn,
 };
 use std::ffi::{c_char, c_void, CString};
@@ -309,6 +309,25 @@ pub unsafe extern "C" fn vdpi_ios_run_doctor_json(config_json: *const c_char) ->
     into_c_string(payload)
 }
 
+/// Runs the fast 5-second local ISP Auto-Probe across desync stages 1..=11 and returns a JSON
+/// report string. Must be freed with `vdpi_ios_free_string` or `vdpi_ios_string_free`.
+///
+/// # Safety
+/// - `config_json` may be NULL or a valid NUL-terminated UTF-8 C string (<= 256 KiB).
+#[no_mangle]
+pub unsafe extern "C" fn vdpi_ios_run_auto_probe(config_json: *const c_char) -> *mut c_char {
+    const FALLBACK_JSON: &str = r#"{"ok":false,"hosts":[],"recommended_mode":"tun","elapsed_ms":0,"winning_stage":null,"stage_label":null,"detail":"invalid auto-probe request"}"#;
+    let payload = catch_unwind(AssertUnwindSafe(|| {
+        let raw_cfg = match read_bounded_config_json(config_json) {
+            Ok(s) => s,
+            Err(_) => return FALLBACK_JSON.to_string(),
+        };
+        run_auto_probe_json(raw_cfg)
+    }))
+    .unwrap_or_else(|_| FALLBACK_JSON.to_string());
+    into_c_string(payload)
+}
+
 #[no_mangle]
 pub extern "C" fn vdpi_ios_version() -> *mut c_char {
     let ver = catch_unwind(AssertUnwindSafe(engine_version)).unwrap_or(env!("CARGO_PKG_VERSION"));
@@ -327,6 +346,15 @@ pub unsafe extern "C" fn vdpi_ios_string_free(ptr: *mut c_char) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         drop(CString::from_raw(ptr));
     }));
+}
+
+/// Alias for `vdpi_ios_string_free`. Frees a string returned by `vdpi_ios_*`. Safe to call with NULL.
+///
+/// # Safety
+/// - `ptr` must be NULL or a pointer previously returned by this crate and not yet freed.
+#[no_mangle]
+pub unsafe extern "C" fn vdpi_ios_free_string(ptr: *mut c_char) {
+    vdpi_ios_string_free(ptr);
 }
 
 #[cfg(test)]
@@ -682,5 +710,18 @@ mod tests {
             vdpi_ios_run_doctor_json(oversized.as_ptr().cast::<c_char>())
         });
         assert_eq!(doctor_resp, r#"{"ok":false,"checks":[]}"#);
+
+        // Auto-probe FFI rejects oversized pointers cleanly and frees via vdpi_ios_free_string.
+        unsafe { vdpi_ios_free_string(std::ptr::null_mut()) };
+        let probe_ptr = unsafe { vdpi_ios_run_auto_probe(oversized.as_ptr().cast::<c_char>()) };
+        assert!(!probe_ptr.is_null());
+        let probe_resp = unsafe { CStr::from_ptr(probe_ptr).to_string_lossy().into_owned() };
+        unsafe { vdpi_ios_free_string(probe_ptr) };
+        let probe_json: serde_json::Value = serde_json::from_str(&probe_resp).unwrap();
+        assert_eq!(probe_json["ok"], serde_json::Value::Bool(false));
+        assert_eq!(probe_json["hosts"], serde_json::json!([]));
+
+        // Default iOS TUN config keeps pure-userspace UDP/QUIC low-TTL pre-burst enabled.
+        assert!(IosConfig::default().into_runtime_config().udp_desync_preburst);
     }
 }

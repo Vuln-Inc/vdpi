@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, watch, Semaphore};
 use tokio::task::AbortHandle;
 use tracing::debug;
 use vdpi_core::desync::{EngineContext, EngineTelemetry, LearnedStrategy};
+use vdpi_core::udp_desync::{send_udp_low_ttl_preburst, should_preburst_udp};
 
 pub use crate::config::{AppBypassFn, AppBypassHook};
 pub use crate::packet::{
@@ -3083,6 +3084,25 @@ async fn forward_udp_cone_nat_slow(
                                     return;
                                 }
                             };
+
+                            // Pure-userspace low-TTL decoy pre-burst runs once per brand-new
+                            // outbound UDP flow BEFORE `bound` is published into `udp_nat`,
+                            // preventing concurrent sends on the shared Cone-NAT socket from
+                            // ever observing TTL=2 and adding zero overhead on established flows.
+                            if ctx.config.udp_desync_preburst
+                                && route_gen.load(Ordering::Acquire) == bind_gen
+                                && should_preburst_udp(dst_addr, &payload, ctx.config.block_quic)
+                            {
+                                let sent =
+                                    send_udp_low_ttl_preburst(&bound, dst_addr, &payload).await;
+                                if sent > 0 {
+                                    debug!(
+                                        %dst_addr,
+                                        decoy_packets = sent,
+                                        "sent UDP low-TTL decoy pre-burst for new flow"
+                                    );
+                                }
+                            }
 
                             let mut guard = nat
                                 .write()

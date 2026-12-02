@@ -2375,6 +2375,7 @@ pub fn parse_health_json(
 
     let engine = match obj.get("engine").and_then(serde_json::Value::as_str) {
         Some(raw) if raw.trim().eq_ignore_ascii_case("tun") => EngineMode::Tun,
+        Some(raw) if raw.trim().eq_ignore_ascii_case("packet") => EngineMode::Packet,
         _ => EngineMode::Proxy,
     };
 
@@ -2847,7 +2848,17 @@ pub fn build_service_cli_args(cfg: &RuntimeConfig) -> Vec<String> {
     let mut args = vec![match cfg.engine {
         EngineMode::Tun => "--tun".to_string(),
         EngineMode::Proxy => "--proxy".to_string(),
+        EngineMode::Packet => "--packet".to_string(),
     }];
+    if cfg.engine == EngineMode::Packet {
+        args.push("--ack-packet-disclaimer".to_string());
+    }
+    if cfg.lan_share {
+        args.push("--lan-share".to_string());
+    }
+    if !cfg.udp_desync_preburst {
+        args.push("--no-udp-preburst".to_string());
+    }
     args.extend([
         "--bind".to_string(),
         cfg.addr.to_string(),
@@ -3099,25 +3110,38 @@ WantedBy=default.target\n"
 }
 
 /// Generates a root-owned Linux `systemd` system service unit for transparent
-/// `EngineMode::Tun` with full root capabilities and automatic `ExecStopPost` TUN cleanup.
+/// `EngineMode::Tun` or `EngineMode::Packet` with full root capabilities and
+/// automatic `ExecStopPost` cleanup.
 pub fn generate_systemd_system_unit(bin_path: &Path, cfg: &RuntimeConfig) -> String {
-    let mut tun_cfg = cfg.clone();
-    tun_cfg.engine = EngineMode::Tun;
+    let mut sys_cfg = cfg.clone();
+    if sys_cfg.engine != EngineMode::Packet {
+        sys_cfg.engine = EngineMode::Tun;
+    }
 
     let bin_str = bin_path.display().to_string();
     let quoted_bin = quote_systemd_arg(&bin_str);
     let mut exec_parts = vec![quoted_bin.clone()];
-    for arg in build_service_cli_args(&tun_cfg) {
+    for arg in build_service_cli_args(&sys_cfg) {
         exec_parts.push(quote_systemd_arg(&arg));
     }
     exec_parts.push(quote_systemd_arg("--config"));
     exec_parts.push(quote_systemd_arg(LINUX_SYSTEM_CONFIG_PATH));
     exec_parts.push(quote_systemd_arg("--quiet"));
     let exec_start = exec_parts.join(" ");
-    let exec_stop_post = format!("+{quoted_bin} --internal-linux-tun-cleanup");
+    let (description, exec_stop_post) = if sys_cfg.engine == EngineMode::Packet {
+        (
+            "vdpi Anti-DPI Packet Mode Engine",
+            format!("+{quoted_bin} packet-driver remove"),
+        )
+    } else {
+        (
+            "vdpi Anti-DPI Transparent TUN Engine",
+            format!("+{quoted_bin} --internal-linux-tun-cleanup"),
+        )
+    };
     format!(
         "[Unit]\n\
-Description=vdpi Anti-DPI Transparent TUN Engine\n\
+Description={description}\n\
 After=network-online.target systemd-resolved.service NetworkManager.service\n\
 Wants=network-online.target\n\
 StartLimitIntervalSec=60\n\
@@ -3176,6 +3200,9 @@ fn file_config_from_runtime(cfg: &RuntimeConfig) -> FileConfig {
         system_proxy: Some(cfg.system_proxy),
         socks_system_proxy: Some(cfg.socks_system_proxy),
         env_proxy: Some(cfg.env_proxy),
+        lan_share: Some(cfg.lan_share),
+        udp_desync_preburst: Some(cfg.udp_desync_preburst),
+        packet_warning_accepted: Some(cfg.packet_warning_accepted),
         language: None,
     }
 }
@@ -3252,6 +3279,15 @@ fn apply_file_config_to_runtime(base: &RuntimeConfig, file_cfg: &FileConfig) -> 
     }
     if let Some(socks_system_proxy) = file_cfg.socks_system_proxy {
         out.socks_system_proxy = out.system_proxy && socks_system_proxy && out.socks_port.is_some();
+    }
+    if let Some(lan_share) = file_cfg.lan_share {
+        out.lan_share = lan_share;
+    }
+    if let Some(udp_desync_preburst) = file_cfg.udp_desync_preburst {
+        out.udp_desync_preburst = udp_desync_preburst;
+    }
+    if let Some(packet_warning_accepted) = file_cfg.packet_warning_accepted {
+        out.packet_warning_accepted = packet_warning_accepted;
     }
     if let Some(env_proxy) = file_cfg.env_proxy {
         out.env_proxy = out.system_proxy && env_proxy;
@@ -4239,7 +4275,11 @@ fn build_windows_install_elevated_args(
             args.push(match engine {
                 EngineMode::Tun => "--tun".to_string(),
                 EngineMode::Proxy => "--proxy".to_string(),
+                EngineMode::Packet => "--packet".to_string(),
             });
+            if engine == EngineMode::Packet {
+                args.push("--ack-packet-disclaimer".to_string());
+            }
         }
     } else {
         // `build_service_cli_args` always emits explicit `--proxy` / `--tun`
@@ -4270,8 +4310,16 @@ fn build_unix_install_sudo_args(
         match explicit_engine {
             Some(EngineMode::Tun) => args.push("--tun".to_string()),
             Some(EngineMode::Proxy) => args.push("--proxy".to_string()),
+            Some(EngineMode::Packet) => {
+                args.push("--packet".to_string());
+                args.push("--ack-packet-disclaimer".to_string());
+            }
             None if effective_cfg.engine == EngineMode::Tun && !has_system_daemon => {
                 args.push("--tun".to_string());
+            }
+            None if effective_cfg.engine == EngineMode::Packet && !has_system_daemon => {
+                args.push("--packet".to_string());
+                args.push("--ack-packet-disclaimer".to_string());
             }
             None => {}
         }
@@ -4495,9 +4543,12 @@ fn install_service_with_options_impl(
             cleanup_legacy_windows_startup();
             stop_windows_foreground_daemons();
             let _ = crate::platform::windows_tun::cleanup_orphan_wintun_adapter();
-            if effective_cfg.engine == EngineMode::Tun {
-                clear_all_system_proxies()?;
-            }
+        if effective_cfg.engine != EngineMode::Packet {
+            let _ = vdpi_packet::stop_packet_driver_service();
+        }
+        if matches!(effective_cfg.engine, EngineMode::Tun | EngineMode::Packet) {
+            clear_all_system_proxies()?;
+        }
 
             if upgrade {
                 if !config_path.is_file() {
@@ -4559,14 +4610,14 @@ fn install_service_with_options_impl(
                         }
                     }
                     Ok(res) => res,
-                    Err(err) if effective_cfg.engine == EngineMode::Proxy => {
+                    Err(err) if effective_cfg.engine != EngineMode::Tun => {
                         tracing::warn!(
                             error = %err,
-                            "skipping sibling wintun.dll copy during Windows Proxy service install"
+                            "skipping sibling wintun.dll copy during non-TUN Windows service install"
                         );
                         if verbose {
                             eprintln!(
-                                "Warning: could not copy sibling wintun.dll ({err}); continuing Proxy service install."
+                                "Warning: could not copy sibling wintun.dll ({err}); continuing service install."
                             );
                         }
                         (false, None)
@@ -4723,7 +4774,14 @@ fn install_service_with_options_impl(
             fresh
         };
 
-        let needs_root = effective_cfg.engine == EngineMode::Tun
+        #[cfg(target_os = "macos")]
+        if effective_cfg.engine == EngineMode::Packet {
+            bail!(
+                "Packet Mode is only supported on Windows and Linux. Use TUN or Proxy mode on macOS."
+            );
+        }
+
+        let needs_root = matches!(effective_cfg.engine, EngineMode::Tun | EngineMode::Packet)
             || has_system_daemon
             || (upgrade && has_system_bin);
         if needs_root && !is_unix_root() {
@@ -4741,7 +4799,7 @@ fn install_service_with_options_impl(
             return relaunch_unix_sudo_and_wait(&sudo_args, action);
         }
 
-        if effective_cfg.engine == EngineMode::Tun {
+        if matches!(effective_cfg.engine, EngineMode::Tun | EngineMode::Packet) {
             let target_bin = PathBuf::from(UNIX_SYSTEM_BIN_PATH);
             if upgrade {
                 check_unix_system_bin_no_downgrade(&current_exe, &target_bin)?;
@@ -6312,8 +6370,12 @@ fn switch_service_engine_impl(
                     target.as_str()
                 );
             }
-            relaunch_elevated_and_wait(&["engine".to_string(), target.as_str().to_string()])?;
-            if target == EngineMode::Tun {
+            let mut args = vec!["engine".to_string(), target.as_str().to_string()];
+            if target == EngineMode::Packet {
+                args.push("--ack-packet-disclaimer".to_string());
+            }
+            relaunch_elevated_and_wait(&args)?;
+            if matches!(target, EngineMode::Tun | EngineMode::Packet) {
                 clear_all_system_proxies()?;
             }
             refresh_windows_network_caches_unconditionally();
@@ -6332,7 +6394,7 @@ fn switch_service_engine_impl(
             config_file::user_config_path()
         };
 
-        let mut file_cfg = config_file::load_file_config(Some(&config_path), svc.installed)
+            let mut file_cfg = config_file::load_file_config(Some(&config_path), svc.installed)
             .ok()
             .and_then(|(found, fc)| found.map(|_| fc))
             .unwrap_or_else(|| {
@@ -6347,6 +6409,9 @@ fn switch_service_engine_impl(
             });
         file_cfg.schema_version = Some(CONFIG_SCHEMA_VERSION);
         file_cfg.engine = Some(target);
+        if target == EngineMode::Packet {
+            file_cfg.packet_warning_accepted = Some(true);
+        }
 
         if svc.installed {
             let target_bin = installed_binary_path()
@@ -6376,6 +6441,11 @@ fn switch_service_engine_impl(
             let _ = stop_windows_service_if_running()?;
             stop_windows_foreground_daemons();
             let _ = crate::platform::windows_tun::cleanup_orphan_wintun_adapter();
+            if target != EngineMode::Packet {
+                let _ = vdpi_packet::stop_packet_driver_service();
+            } else {
+                clear_all_system_proxies()?;
+            }
 
             if target == EngineMode::Tun {
                 let copied = copy_verified_sibling_wintun(&bin_dir)?;
@@ -6458,6 +6528,11 @@ fn switch_service_engine_impl(
 
     #[cfg(target_os = "macos")]
     {
+        if target == EngineMode::Packet {
+            bail!(
+                "Packet Mode is only supported on Windows and Linux. Use TUN or Proxy mode on macOS."
+            );
+        }
         let daemon_exists = launch_daemon_plist_path().exists()
             || launchctl_service_loaded(&format!("system/{LAUNCH_DAEMON_LABEL}"));
         let agent_exists = launch_agent_plist_path().ok().is_some_and(|p| p.exists());
@@ -6575,6 +6650,11 @@ fn switch_service_engine_impl(
                         start_macos_launch_agent(&plist_path, false)?;
                     }
                 }
+                EngineMode::Packet => {
+                    bail!(
+                        "Packet Mode is only supported on Windows and Linux. Use TUN or Proxy mode on macOS."
+                    );
+                }
             }
         }
 
@@ -6594,9 +6674,13 @@ fn switch_service_engine_impl(
         let user_exists = systemd_user_unit_path().ok().is_some_and(|p| p.exists());
         let service_installed = system_exists || user_exists;
         let was_running = detect_service_state() == ServiceState::Running;
+        let target_is_system = matches!(target, EngineMode::Tun | EngineMode::Packet);
 
-        if service_installed && (target == EngineMode::Tun || system_exists) && !is_unix_root() {
-            let args = vec!["engine".to_string(), target.as_str().to_string()];
+        if service_installed && (target_is_system || system_exists) && !is_unix_root() {
+            let mut args = vec!["engine".to_string(), target.as_str().to_string()];
+            if target == EngineMode::Packet {
+                args.push("--ack-packet-disclaimer".to_string());
+            }
             let action = format!(
                 "switch the Linux background service to {} mode",
                 target.as_str()
@@ -6605,18 +6689,21 @@ fn switch_service_engine_impl(
             return Ok(());
         }
 
-        let config_path = if target == EngineMode::Tun && (service_installed || is_unix_root()) {
+        let config_path = if target_is_system && (service_installed || is_unix_root()) {
             config_file::system_config_path()
         } else {
             resolved_user_config_path()
         };
         let mut file_cfg =
-            config_file::load_file_config(Some(&config_path), target == EngineMode::Tun)
+            config_file::load_file_config(Some(&config_path), target_is_system)
                 .ok()
                 .and_then(|(found, fc)| found.map(|_| fc))
                 .unwrap_or_else(|| file_config_from_runtime(cfg));
         file_cfg.schema_version = Some(CONFIG_SCHEMA_VERSION);
         file_cfg.engine = Some(target);
+        if target == EngineMode::Packet {
+            file_cfg.packet_warning_accepted = Some(true);
+        }
         if target == EngineMode::Proxy {
             ensure_no_symlink_under_user_home(&config_path)?;
             if let Some(parent) = config_path.parent() {
@@ -6637,9 +6724,12 @@ fn switch_service_engine_impl(
                 std::env::current_exe().context("failed to determine current executable")?;
 
             match target {
-                EngineMode::Tun => {
+                EngineMode::Tun | EngineMode::Packet => {
                     remove_linux_user_unit_if_present();
                     let _ = clear_all_system_proxies();
+                    if target == EngineMode::Tun {
+                        let _ = vdpi_packet::stop_packet_driver_service();
+                    }
                     let target_bin = PathBuf::from(UNIX_SYSTEM_BIN_PATH);
                     copy_binary_atomically(&current_exe, &target_bin)?;
                     let unit_path = systemd_system_unit_path();
@@ -6666,6 +6756,9 @@ fn switch_service_engine_impl(
                 }
                 EngineMode::Proxy => {
                     let removed_system = remove_linux_system_unit_if_present()?;
+                    if is_unix_root() {
+                        let _ = vdpi_packet::stop_packet_driver_service();
+                    }
                     if (removed_system || has_orphan_linux_tun_artifacts()) && is_unix_root() {
                         let _ = crate::platform::linux_tun::cleanup_linux_tun_state();
                     }
@@ -8246,10 +8339,11 @@ fn uninstall_service_with_options_impl(purge: bool, verbose: bool) -> Result<()>
                 systemd_system_unit_path().display()
             );
         }
-        // Clean up any Linux TUN adapter, policy routes, and DNS state while `/var/lib/vdpi`
-        // state files are still intact (before `uninstall --purge` deletes `/var/lib/vdpi`).
+        // Clean up any Linux TUN adapter, policy routes, DNS state, and Packet mode NFQUEUE rules
+        // while `/var/lib/vdpi` state files are still intact (before `uninstall --purge` deletes `/var/lib/vdpi`).
         if is_unix_root() {
             let _ = crate::platform::linux_tun::cleanup_linux_tun_state();
+            let _ = vdpi_packet::stop_packet_driver_service();
         }
         let sys_bin = Path::new(UNIX_SYSTEM_BIN_PATH);
         if fs::symlink_metadata(sys_bin).is_ok() {
@@ -8360,6 +8454,11 @@ fn uninstall_service_with_options_impl(purge: bool, verbose: bool) -> Result<()>
         cleanup_legacy_windows_startup();
         stop_windows_foreground_daemons();
         let _ = crate::platform::windows_tun::cleanup_orphan_wintun_adapter();
+        if purge {
+            let _ = vdpi_packet::remove_packet_driver(None);
+        } else {
+            let _ = vdpi_packet::stop_packet_driver_service();
+        }
         if verbose {
             if removed {
                 println!("Stopped and removed Windows service: {WINDOWS_SERVICE_NAME}");
@@ -8420,9 +8519,12 @@ fn pause_service_impl(verbose: bool) -> Result<()> {
             stop_windows_foreground_daemons();
             let orphan_tun = detect_orphan_windows_tun_adapter();
             let loopback_winhttp = !orphan_tun && detect_loopback_winhttp_proxy();
+            let active_packet_driver = !orphan_tun
+                && !loopback_winhttp
+                && vdpi_packet::inspect_packet_driver_status(None).driver_active;
             if needs_windows_pause_elevation_without_service(
                 orphan_tun,
-                loopback_winhttp,
+                loopback_winhttp || active_packet_driver,
                 is_elevated(),
             ) {
                 if verbose {
@@ -8430,6 +8532,10 @@ fn pause_service_impl(verbose: bool) -> Result<()> {
                         println!(
                             "Requesting Administrator privileges to remove orphaned Wintun adapter ({})...",
                             crate::platform::windows_tun::VDPI_TUN_NAME
+                        );
+                    } else if active_packet_driver {
+                        println!(
+                            "Requesting Administrator privileges to stop and unload the active WinDivert driver..."
                         );
                     } else {
                         println!(
@@ -8499,6 +8605,7 @@ fn pause_service_impl(verbose: bool) -> Result<()> {
         let _ = stop_windows_service_if_running()?;
         stop_windows_foreground_daemons();
         let _ = crate::platform::windows_tun::cleanup_orphan_wintun_adapter();
+        let _ = vdpi_packet::stop_packet_driver_service();
         clear_all_system_proxies()?;
         refresh_windows_network_caches_unconditionally();
         if verbose {
@@ -8634,6 +8741,7 @@ fn pause_service_impl(verbose: bool) -> Result<()> {
                 bail!("failed to pause systemd system unit '{SYSTEMD_UNIT_NAME}': {detail}");
             }
             let _ = crate::platform::linux_tun::cleanup_linux_tun_state();
+            let _ = vdpi_packet::stop_packet_driver_service();
             if verbose {
                 println!(
                     "Paused systemd system unit '{SYSTEMD_UNIT_NAME}' and restored Linux TUN routing/DNS."
@@ -9423,11 +9531,23 @@ pub async fn print_status_with_options_and_config(
                 );
                 println!("Dedicated SOCKS5 (TCP/UDP): {}", socks_state);
             }
+            EngineMode::Packet => {
+                let backend = live.tun_interface.as_deref().unwrap_or("packet");
+                println!(
+                    "Engine (Packet)           : ACTIVE ({backend}, v{})",
+                    live.version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"))
+                );
+                println!(
+                    "Health Endpoint           : {}:{} -> RUNNING",
+                    active_addr, active_port
+                );
+            }
         }
     } else {
         let engine_tag = match configured_engine {
             EngineMode::Tun => "TUN",
             EngineMode::Proxy => "Proxy",
+            EngineMode::Packet => "Packet",
         };
         println!("Engine ({engine_tag})             : NOT RESPONDING");
         if configured_engine == EngineMode::Proxy {
