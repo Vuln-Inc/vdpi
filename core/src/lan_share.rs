@@ -1,6 +1,8 @@
 use crate::config::RuntimeConfig;
 use serde::{Deserialize, Serialize};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr};
+#[cfg(not(windows))]
+use std::net::{SocketAddr, UdpSocket};
 
 /// Runtime summary for opt-in LAN & Console Share (PS5 / Xbox / Switch / Smart TV).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,7 +16,7 @@ pub struct LanShareInfo {
 
 impl LanShareInfo {
     /// Builds a `LanShareInfo` snapshot from runtime configuration.
-    /// Does not query the OS routing table when `cfg.lan_share` is `false`.
+    /// Does not run LAN address discovery when `cfg.lan_share` is `false`.
     pub fn from_config(cfg: &RuntimeConfig) -> Self {
         Self {
             enabled: cfg.lan_share,
@@ -138,20 +140,214 @@ pub fn is_lan_target_allowed(peer_ip: IpAddr, target_host: &str) -> bool {
     true
 }
 
-/// Detects the host's primary outbound RFC 1918 LAN IPv4 address via an OS
-/// routing-table lookup (`UdpSocket::connect("1.1.1.1:80")`) without sending
-/// any network packets.
-///
-/// Returns `None` if no route exists or if the chosen local IPv4 address is not
-/// strictly inside RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`).
+/// Detects an RFC 1918 address on active physical Ethernet or Wi-Fi, without
+/// consulting the internet route (which may belong to a VPN or the vdpi tunnel).
+#[cfg(windows)]
 pub fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
+    use std::{mem::size_of, ptr};
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GetIfEntry2, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST,
+        GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IF_TYPE_ETHERNET_CSMACD,
+        IF_TYPE_IEEE80211, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{IpDadStatePreferred, AF_INET, SOCKADDR_IN};
+
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_DNS_SERVER;
+    let element_size = size_of::<IP_ADAPTER_ADDRESSES_LH>();
+    let mut bytes = 15_000u32;
+    for _ in 0..3 {
+        // A typed buffer preserves alignment for the returned adapter list.
+        let count = (bytes as usize).div_ceil(element_size);
+        let mut buffer = vec![IP_ADAPTER_ADDRESSES_LH::default(); count];
+        bytes = (count * element_size) as u32;
+        // SAFETY: buffer is writable and remains alive while walking the OS-owned layout.
+        let result = unsafe {
+            GetAdaptersAddresses(
+                u32::from(AF_INET),
+                flags,
+                ptr::null(),
+                buffer.as_mut_ptr(),
+                &mut bytes,
+            )
+        };
+        if result == ERROR_BUFFER_OVERFLOW {
+            continue;
+        }
+        if result != NO_ERROR {
+            return None;
+        }
+
+        let mut best = None;
+        let mut next = buffer.as_ptr();
+        // SAFETY: the successful API call links adapter and address records within buffer.
+        while let Some(adapter) = unsafe { next.as_ref() } {
+            next = adapter.Next;
+            if adapter.OperStatus != IfOperStatusUp
+                || !matches!(adapter.IfType, IF_TYPE_ETHERNET_CSMACD | IF_TYPE_IEEE80211)
+            {
+                continue;
+            }
+            let mut row = MIB_IF_ROW2 {
+                InterfaceLuid: adapter.Luid,
+                ..Default::default()
+            };
+            // SAFETY: row is initialized with the LUID of this enumerated interface.
+            if unsafe { GetIfEntry2(&mut row) } != NO_ERROR
+                || row.InterfaceAndOperStatusFlags._bitfield & 1 == 0
+            {
+                continue;
+            }
+            let mut address = adapter.FirstUnicastAddress;
+            // SAFETY: the list remains backed by buffer for this loop.
+            while let Some(entry) = unsafe { address.as_ref() } {
+                address = entry.Next;
+                let socket = entry.Address;
+                if entry.DadState != IpDadStatePreferred
+                    || entry.PreferredLifetime == 0
+                    || socket.lpSockaddr.is_null()
+                    || socket.iSockaddrLength < size_of::<SOCKADDR_IN>() as i32
+                {
+                    continue;
+                }
+                // SAFETY: the API supplied a valid sockaddr of at least SOCKADDR_IN size.
+                let socket = unsafe { &*socket.lpSockaddr.cast::<SOCKADDR_IN>() };
+                if socket.sin_family != AF_INET {
+                    continue;
+                }
+                // SAFETY: S_addr is the four IPv4 octets, stored in network byte order.
+                let ip = Ipv4Addr::from(unsafe { socket.sin_addr.S_un.S_addr }.to_ne_bytes());
+                if let Some(candidate) = windows_lan_candidate(
+                    ip,
+                    !adapter.FirstGatewayAddress.is_null(),
+                    adapter.Ipv4Metric,
+                ) {
+                    if best.is_none_or(|previous| candidate < previous) {
+                        best = Some(candidate);
+                    }
+                }
+            }
+        }
+        return best.map(|(_, _, ip)| ip);
+    }
+    None
+}
+
+#[cfg(any(test, windows))]
+fn windows_lan_candidate(
+    ip: Ipv4Addr,
+    has_gateway: bool,
+    interface_metric: u32,
+) -> Option<(bool, u32, Ipv4Addr)> {
+    // This orders LAN candidates, not routes: gateway presence, then interface metric,
+    // then numeric IPv4. The order of the OS's linked lists does not break ties.
+    is_rfc1918_ipv4(ip).then_some((!has_gateway, interface_metric, ip))
+}
+
+/// Looks up the IPv4 source selected by the OS without sending network packets.
+#[cfg(not(windows))]
+fn routed_ipv4() -> Option<Ipv4Addr> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     socket
         .connect(SocketAddr::from((Ipv4Addr::new(1, 1, 1, 1), 80)))
         .ok()?;
     match socket.local_addr().ok()?.ip() {
-        IpAddr::V4(v4) if is_rfc1918_ipv4(v4) => Some(v4),
+        IpAddr::V4(v4) => Some(v4),
         _ => None,
+    }
+}
+
+/// Prefer the routed address only on a usable LAN interface. If a tunnel owns
+/// the route or no default exists, use a sole LAN interface rather than guess
+/// between multiple networks.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
+    use std::{ffi::CStr, ptr};
+
+    struct Interfaces(*mut libc::ifaddrs);
+    impl Drop for Interfaces {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: this list is owned by the successful getifaddrs call.
+                unsafe { libc::freeifaddrs(self.0) };
+            }
+        }
+    }
+
+    let mut head = ptr::null_mut();
+    // SAFETY: head is a writable out parameter; on success it owns the list.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return None;
+    }
+    let interfaces = Interfaces(head);
+    let mut next = interfaces.0;
+    let addresses = std::iter::from_fn(|| {
+        // SAFETY: all nodes and their name/address data remain valid until interfaces drops.
+        let entry = unsafe { next.as_ref() }?;
+        next = entry.ifa_next;
+        Some(entry)
+    })
+    .filter_map(|entry| {
+        let required = (libc::IFF_UP | libc::IFF_RUNNING | libc::IFF_BROADCAST) as libc::c_uint;
+        let excluded = (libc::IFF_LOOPBACK | libc::IFF_POINTOPOINT) as libc::c_uint;
+        if entry.ifa_flags & required != required
+            || entry.ifa_flags & excluded != 0
+            || entry.ifa_name.is_null()
+        {
+            return None;
+        }
+        // SAFETY: a non-null address points to a sockaddr of the recorded family.
+        let address = unsafe { entry.ifa_addr.as_ref() }?;
+        if libc::c_int::from(address.sa_family) != libc::AF_INET {
+            return None;
+        }
+        // SAFETY: AF_INET identifies sockaddr_in; ifa_name is a non-null C string.
+        let (address, name) = unsafe {
+            (
+                &*entry.ifa_addr.cast::<libc::sockaddr_in>(),
+                CStr::from_ptr(entry.ifa_name).to_bytes(),
+            )
+        };
+        Some((name, Ipv4Addr::from(address.sin_addr.s_addr.to_ne_bytes())))
+    });
+    select_routed_lan_ipv4(routed_ipv4(), addresses)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
+    routed_ipv4().filter(|ip| is_rfc1918_ipv4(*ip))
+}
+
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn select_routed_lan_ipv4<'a>(
+    routed_ip: Option<Ipv4Addr>,
+    lan_addresses: impl IntoIterator<Item = (&'a [u8], Ipv4Addr)>,
+) -> Option<Ipv4Addr> {
+    let mut fallback = None;
+    let mut ambiguous = false;
+    for (name, ip) in lan_addresses {
+        if !is_rfc1918_ipv4(ip) {
+            continue;
+        }
+        if Some(ip) == routed_ip {
+            return Some(ip);
+        }
+        // Linux getifaddrs can label a secondary address `eth0:label`.
+        let name = name.split(|byte| *byte == b':').next().unwrap_or(name);
+        match fallback {
+            None => fallback = Some((name, ip)),
+            Some((first, previous)) if first == name => fallback = Some((name, ip.min(previous))),
+            Some(_) => ambiguous = true,
+        }
+    }
+    if ambiguous {
+        None
+    } else {
+        fallback.map(|(_, ip)| ip)
     }
 }
 
@@ -161,6 +357,87 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse::<IpAddr>().expect("valid IP literal")
+    }
+
+    #[test]
+    fn sole_lan_interface_is_selected_when_the_route_uses_vdpi_tun() {
+        let lan_ip = Ipv4Addr::new(192, 168, 1, 42);
+        assert_eq!(
+            select_routed_lan_ipv4(
+                Some(Ipv4Addr::new(198, 18, 0, 1)),
+                [(b"eth0".as_slice(), lan_ip)],
+            ),
+            Some(lan_ip)
+        );
+    }
+
+    #[test]
+    fn unix_selection_prefers_an_eligible_route_on_multihomed_hosts() {
+        let first = Ipv4Addr::new(10, 0, 0, 1);
+        let routed = Ipv4Addr::new(192, 168, 1, 42);
+        let addresses = [(b"eth0".as_slice(), first), (b"wlan0".as_slice(), routed)];
+        for candidates in [addresses, [addresses[1], addresses[0]]] {
+            assert_eq!(
+                select_routed_lan_ipv4(Some(routed), candidates),
+                Some(routed)
+            );
+            assert_eq!(select_routed_lan_ipv4(None, candidates), None);
+        }
+    }
+
+    #[test]
+    fn unix_selection_rejects_a_private_route_on_an_ineligible_interface() {
+        assert_eq!(
+            select_routed_lan_ipv4(Some(Ipv4Addr::new(10, 0, 0, 1)), std::iter::empty()),
+            None
+        );
+    }
+
+    #[test]
+    fn unix_selection_without_route_handles_aliases_and_excludes_non_private_ips() {
+        let lan = Ipv4Addr::new(192, 168, 1, 42);
+        let candidates = [
+            (b"eth0:alt".as_slice(), Ipv4Addr::new(192, 168, 1, 99)),
+            (b"eth0".as_slice(), lan),
+            (b"eth1".as_slice(), Ipv4Addr::new(169, 254, 1, 2)),
+            (b"eth2".as_slice(), Ipv4Addr::new(100, 64, 0, 1)),
+        ];
+        assert_eq!(select_routed_lan_ipv4(None, candidates), Some(lan));
+        assert_eq!(
+            select_routed_lan_ipv4(None, candidates.into_iter().rev()),
+            Some(lan)
+        );
+    }
+
+    #[test]
+    fn windows_selection_orders_gateway_then_interface_metric_then_numeric_ip() {
+        let no_gateway = Ipv4Addr::new(10, 0, 0, 1);
+        let higher_metric = Ipv4Addr::new(10, 0, 0, 2);
+        let lower_ip = Ipv4Addr::new(192, 168, 1, 9);
+        let higher_ip = Ipv4Addr::new(192, 168, 1, 42);
+        let candidates = [
+            (Ipv4Addr::new(100, 64, 0, 1), true, 1),
+            (no_gateway, false, 1),
+            (higher_metric, true, 30),
+            (higher_ip, true, 25),
+            (lower_ip, true, 25),
+        ];
+        let choose = |(ip, has_gateway, metric)| windows_lan_candidate(ip, has_gateway, metric);
+        assert_eq!(
+            candidates.into_iter().filter_map(choose).min().unwrap().2,
+            lower_ip
+        );
+        assert_eq!(
+            candidates
+                .into_iter()
+                .rev()
+                .filter_map(choose)
+                .min()
+                .unwrap()
+                .2,
+            lower_ip
+        );
+        assert!(windows_lan_candidate(no_gateway, false, 1).is_some());
     }
 
     #[test]
@@ -376,16 +653,18 @@ mod tests {
         assert!(is_lan_target_allowed(ip("::1"), "example.com"));
     }
 
+    #[cfg(windows)]
     #[test]
-    fn detect_primary_lan_ipv4_returns_only_rfc1918_and_lan_share_info_roundtrips() {
-        if let Some(detected) = detect_primary_lan_ipv4() {
-            assert!(
-                is_rfc1918_ipv4(detected),
-                "detected LAN IP {detected} must be RFC1918"
-            );
-            assert!(is_allowed_lan_peer(IpAddr::V4(detected)));
-        }
+    #[ignore = "requires an active Windows LAN adapter with a private IPv4 address"]
+    fn detects_lan_ipv4_on_windows_with_a_private_adapter() {
+        assert!(
+            detect_primary_lan_ipv4().is_some(),
+            "Windows LAN IPv4 was not detected"
+        );
+    }
 
+    #[test]
+    fn lan_share_info_roundtrips() {
         let disabled_cfg = RuntimeConfig::default();
         assert!(!disabled_cfg.lan_share);
         let disabled_info = LanShareInfo::from_config(&disabled_cfg);
@@ -404,16 +683,23 @@ mod tests {
             socks_port: Some(1080),
             dns_port: Some(5353),
         };
-        assert_eq!(
-            info.proxy_endpoint().as_deref(),
-            Some("192.168.1.42:8080")
-        );
-        assert_eq!(
-            info.socks_endpoint().as_deref(),
-            Some("192.168.1.42:1080")
-        );
+        assert_eq!(info.proxy_endpoint().as_deref(), Some("192.168.1.42:8080"));
+        assert_eq!(info.socks_endpoint().as_deref(), Some("192.168.1.42:1080"));
         let json = serde_json::to_string(&info).unwrap();
         let parsed: LanShareInfo = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, info);
+
+        let no_address = LanShareInfo {
+            lan_ip: None,
+            ..info.clone()
+        };
+        assert_eq!(no_address.proxy_endpoint(), None);
+        assert_eq!(no_address.socks_endpoint(), None);
+
+        let no_socks = LanShareInfo {
+            socks_port: None,
+            ..info
+        };
+        assert_eq!(no_socks.socks_endpoint(), None);
     }
 }

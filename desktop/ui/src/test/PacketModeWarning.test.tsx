@@ -67,70 +67,66 @@ describe("PacketModeWarningModal", () => {
     vi.clearAllMocks();
   });
 
-  it("renders anti-cheat warning, last-resort guidance, AV/SHA-256 notice, and clean unload info in EN", () => {
-    renderWarningModal({ lang: "en" });
+  const locales = [
+    {
+      lang: "en",
+      title: "Enable Packet Mode",
+      guidance: "Use Packet Mode only if both TUN and Proxy fail.",
+      gaming: "Switch to TUN before playing.",
+      files: "Pausing or switching modes does not by itself delete the driver files.",
+      ack: "I understand the anti-cheat and antivirus risks.",
+      download: "WinDivert 2.2.2-A will be downloaded and verified.",
+      ready: "WinDivert 2.2.2-A is verified and ready.",
+      downloadAction: "Download & Enable",
+      cancel: "Cancel",
+    },
+    {
+      lang: "tr",
+      title: "Paket Modunu Etkinleştir",
+      guidance: "Paket Modunu yalnızca TUN ve Proxy işe yaramadığında kullanın.",
+      gaming: "Oyuna girmeden önce TUN moduna geçin.",
+      files: "Korumayı duraklatmak veya mod değiştirmek tek başına sürücü dosyalarını silmez.",
+      ack: "Hile koruması ve antivirüs risklerini anladım.",
+      download: "WinDivert 2.2.2-A indirilip doğrulanacak.",
+      ready: "WinDivert 2.2.2-A doğrulandı ve hazır.",
+      downloadAction: "İndir ve Etkinleştir",
+      cancel: "İptal",
+    },
+  ] as const;
 
-    const dialog = screen.getByRole("alertdialog", {
-      name: /Enable Packet Mode - Last-Resort Option/i,
-    });
+  it.each(locales)("uses one plain title and keeps the Windows warnings in $lang", (copy) => {
+    renderWarningModal({ lang: copy.lang });
+
+    const dialog = screen.getByRole("alertdialog", { name: copy.title });
+    const content = within(dialog);
     expect(dialog).toHaveAttribute("aria-modal", "true");
-
-    // Last-resort guidance
-    expect(
-      within(dialog).getByText(/Use only when TUN and Proxy fail on your ISP/i),
-    ).toBeInTheDocument();
-
-    // Anti-cheat warning (Vanguard / FACEIT)
-    expect(
-      within(dialog).getByText(/Riot Vanguard, FACEIT AC/i),
-    ).toBeInTheDocument();
-
-    // Antivirus / PUA + SHA-256 notice
-    expect(
-      within(dialog).getByText(/SHA-256 verification/i),
-    ).toBeInTheDocument();
-    expect(within(dialog).getByText(/PUA/i)).toBeInTheDocument();
-
-    // Clean unload info
-    expect(
-      within(dialog).getByText(
-        /automatically stops and unloads the WinDivert driver/i,
-      ),
-    ).toBeInTheDocument();
+    expect(content.getAllByRole("heading")).toHaveLength(1);
+    expect(dialog).toHaveAccessibleDescription(expect.stringContaining(copy.guidance));
+    expect(content.getByText(/Riot Vanguard, FACEIT AC, EAC.*BattlEye/)).toHaveTextContent(
+      copy.gaming,
+    );
+    expect(content.getByText(/PUA/)).toHaveTextContent(/HTTPS.*SHA-256/);
+    expect(content.getByText(copy.files)).toBeInTheDocument();
+    expect(content.getByRole("checkbox", { name: copy.ack })).not.toBeChecked();
+    expect(content.getByRole("button", { name: copy.cancel })).toHaveFocus();
   });
 
-  it("renders anti-cheat warning, last-resort guidance, AV/SHA-256 notice, and clean unload info in TR", () => {
-    renderWarningModal({ lang: "tr" });
-
-    const dialog = screen.getByRole("alertdialog", {
-      name: /Paket Modunu Etkinleştir - Son Çare Seçeneği/i,
+  it.each(locales)("distinguishes a verified driver from one that needs downloading in $lang", (copy) => {
+    const { unmount } = renderWarningModal({
+      lang: copy.lang,
+      driverStatus: makeWindowsDriverStatus({ installed: true, verified: false }),
     });
-    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(screen.getByTestId("packet-warning-driver-status")).toHaveTextContent(copy.download);
+    expect(screen.getByRole("button", { name: copy.downloadAction })).toBeDisabled();
+    unmount();
 
-    // Last-resort guidance
-    expect(
-      within(dialog).getByText(
-        /Yalnızca TUN ve Proxy modları ISS'nizde başarısız olduğunda/i,
-      ),
-    ).toBeInTheDocument();
-
-    // Anti-cheat warning (Vanguard / FACEIT)
-    expect(
-      within(dialog).getByText(/Riot Vanguard, FACEIT AC/i),
-    ).toBeInTheDocument();
-
-    // Antivirus / PUA + SHA-256 notice
-    expect(
-      within(dialog).getByText(/SHA-256 doğrulaması/i),
-    ).toBeInTheDocument();
-    expect(within(dialog).getByText(/PUA/i)).toBeInTheDocument();
-
-    // Clean unload info
-    expect(
-      within(dialog).getByText(
-        /WinDivert sürücüsünü otomatik olarak durdurup bellekten kaldırır/i,
-      ),
-    ).toBeInTheDocument();
+    renderWarningModal({
+      lang: copy.lang,
+      driverStatus: makeWindowsDriverStatus({ installed: true, verified: true }),
+    });
+    expect(screen.getByTestId("packet-warning-driver-status")).toHaveTextContent(copy.ready);
+    expect(screen.queryByRole("button", { name: copy.downloadAction })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: copy.title })).toBeDisabled();
   });
 
   it("keeps Confirm disabled until the acknowledgement checkbox is checked, then invokes onConfirm", () => {

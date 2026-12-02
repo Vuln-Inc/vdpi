@@ -269,6 +269,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.currentEffectiveIpv4Only = nil
             self.stateLock.unlock()
             VdpiAppGroup.saveAppliedConfig(nil)
+            VdpiAppGroup.saveConsoleArchive(VdpiNativeBridge.consoleText())
             completionHandler()
         }
     }
@@ -286,6 +287,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case .snapshot:
             let json = VdpiNativeBridge.snapshotJson()
             completionHandler?(json.data(using: .utf8))
+
+        case .consoleText:
+            lifecycleQueue.async {
+                let text = VdpiNativeBridge.consoleText()
+                VdpiAppGroup.saveConsoleArchive(text)
+                completionHandler?(Data(text.utf8))
+            }
 
         case .clearCache:
             lifecycleQueue.async {

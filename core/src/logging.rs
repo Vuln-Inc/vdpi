@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::EnvFilter;
 
+pub use vdpi_tun::events::EventRing;
+
 pub const DEFAULT_LOG_FILE_NAME: &str = "vdpi.log";
 pub const MAX_LOG_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_LOG_BACKUPS: usize = 3;

@@ -111,35 +111,45 @@ const en = {
 
     // Fast 5-second ISP Auto-Probe
     autoProbeCardTitle: "5-Second ISP Auto-Probe",
-    autoProbeCardDesc:
-      "Tests all 11 adaptive desync stages against key endpoints in under 5 seconds to identify the fastest working strategy for your ISP.",
     btnRunAutoProbe: "Run 5s Auto-Probe",
     btnRunningAutoProbe: "Probing ISP...",
     autoProbeRunningTitle: "Running 5-second ISP Auto-Probe...",
     autoProbeRunningDesc:
-      "Testing stages 1-11 across probe hosts. Read-only - does not interrupt active connections.",
+      "Checking for responses from probe hosts. This does not interrupt active connections.",
     autoProbeAriaResults: "ISP Auto-Probe results",
     autoProbeColHost: "Host",
-    autoProbeColStage: "Winning Stage",
+    autoProbeColStage: "Successful Stage",
     autoProbeColLatency: "Latency",
     autoProbeColStatus: "Result",
     autoProbeStageValue: "Stage {stage} - {label}",
-    autoProbeNoStageFound: "No userspace stage succeeded",
-    autoProbeSummaryPassed:
-      "Auto-Probe completed in {elapsed} - {passed}/{total} hosts reached.",
-    autoProbeRecommendationTitle: "ISP Recommendation",
-    autoProbeRecTunReady:
-      "TUN Mode works on your ISP with Stage {stage} ({label}). Keep TUN enabled - Packet Mode is not needed.",
-    autoProbeRecProxyReady:
-      "Userspace desync works on your ISP with Stage {stage} ({label}). Both TUN and Proxy modes are compatible.",
-    autoProbeRecPartial:
-      "Some hosts succeeded ({passed}/{total}) using Stage {stage} ({label}). Try encrypted DNS (DoH) or re-run with TUN active.",
-    autoProbeRecPacketFallbackTitle:
-      "TUN and Proxy failed on this ISP - Packet Mode available as last resort",
-    autoProbeRecPacketFallbackDesc:
-      "All 11 userspace desync stages were blocked on your ISP. You can try Packet Mode in Installation as a last resort (Windows downloads verified WinDivert on demand and conflicts with Vanguard/FACEIT; Linux uses native NFQUEUE).",
-    autoProbeRecPacketFallbackMac:
-      "All 11 userspace desync stages were blocked on your ISP. Packet Mode is unavailable on macOS; verify encrypted DNS (DoH) settings or check local firewall rules.",
+    autoProbeStageNumber: "Stage {stage}",
+    autoProbeDirect: "Direct (no stage)",
+    autoProbeNoStageFound: "No successful stage",
+    autoProbeNoStageReported: "No stage reported",
+    autoProbeStageNotTested: "Not tested",
+    autoProbeTlsReply: "TLS reply",
+    autoProbeNoTlsReply: "No TLS reply",
+    autoProbeHttpsOk: "HTTPS OK",
+    autoProbeHttpsNotVerified: "Not verified",
+    autoProbeSummaryTls:
+      "{passed}/{total} hosts returned a TLS ServerHello · {elapsed}",
+    autoProbeSummaryHttps:
+      "{passed}/{total} hosts passed the HTTPS check · {elapsed}",
+    autoProbeSummaryEmpty: "No host results were returned. Try the probe again.",
+    autoProbeTlsScope:
+      "A TLS ServerHello is an initial reply. It does not verify a full TLS handshake, any vdpi mode, or whether your apps work.",
+    autoProbeFallbackScope:
+      "The vdpi CLI probe was unavailable. Desktop ran basic DNS and HTTPS checks on the current connection, without testing desync stages or app functionality.",
+    autoProbeRecommendationTitle: "Suggested Next Step",
+    autoProbeRecCheckConnection:
+      "Check your network connection and DNS, then try again before changing modes.",
+    autoProbeRecTryMode: "Suggested mode: {mode}. Test it with the apps you use.",
+    autoProbeRecTryFullProbe: "Run the full Auto-Probe when the CLI is available before choosing a mode.",
+    autoProbeRecPacketFallbackTitle: "Packet Mode: Last Resort",
+    autoProbeRecPacketFallback:
+      "Packet Mode is a last resort and was not tested. If you try it, test it with the apps you use.",
+    autoProbeRecPacketUnavailable:
+      "Packet Mode is not available on this device. Check your network connection and DNS, then try again.",
     autoProbeBtnOpenPacketMode: "Open Packet Mode in Installation",
     autoProbeErrorFallback:
       "Auto-Probe could not complete. Check network connectivity and try again.",
@@ -257,35 +267,45 @@ const tr: Record<DiagnosticsStringKey, string> = {
 
     // Fast 5-second ISP Auto-Probe
     autoProbeCardTitle: "5 Saniyelik İSS Otomatik Tarama",
-    autoProbeCardDesc:
-      "İSS'niz için en hızlı çalışan stratejiyi belirlemek amacıyla 11 uyarlamalı ayrıştırma aşamasının tamamını 5 saniyenin altında temel uç noktalarda test eder.",
     btnRunAutoProbe: "5 sn Otomatik Tara",
     btnRunningAutoProbe: "İSS taranıyor...",
     autoProbeRunningTitle: "5 saniyelik İSS Otomatik Tarama çalışıyor...",
     autoProbeRunningDesc:
-      "Test sunucularında 1-11 arası aşamalar deneniyor. Salt okunurdur - etkin bağlantıları kesmez.",
+      "Test sunucularından yanıt gelip gelmediği denetleniyor. Etkin bağlantılar kesilmez.",
     autoProbeAriaResults: "İSS Otomatik Tarama sonuçları",
     autoProbeColHost: "Sunucu",
-    autoProbeColStage: "Kazanan Aşama",
+    autoProbeColStage: "Başarılı Aşama",
     autoProbeColLatency: "Gecikme",
     autoProbeColStatus: "Sonuç",
     autoProbeStageValue: "Aşama {stage} - {label}",
-    autoProbeNoStageFound: "Kullanıcı alanı aşaması başarılı olmadı",
-    autoProbeSummaryPassed:
-      "Otomatik Tarama {elapsed} sürede tamamlandı - {passed}/{total} sunucuya ulaşıldı.",
-    autoProbeRecommendationTitle: "İSS Önerisi",
-    autoProbeRecTunReady:
-      "TUN Modu İSS'nizde Aşama {stage} ({label}) ile çalışıyor. TUN modunda kalın - Paket Modu gerekmez.",
-    autoProbeRecProxyReady:
-      "Kullanıcı alanı ayrıştırması İSS'nizde Aşama {stage} ({label}) ile çalışıyor. Hem TUN hem Proxy modu uyumludur.",
-    autoProbeRecPartial:
-      "Bazı sunucular Aşama {stage} ({label}) ile başarılı oldu ({passed}/{total}). Şifreli DNS (DoH) deneyin veya TUN etkinken yeniden tarayın.",
-    autoProbeRecPacketFallbackTitle:
-      "Bu İSS'de TUN ve Proxy başarısız oldu - Son çare olarak Paket Modu kullanılabilir",
-    autoProbeRecPacketFallbackDesc:
-      "11 kullanıcı alanı aşamasının tamamı İSS'niz tarafından engellendi. Son çare olarak Kurulum sekmesinden Paket Modunu deneyebilirsiniz (Windows doğrulanmış WinDivert indirir ve Vanguard/FACEIT ile çakışır; Linux yerleşik NFQUEUE kullanır).",
-    autoProbeRecPacketFallbackMac:
-      "11 kullanıcı alanı aşamasının tamamı İSS'niz tarafından engellendi. Paket Modu macOS'ta kullanılamaz; şifreli DNS (DoH) ayarlarını veya yerel güvenlik duvarı kurallarını kontrol edin.",
+    autoProbeStageNumber: "Aşama {stage}",
+    autoProbeDirect: "Doğrudan (aşama yok)",
+    autoProbeNoStageFound: "Başarılı aşama yok",
+    autoProbeNoStageReported: "Aşama bildirilmedi",
+    autoProbeStageNotTested: "Test edilmedi",
+    autoProbeTlsReply: "TLS yanıtı",
+    autoProbeNoTlsReply: "TLS yanıtı yok",
+    autoProbeHttpsOk: "HTTPS başarılı",
+    autoProbeHttpsNotVerified: "Doğrulanmadı",
+    autoProbeSummaryTls:
+      "TLS ServerHello yanıtı: {passed}/{total} sunucu · {elapsed}",
+    autoProbeSummaryHttps:
+      "HTTPS denetimini geçen sunucu: {passed}/{total} · {elapsed}",
+    autoProbeSummaryEmpty: "Sunucu sonucu alınamadı. Taramayı tekrar deneyin.",
+    autoProbeTlsScope:
+      "TLS ServerHello bir ilk yanıttır. TLS el sıkışmasının tamamlandığını, herhangi bir vdpi modunun veya uygulamalarınızın çalıştığını doğrulamaz.",
+    autoProbeFallbackScope:
+      "vdpi CLI taraması kullanılamadı. Masaüstü uygulaması mevcut bağlantıda temel DNS ve HTTPS denetimleri yaptı; ayrıştırma aşamalarını veya uygulamaların çalışıp çalışmadığını test etmedi.",
+    autoProbeRecommendationTitle: "Önerilen Sonraki Adım",
+    autoProbeRecCheckConnection:
+      "Mod değiştirmeden önce ağ bağlantınızı ve DNS ayarlarınızı kontrol edip tekrar deneyin.",
+    autoProbeRecTryMode: "Önerilen mod: {mode}. Kullandığınız uygulamalarla deneyin.",
+    autoProbeRecTryFullProbe: "Mod seçmeden önce CLI kullanılabilir olduğunda tam Otomatik Taramayı çalıştırın.",
+    autoProbeRecPacketFallbackTitle: "Paket Modu: Son Çare",
+    autoProbeRecPacketFallback:
+      "Paket Modu son çaredir ve test edilmedi. Bu modu denerseniz kullandığınız uygulamalarla kontrol edin.",
+    autoProbeRecPacketUnavailable:
+      "Paket Modu bu cihazda kullanılamaz. Ağ bağlantınızı ve DNS ayarlarınızı kontrol edip tekrar deneyin.",
     autoProbeBtnOpenPacketMode: "Kurulumda Paket Modunu Aç",
     autoProbeErrorFallback:
       "Otomatik Tarama tamamlanamadı. Ağ bağlantınızı kontrol edip tekrar deneyin.",

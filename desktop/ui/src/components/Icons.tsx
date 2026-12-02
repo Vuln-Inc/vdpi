@@ -110,6 +110,15 @@ export function IconDiagnostics(props: IconProps) {
   );
 }
 
+export function IconConsole(props: IconProps) {
+  return (
+    <StrokeIcon {...props}>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="m7 9 3 3-3 3m6 0h4" />
+    </StrokeIcon>
+  );
+}
+
 export function IconSettings(props: IconProps) {
   return (
     <StrokeIcon {...props}>

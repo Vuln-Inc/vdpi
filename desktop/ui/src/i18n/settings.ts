@@ -96,6 +96,8 @@ const en = {
     "Share vdpi protection with game consoles, phones, and Smart TVs on your local Wi-Fi or Ethernet network.",
   lanShareBadgeEnabled: "Active on LAN",
   lanShareBadgeDisabled: "Off",
+  lanShareBadgeNoAddress: "No LAN address",
+  lanShareNoAddressHint: "Connect to Wi-Fi or Ethernet with a private IPv4 address to see the device setup instructions.",
   lanShareToggleLabel: "Enable LAN & Console Share",
   lanShareToggleDesc:
     "Binds local HTTP/HTTPS proxy, SOCKS5, and DNS listeners on your LAN interface so other home devices can connect through this computer.",
@@ -162,6 +164,9 @@ const en = {
   resetNetworkDesc:
     "Stops vdpi and clears OS proxy/PAC, WinHTTP, orphan TUN routes, and DNS cache if your connection got stuck after a crash or antivirus removal.",
   btnResetNetwork: "Reset Network",
+  winDivertLabel: "WinDivert driver",
+  winDivertDesc: "Remove the downloaded driver files. Packet Mode will need to download them again.",
+  winDivertBlockedDesc: "Switch to TUN or Proxy and wait for WinDivert to unload before removing the driver files.",
   btnResettingNetwork: "Resetting...",
   tutorialLabel: "Setup guide & tutorial",
   tutorialDesc:
@@ -288,6 +293,8 @@ const tr: SettingsDict = {
     "vdpi korumasını yerel Wi-Fi veya Ethernet ağınızdaki oyun konsolları, telefonlar ve akıllı TV'lerle paylaşın.",
   lanShareBadgeEnabled: "LAN'da etkin",
   lanShareBadgeDisabled: "Kapalı",
+  lanShareBadgeNoAddress: "LAN adresi yok",
+  lanShareNoAddressHint: "Cihaz kurulum talimatlarını görmek için özel IPv4 adresi olan bir Wi-Fi veya Ethernet ağına bağlanın.",
   lanShareToggleLabel: "LAN ve Konsol Paylaşımını Etkinleştir",
   lanShareToggleDesc:
     "Evdeki diğer cihazların bu bilgisayar üzerinden bağlanabilmesi için yerel HTTP/HTTPS proxy, SOCKS5 ve DNS dinleyicilerini LAN arayüzüne bağlar.",
@@ -354,6 +361,9 @@ const tr: SettingsDict = {
   resetNetworkDesc:
     "Çökme veya antivirüs kaldırması sonrası bağlantı takılırsa vdpi'yi durdurur; OS proxy/PAC, WinHTTP, sahipsiz TUN yollarını ve DNS önbelleğini temizler.",
   btnResetNetwork: "Ağı Sıfırla",
+  winDivertLabel: "WinDivert sürücüsü",
+  winDivertDesc: "İndirilen sürücü dosyalarını kaldırın. Paket Modu bu dosyaları yeniden indirmek zorunda kalır.",
+  winDivertBlockedDesc: "Sürücü dosyalarını kaldırmadan önce TUN veya Proxy moduna geçin ve WinDivert’in devre dışı kalmasını bekleyin.",
   btnResettingNetwork: "Sıfırlanıyor...",
   tutorialLabel: "Kurulum rehberi ve tanıtım",
   tutorialDesc:

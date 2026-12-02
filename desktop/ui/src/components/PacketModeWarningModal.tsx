@@ -6,15 +6,11 @@ import {
   type MouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import {
-  createTranslator,
-  useLang,
-  type ResolvedLanguage,
-} from "../i18n/context";
+import { createTranslator, useLang } from "../i18n/context";
 import { tShell } from "../i18n/shell";
 import { acquireModalLock } from "../lib/modalLock";
 import type { PacketDriverProgress, PacketDriverStatus } from "../types";
-import { IconAlert, IconCheck, IconClose } from "./Icons";
+import { IconCheck, IconClose } from "./Icons";
 
 export interface PacketModeWarningModalProps {
   open: boolean;
@@ -39,77 +35,51 @@ const FOCUSABLE_SELECTOR =
 
 const tPacketModal = createTranslator({
   en: {
-    title: "Enable Packet Mode - Last-Resort Option",
-    badge: "Last resort",
+    title: "Enable Packet Mode",
     closeAria: "Close Packet Mode warning",
-    itemLastResortTitle: "Use only when TUN and Proxy fail",
-    itemLastResortBody:
-      "Use only when TUN and Proxy fail on your ISP. Standard TUN mode avoids kernel filter drivers and works for most networks.",
-    itemAnticheatTitle: "Anti-cheat conflict (Windows)",
-    itemAnticheatBody:
-      "Riot Vanguard, FACEIT AC, and occasionally EAC / BattlEye block or kick games while WinDivert is active. Switch back to TUN or pause before gaming.",
-    itemAntivirusTitle: "Antivirus notice (Windows)",
-    itemAntivirusBody:
-      "WinDivert is not bundled by default; it downloads separately over HTTPS with SHA-256 verification, though some scanners flag it as a packet-filter / PUA tool.",
-    itemCleanUnloadTitle: "Clean unload",
-    itemCleanUnloadBody:
-      "Pausing, stopping, or switching back to TUN automatically stops and unloads the WinDivert driver, and you can delete the driver files anytime.",
-    itemLinuxNfqueueTitle: "Kernel NFQUEUE (Linux)",
-    itemLinuxNfqueueBody:
-      "Intercepts outbound handshakes through native kernel NFQUEUE rules instead of a virtual TUN adapter. Requires root or CAP_NET_ADMIN privileges.",
-    itemLinuxTeardownTitle: "Clean teardown",
-    itemLinuxTeardownBody:
-      "Pausing, stopping, or switching back to TUN automatically removes all temporary nft / iptables NFQUEUE rules.",
-    statusLabel: "Driver status",
-    statusWindowsPending:
-      "Driver not downloaded yet - will download & verify WinDivert {version} (405 KB)",
-    statusWindowsReady: "WinDivert {version} verified and ready",
-    statusLinuxReady: "Native kernel NFQUEUE - no external driver download",
+    lastResort: "Use Packet Mode only if both TUN and Proxy fail.",
+    anticheatLabel: "Anti-cheat:",
+    anticheat:
+      "Games using Riot Vanguard, FACEIT AC, EAC or BattlEye may refuse to start or disconnect you while WinDivert is active. Switch to TUN before playing.",
+    antivirusLabel: "Antivirus:",
+    antivirus:
+      "Some antivirus tools may flag WinDivert as potentially unwanted software (PUA). The separate HTTPS download is verified with SHA-256.",
+    driverFiles:
+      "Pausing or switching modes does not by itself delete the driver files.",
+    linuxNfqueue: "NFQUEUE requires root or CAP_NET_ADMIN privileges.",
+    statusWindowsPending: "WinDivert {version} will be downloaded and verified.",
+    statusWindowsReady: "WinDivert {version} is verified and ready.",
+    statusLinuxReady: "No external driver download is needed.",
     statusUnsupported:
       "Packet Mode is not supported on this platform. Use TUN or Proxy mode instead.",
-    ackWindows:
-      "I understand the anti-cheat and antivirus notices and want to enable Packet Mode.",
-    ackLinux:
-      "I understand Packet Mode is a last-resort option and want to enable NFQUEUE.",
-    confirmDownloadEnable: "Download & Enable Packet Mode",
+    ackWindows: "I understand the anti-cheat and antivirus risks.",
+    ackLinux: "I understand the NFQUEUE requirements.",
+    confirmDownloadEnable: "Download & Enable",
     confirmEnable: "Enable Packet Mode",
     confirmBusyDownloading: "Downloading driver...",
     confirmBusyEnabling: "Enabling Packet Mode...",
   },
   tr: {
-    title: "Paket Modunu Etkinleştir - Son Çare Seçeneği",
-    badge: "Son çare",
+    title: "Paket Modunu Etkinleştir",
     closeAria: "Paket Modu uyarısını kapat",
-    itemLastResortTitle: "Yalnızca TUN ve Proxy başarısız olduğunda",
-    itemLastResortBody:
-      "Yalnızca TUN ve Proxy modları ISS'nizde başarısız olduğunda kullanın. Standart TUN modu çekirdek filtre sürücüsü gerektirmez ve çoğu ağda çalışır.",
-    itemAnticheatTitle: "Hile koruması çakışması (Windows)",
-    itemAnticheatBody:
-      "WinDivert etkinken Riot Vanguard, FACEIT AC ve zaman zaman EAC / BattlEye oyunları engelleyebilir veya oyundan atabilir. Oyun oynamadan önce TUN moduna dönün veya korumayı duraklatın.",
-    itemAntivirusTitle: "Antivirüs uyarısı (Windows)",
-    itemAntivirusBody:
-      "WinDivert varsayılan olarak pakete dahil değildir; HTTPS üzerinden SHA-256 doğrulaması ile ayrı indirilir, ancak bazı tarayıcılar bunu paket filtresi / PUA aracı olarak işaretleyebilir.",
-    itemCleanUnloadTitle: "Temiz kaldırma",
-    itemCleanUnloadBody:
-      "Duraklatma, durdurma veya TUN moduna geri dönme WinDivert sürücüsünü otomatik olarak durdurup bellekten kaldırır; sürücü dosyalarını istediğiniz zaman silebilirsiniz.",
-    itemLinuxNfqueueTitle: "Çekirdek NFQUEUE (Linux)",
-    itemLinuxNfqueueBody:
-      "Sanal TUN bağdaştırıcısı yerine yerel çekirdek NFQUEUE kuralları üzerinden giden el sıkışmaları işler. Root veya CAP_NET_ADMIN yetkisi gerektirir.",
-    itemLinuxTeardownTitle: "Temiz kaldırma",
-    itemLinuxTeardownBody:
-      "Duraklatma, durdurma veya TUN moduna geri dönme tüm geçici nft / iptables NFQUEUE kurallarını otomatik olarak temizler.",
-    statusLabel: "Sürücü durumu",
-    statusWindowsPending:
-      "Sürücü henüz indirilmedi - WinDivert {version} (405 KB) indirilip doğrulanacak",
-    statusWindowsReady: "WinDivert {version} doğrulandı ve hazır",
-    statusLinuxReady: "Yerel çekirdek NFQUEUE - harici sürücü indirmesi gerekmez",
+    lastResort: "Paket Modunu yalnızca TUN ve Proxy işe yaramadığında kullanın.",
+    anticheatLabel: "Hile koruması:",
+    anticheat:
+      "WinDivert etkinken Riot Vanguard, FACEIT AC, EAC veya BattlEye kullanan oyunlar açılmayabilir ya da sizi oyundan atabilir. Oyuna girmeden önce TUN moduna geçin.",
+    antivirusLabel: "Antivirüs:",
+    antivirus:
+      "Bazı antivirüsler WinDivert'i potansiyel olarak istenmeyen uygulama (PUA) diye işaretleyebilir. Sürücü HTTPS üzerinden ayrı indirilir ve SHA-256 ile doğrulanır.",
+    driverFiles:
+      "Korumayı duraklatmak veya mod değiştirmek tek başına sürücü dosyalarını silmez.",
+    linuxNfqueue: "NFQUEUE için root veya CAP_NET_ADMIN yetkisi gerekir.",
+    statusWindowsPending: "WinDivert {version} indirilip doğrulanacak.",
+    statusWindowsReady: "WinDivert {version} doğrulandı ve hazır.",
+    statusLinuxReady: "Harici sürücü indirmek gerekmez.",
     statusUnsupported:
       "Paket Modu bu platformda desteklenmiyor. Bunun yerine TUN veya Proxy modunu kullanın.",
-    ackWindows:
-      "Hile koruması ve antivirüs uyarılarını anladım, Paket Modunu etkinleştirmek istiyorum.",
-    ackLinux:
-      "Paket Modunun son çare seçeneği olduğunu anladım ve NFQUEUE modunu etkinleştirmek istiyorum.",
-    confirmDownloadEnable: "İndir ve Paket Modunu Etkinleştir",
+    ackWindows: "Hile koruması ve antivirüs risklerini anladım.",
+    ackLinux: "NFQUEUE gereksinimlerini anladım.",
+    confirmDownloadEnable: "İndir ve Etkinleştir",
     confirmEnable: "Paket Modunu Etkinleştir",
     confirmBusyDownloading: "Sürücü indiriliyor...",
     confirmBusyEnabling: "Paket Modu etkinleştiriliyor...",
@@ -149,9 +119,9 @@ const FALLBACK_STYLES = `
 }
 
 :where(.packet-warn-dialog) {
-  width: min(560px, calc(100vw - 24px));
+  width: 520px;
   max-width: 100%;
-  max-height: calc(100vh - 24px);
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   border-radius: var(--radius-lg, 10px);
@@ -176,42 +146,11 @@ const FALLBACK_STYLES = `
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--status-warning-border, rgba(255, 159, 10, 0.28));
-  background: var(--bg-surface, #131518);
+  padding: 12px 16px 0;
   flex-shrink: 0;
   min-width: 0;
   user-select: none;
   -webkit-user-select: none;
-}
-
-:where(.packet-warn-header-main) {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-:where(.packet-warn-icon-box) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm, 6px);
-  border: 1px solid var(--status-warning-border, rgba(255, 159, 10, 0.28));
-  background: var(--status-warning-bg, rgba(255, 159, 10, 0.12));
-  color: var(--status-warning-fg, #FF9F0A);
-  flex-shrink: 0;
-}
-
-:where(.packet-warn-title-group) {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
 }
 
 :where(.packet-warn-title) {
@@ -221,22 +160,6 @@ const FALLBACK_STYLES = `
   line-height: 21px;
   letter-spacing: -0.015em;
   color: var(--ink-primary, #F3F4F6);
-}
-
-:where(.packet-warn-badge) {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: var(--radius-pill, 9999px);
-  border: 1px solid var(--status-warning-border, rgba(255, 159, 10, 0.28));
-  background: var(--status-warning-bg, rgba(255, 159, 10, 0.12));
-  color: var(--status-warning-fg, #FF9F0A);
-  font-size: var(--text-xs, 11px);
-  font-weight: var(--weight-medium, 500);
-  line-height: 1;
-  white-space: nowrap;
-  flex-shrink: 0;
 }
 
 :where(.packet-warn-close-btn) {
@@ -273,155 +196,46 @@ const FALLBACK_STYLES = `
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 14px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
+  padding: 8px 16px 16px;
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
   box-sizing: border-box;
 }
 
-:where(.packet-warn-list) {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-radius: var(--radius-md, 8px);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.10));
-  background: var(--bg-surface, #131518);
-  overflow: hidden;
-}
-
-:where(.packet-warn-item) {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 9px 12px;
-  min-width: 0;
-}
-
-:where(.packet-warn-item + .packet-warn-item) {
-  border-top: 1px solid var(--border-hairline, rgba(255, 255, 255, 0.07));
-}
-
-:where(.packet-warn-item-marker) {
-  width: 6px;
-  height: 6px;
-  margin-top: 6px;
-  border-radius: 1.5px;
-  background: var(--status-warning, #FF9F0A);
-  flex-shrink: 0;
-}
-
-:where(.packet-warn-item--neutral .packet-warn-item-marker) {
-  border-radius: var(--radius-pill, 9999px);
-  background: var(--status-success, #30D158);
-}
-
-:where(.packet-warn-item-copy) {
+:where(.packet-warn-copy) {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 auto;
+  gap: 8px;
 }
 
-:where(.packet-warn-item-title) {
+:where(.packet-warn-copy p) {
+  margin: 0;
   font-size: var(--text-base, 13px);
-  font-weight: var(--weight-semibold, 600);
   line-height: 18px;
   color: var(--ink-primary, #F3F4F6);
 }
 
-:where(.packet-warn-item-body) {
-  margin: 0;
-  font-size: var(--text-sm, 12px);
-  font-weight: var(--weight-regular, 400);
-  line-height: 17px;
-  color: var(--ink-secondary, #A1A6B0);
+:where(.packet-warn-copy strong) {
+  font-weight: var(--weight-semibold, 600);
 }
 
 :where(.packet-warn-status) {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 9px 12px;
-  border-radius: var(--radius-md, 8px);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.10));
-  background: var(--bg-surface-subtle, #171A1F);
+  gap: 4px;
   min-width: 0;
-}
-
-:where(.packet-warn-status[data-tone="warning"]) {
-  border-color: var(--status-warning-border, rgba(255, 159, 10, 0.28));
-  background: var(--status-warning-bg, rgba(255, 159, 10, 0.12));
-}
-
-:where(.packet-warn-status[data-tone="ready"]) {
-  border-color: var(--status-success-border, rgba(48, 209, 88, 0.28));
-  background: var(--status-success-bg, rgba(48, 209, 88, 0.12));
-}
-
-:where(.packet-warn-status[data-tone="danger"]) {
-  border-color: var(--status-danger-border, rgba(255, 69, 58, 0.28));
-  background: var(--status-danger-bg, rgba(255, 69, 58, 0.12));
-}
-
-:where(.packet-warn-status-row) {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-}
-
-:where(.packet-warn-status-pip) {
-  width: 7px;
-  height: 7px;
-  margin-top: 5px;
-  flex-shrink: 0;
-  background: var(--status-neutral, #949BA8);
-  border-radius: var(--radius-pill, 9999px);
-}
-
-:where(.packet-warn-status[data-tone="warning"] .packet-warn-status-pip) {
-  width: 9px;
-  height: 5px;
-  margin-top: 6px;
-  border-radius: var(--radius-pill, 9999px);
-  background: var(--status-warning, #FF9F0A);
-}
-
-:where(.packet-warn-status[data-tone="ready"] .packet-warn-status-pip) {
-  border-radius: var(--radius-pill, 9999px);
-  background: var(--status-success, #30D158);
-}
-
-:where(.packet-warn-status[data-tone="danger"] .packet-warn-status-pip) {
-  width: 6.5px;
-  height: 6.5px;
-  margin-top: 5.5px;
-  border-radius: 1px;
-  transform: rotate(45deg);
-  background: var(--status-danger, #FF453A);
 }
 
 :where(.packet-warn-status-text) {
+  margin: 0;
   font-size: var(--text-sm, 12px);
-  font-weight: var(--weight-medium, 500);
-  line-height: 17px;
-  color: var(--ink-primary, #F3F4F6);
+  line-height: 18px;
+  color: var(--ink-secondary, #A1A6B0);
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" 1;
   user-select: text;
   -webkit-user-select: text;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-:where(.packet-warn-status[data-tone="warning"] .packet-warn-status-text) {
-  color: var(--status-warning-fg, #FF9F0A);
-}
-
-:where(.packet-warn-status[data-tone="ready"] .packet-warn-status-text) {
-  color: var(--status-success-fg, #30D158);
 }
 
 :where(.packet-warn-status[data-tone="danger"] .packet-warn-status-text) {
@@ -469,11 +283,6 @@ const FALLBACK_STYLES = `
 }
 
 :where(.packet-warn-error) {
-  padding: 8px 11px;
-  border-radius: var(--radius-md, 8px);
-  border: 1px solid var(--status-danger-border, rgba(255, 69, 58, 0.28));
-  border-left: 3px solid var(--status-danger, #FF453A);
-  background: var(--status-danger-bg, rgba(255, 69, 58, 0.12));
   color: var(--status-danger-fg, #FF6961);
   font-size: var(--text-sm, 12px);
   line-height: 17px;
@@ -484,29 +293,12 @@ const FALLBACK_STYLES = `
 :where(.packet-warn-ack) {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md, 8px);
-  border: 1px solid var(--border-default, rgba(255, 255, 255, 0.14));
-  background: var(--bg-surface, #131518);
+  gap: 8px;
+  padding-block: 4px;
+  min-height: 24px;
   cursor: default;
   user-select: none;
   -webkit-user-select: none;
-  transition: var(--transition-colors);
-}
-
-:where(.packet-warn-ack:hover:not([data-disabled="true"])) {
-  background: var(--bg-surface-hover, #21252D);
-  border-color: var(--border-strong, rgba(255, 255, 255, 0.22));
-}
-
-:where(.packet-warn-ack[data-checked="true"]) {
-  border-color: var(--accent-border, rgba(59, 130, 246, 0.32));
-  background: var(--accent-subtle, rgba(59, 130, 246, 0.14));
-}
-
-:where(.packet-warn-ack[data-disabled="true"]) {
-  opacity: 0.55;
 }
 
 :where(.packet-warn-checkbox-wrap) {
@@ -554,7 +346,7 @@ const FALLBACK_STYLES = `
 }
 
 :where(.packet-warn-ack-text) {
-  font-size: var(--text-sm, 12px);
+  font-size: var(--text-base, 13px);
   font-weight: var(--weight-medium, 500);
   line-height: 18px;
   color: var(--ink-primary, #F3F4F6);
@@ -564,12 +356,12 @@ const FALLBACK_STYLES = `
 
 :where(.packet-warn-footer) {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 12px 18px;
+  padding: 8px 16px;
   border-top: 1px solid var(--border-hairline, rgba(255, 255, 255, 0.07));
-  background: var(--bg-surface, #131518);
   flex-shrink: 0;
   user-select: none;
   -webkit-user-select: none;
@@ -580,15 +372,16 @@ const FALLBACK_STYLES = `
   align-items: center;
   justify-content: center;
   gap: 7px;
-  height: 32px;
-  padding: 0 14px;
+  min-height: 32px;
+  max-width: 100%;
+  padding: 4px 12px;
   border-radius: var(--radius-md, 8px);
   border: 1px solid transparent;
   font-family: inherit;
   font-size: var(--text-base, 13px);
   font-weight: var(--weight-medium, 500);
-  line-height: 1;
-  white-space: nowrap;
+  line-height: 18px;
+  overflow-wrap: anywhere;
   cursor: default;
   transition: var(--transition-interactive);
 }
@@ -619,6 +412,13 @@ const FALLBACK_STYLES = `
   color: var(--ink-on-accent, #FFFFFF);
 }
 
+:where(.packet-warn-btn-confirm:disabled) {
+  opacity: 1;
+  background: var(--bg-surface-subtle, #171A1F);
+  border-color: var(--border-default, rgba(255, 255, 255, 0.14));
+  color: var(--ink-secondary, #A1A6B0);
+}
+
 :where(.packet-warn-btn-confirm:hover:not(:disabled)) {
   background: var(--accent-hover, #1D4ED8);
   border-color: var(--accent-hover, #1D4ED8);
@@ -639,64 +439,24 @@ const FALLBACK_STYLES = `
   flex-shrink: 0;
 }
 
-:where([data-theme="light"] .packet-warn-list),
-:where([data-theme="light"] .packet-warn-ack),
-:where([data-theme="light"] .packet-warn-btn-cancel) {
-  box-shadow: var(--shadow-sm);
-}
-
-@media (prefers-color-scheme: light) {
-  :where(:root:not([data-theme="dark"]) .packet-warn-list),
-  :where(:root:not([data-theme="dark"]) .packet-warn-ack),
-  :where(:root:not([data-theme="dark"]) .packet-warn-btn-cancel) {
-    box-shadow: var(--shadow-sm);
-  }
-}
-
-@media (max-height: 580px), (max-width: 800px) {
+@media (max-height: 580px), (max-width: 560px) {
   :where(.packet-warn-backdrop) {
     padding: 10px;
   }
+}
 
-  :where(.packet-warn-dialog) {
-    max-height: calc(100vh - 20px);
-  }
-
+@media (max-width: 560px) {
   :where(.packet-warn-header) {
-    padding: 10px 14px;
-  }
-
-  :where(.packet-warn-title) {
-    font-size: 14.5px;
-    line-height: 19px;
+    padding-top: 8px;
   }
 
   :where(.packet-warn-body) {
-    padding: 10px 14px;
-    gap: 8px;
+    padding-bottom: 12px;
   }
 
-  :where(.packet-warn-item) {
-    padding: 7px 10px;
-    gap: 8px;
-  }
-
-  :where(.packet-warn-item-body) {
-    line-height: 16px;
-  }
-
-  :where(.packet-warn-status) {
-    padding: 7px 10px;
-    gap: 5px;
-  }
-
-  :where(.packet-warn-ack) {
-    padding: 8px 10px;
-    gap: 8px;
-  }
-
-  :where(.packet-warn-footer) {
-    padding: 9px 14px;
+  :where(.packet-warn-body),
+  :where(.packet-warn-copy) {
+    gap: 6px;
   }
 }
 
@@ -707,7 +467,6 @@ const FALLBACK_STYLES = `
   }
 
   :where(.packet-warn-close-btn),
-  :where(.packet-warn-ack),
   :where(.packet-warn-checkbox),
   :where(.packet-warn-btn),
   :where(.packet-warn-progress-fill) {
@@ -771,68 +530,6 @@ function computeProgressPercent(
     );
   }
   return null;
-}
-
-interface WarningItemCopy {
-  key: string;
-  title: string;
-  body: string;
-  tone: "warning" | "neutral";
-}
-
-function buildWarningItems(
-  lang: ResolvedLanguage,
-  isLinux: boolean,
-): WarningItemCopy[] {
-  if (isLinux) {
-    return [
-      {
-        key: "last-resort",
-        title: tPacketModal(lang, "itemLastResortTitle"),
-        body: tPacketModal(lang, "itemLastResortBody"),
-        tone: "warning",
-      },
-      {
-        key: "linux-nfqueue",
-        title: tPacketModal(lang, "itemLinuxNfqueueTitle"),
-        body: tPacketModal(lang, "itemLinuxNfqueueBody"),
-        tone: "warning",
-      },
-      {
-        key: "linux-teardown",
-        title: tPacketModal(lang, "itemLinuxTeardownTitle"),
-        body: tPacketModal(lang, "itemLinuxTeardownBody"),
-        tone: "neutral",
-      },
-    ];
-  }
-
-  return [
-    {
-      key: "last-resort",
-      title: tPacketModal(lang, "itemLastResortTitle"),
-      body: tPacketModal(lang, "itemLastResortBody"),
-      tone: "warning",
-    },
-    {
-      key: "anticheat",
-      title: tPacketModal(lang, "itemAnticheatTitle"),
-      body: tPacketModal(lang, "itemAnticheatBody"),
-      tone: "warning",
-    },
-    {
-      key: "antivirus",
-      title: tPacketModal(lang, "itemAntivirusTitle"),
-      body: tPacketModal(lang, "itemAntivirusBody"),
-      tone: "warning",
-    },
-    {
-      key: "clean-unload",
-      title: tPacketModal(lang, "itemCleanUnloadTitle"),
-      body: tPacketModal(lang, "itemCleanUnloadBody"),
-      tone: "neutral",
-    },
-  ];
 }
 
 export function PacketModeWarningModal({
@@ -998,12 +695,6 @@ export function PacketModeWarningModal({
     (driverStatus?.requiresDriverDownload ?? true) &&
     !driverReady;
 
-  const statusTone: "warning" | "ready" | "danger" = isUnsupported
-    ? "danger"
-    : driverReady
-      ? "ready"
-      : "warning";
-
   const statusText = isUnsupported
     ? (driverStatus?.message ?? tPacketModal(lang, "statusUnsupported"))
     : isLinux
@@ -1014,7 +705,6 @@ export function PacketModeWarningModal({
             version: driverVersion,
           });
 
-  const warningItems = buildWarningItems(lang, isLinux);
   const progressPercent = computeProgressPercent(progress);
   const effectiveCancelLabel = cancelLabel ?? tShell(lang, "cancel");
   const effectiveConfirmLabel = busy
@@ -1061,19 +751,9 @@ export function PacketModeWarningModal({
         tabIndex={-1}
       >
         <header className="packet-warn-header">
-          <div className="packet-warn-header-main">
-            <span className="packet-warn-icon-box" aria-hidden="true">
-              <IconAlert size={15} />
-            </span>
-            <div className="packet-warn-title-group">
-              <h2 id={titleId} className="packet-warn-title">
-                {tPacketModal(lang, "title")}
-              </h2>
-              <span className="packet-warn-badge">
-                {tPacketModal(lang, "badge")}
-              </span>
-            </div>
-          </div>
+          <h2 id={titleId} className="packet-warn-title">
+            {tPacketModal(lang, "title")}
+          </h2>
           <button
             type="button"
             className="packet-warn-close-btn"
@@ -1085,36 +765,39 @@ export function PacketModeWarningModal({
           </button>
         </header>
 
-        <div id={descriptionId} className="packet-warn-body">
-          <ul className="packet-warn-list">
-            {warningItems.map((item) => (
-              <li
-                key={item.key}
-                className={
-                  item.tone === "neutral"
-                    ? "packet-warn-item packet-warn-item--neutral"
-                    : "packet-warn-item"
-                }
-              >
-                <span className="packet-warn-item-marker" aria-hidden="true" />
-                <div className="packet-warn-item-copy">
-                  <span className="packet-warn-item-title">{item.title}</span>
-                  <p className="packet-warn-item-body">{item.body}</p>
-                </div>
-              </li>
-            ))}
-          </ul>
+        <div className="packet-warn-body">
+          {!isUnsupported && (
+            <div id={descriptionId} className="packet-warn-copy">
+              <p>{tPacketModal(lang, "lastResort")}</p>
+              {isLinux ? (
+                <p>{tPacketModal(lang, "linuxNfqueue")}</p>
+              ) : (
+                <>
+                  <p>
+                    <strong>{tPacketModal(lang, "anticheatLabel")}</strong>{" "}
+                    {tPacketModal(lang, "anticheat")}
+                  </p>
+                  <p>
+                    <strong>{tPacketModal(lang, "antivirusLabel")}</strong>{" "}
+                    {tPacketModal(lang, "antivirus")}
+                  </p>
+                  <p>{tPacketModal(lang, "driverFiles")}</p>
+                </>
+              )}
+            </div>
+          )}
 
           <div
             className="packet-warn-status"
-            data-tone={statusTone}
+            data-tone={isUnsupported ? "danger" : undefined}
             data-testid="packet-warning-driver-status"
-            aria-label={tPacketModal(lang, "statusLabel")}
           >
-            <div className="packet-warn-status-row">
-              <span className="packet-warn-status-pip" aria-hidden="true" />
-              <span className="packet-warn-status-text">{statusText}</span>
-            </div>
+            <p
+              id={isUnsupported ? descriptionId : undefined}
+              className="packet-warn-status-text"
+            >
+              {statusText}
+            </p>
 
             {progress ? (
               <div
@@ -1155,12 +838,7 @@ export function PacketModeWarningModal({
             </div>
           ) : null}
 
-          <label
-            htmlFor={ackId}
-            className="packet-warn-ack"
-            data-checked={acknowledged ? "true" : "false"}
-            data-disabled={busy || isUnsupported ? "true" : "false"}
-          >
+          <label htmlFor={ackId} className="packet-warn-ack">
             <span className="packet-warn-checkbox-wrap">
               <input
                 id={ackId}

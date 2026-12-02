@@ -1,4 +1,5 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { tInstallation } from "../i18n/installation";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import {
   IconAlert,
@@ -58,6 +59,7 @@ export interface SettingsViewProps {
   updateInfo?: UpdateCheckPayload | null;
   checkingUpdates?: boolean;
   onCheckUpdates?: (manual?: boolean) => void | Promise<void>;
+  onInstallAppUpdate?: () => void | Promise<void>;
   onOpenReleaseUrl?: (url: string) => void | Promise<void>;
   onPreferencesPreview?: (prefs: GuiPreferences) => void;
   onPreferencesChanged: (prefs: GuiPreferences) => void | Promise<void>;
@@ -67,6 +69,8 @@ export interface SettingsViewProps {
   onUpgradeService?: () => void | Promise<void>;
   onUninstallService?: () => void | Promise<void>;
   onSaveLanShare?: (enabled: boolean) => Promise<ActionResult | void> | void;
+  onRemovePacketDriver?: () => void;
+  winDivertRemovalAvailable?: boolean;
   onResetNetwork?: () => void | Promise<void>;
   onOpenTutorial?: () => void;
   onNavigate?: (tab: NavTab) => void;
@@ -750,6 +754,7 @@ function SettingsViewComponent({
   updateInfo,
   checkingUpdates: checkingUpdatesProp,
   onCheckUpdates,
+  onInstallAppUpdate,
   onOpenReleaseUrl,
   onPreferencesPreview,
   onPreferencesChanged,
@@ -759,6 +764,8 @@ function SettingsViewComponent({
   onUpgradeService,
   onUninstallService,
   onSaveLanShare,
+  onRemovePacketDriver,
+  winDivertRemovalAvailable,
   onResetNetwork,
   onOpenTutorial,
   onNavigate,
@@ -956,7 +963,7 @@ function SettingsViewComponent({
     status?.lanShare?.socksPort ?? status?.live?.socksPort ?? 1080;
   const lanDnsPort = status?.lanShare?.dnsPort ?? 53;
   const lanIpDisplay = lanIp ?? tSettings(lang, "lanShareIpUnavailable");
-  const lanGuideIp = lanIp ?? "192.168.x.x";
+  const lanGuideIp = lanIp ?? "";
 
   useEffect(() => {
     if (!savingLanShareRef.current) {
@@ -1496,6 +1503,11 @@ function SettingsViewComponent({
   };
 
   const safeReleaseUrl = sanitizeExternalUrl(updateResult?.releaseUrl);
+  const canInstallAppUpdate = Boolean(
+    updateResult?.hasUpdate && updateResult.selfUpdateSupported &&
+      !status?.runningFromReadonlyDmg && onInstallAppUpdate,
+  );
+  const installingAppUpdate = busyAction === "install-app-update" || busyAction === "updating_app";
   const cleanedReleaseNotes = useMemo(
     () =>
       (updateResult?.releaseNotes ?? [])
@@ -1529,30 +1541,20 @@ function SettingsViewComponent({
     {
       key: "http",
       label: tSettings(lang, "lanShareHttpPortLabel"),
-      display: lanIp ? `${lanIp}:${lanHttpPort}` : `:${lanHttpPort}`,
-      copyValue: lanIp ? `${lanIp}:${lanHttpPort}` : String(lanHttpPort),
+      display: lanIp ? `${lanIp}:${lanHttpPort}` : "-",
+      copyValue: lanIp ? `${lanIp}:${lanHttpPort}` : null,
     },
     {
       key: "socks",
       label: tSettings(lang, "lanShareSocksPortLabel"),
-      display:
-        lanSocksPort !== null
-          ? lanIp
-            ? `${lanIp}:${lanSocksPort}`
-            : `:${lanSocksPort}`
-          : "-",
-      copyValue:
-        lanSocksPort !== null
-          ? lanIp
-            ? `${lanIp}:${lanSocksPort}`
-            : String(lanSocksPort)
-          : null,
+      display: lanIp ? `${lanIp}:${lanSocksPort}` : "-",
+      copyValue: lanIp ? `${lanIp}:${lanSocksPort}` : null,
     },
     {
       key: "dns",
       label: tSettings(lang, "lanShareDnsPortLabel"),
-      display: lanIp ? `${lanIp}:${lanDnsPort}` : `:${lanDnsPort}`,
-      copyValue: lanIp ? `${lanIp}:${lanDnsPort}` : String(lanDnsPort),
+      display: lanIp ? `${lanIp}:${lanDnsPort}` : "-",
+      copyValue: lanIp ? `${lanIp}:${lanDnsPort}` : null,
     },
   ];
 
@@ -1943,15 +1945,17 @@ function SettingsViewComponent({
           <span
             className={
               lanShareEnabled
-                ? "settings-badge settings-badge--active"
+                ? lanIp
+                  ? "settings-badge settings-badge--active"
+                  : "settings-badge settings-badge--warn"
                 : "settings-badge"
             }
             data-testid="lan-share-status-badge"
           >
             <span className="settings-badge__dot" aria-hidden="true" />
-            {lanShareEnabled
-              ? tSettings(lang, "lanShareBadgeEnabled")
-              : tSettings(lang, "lanShareBadgeDisabled")}
+            {!lanShareEnabled
+              ? tSettings(lang, "lanShareBadgeDisabled")
+              : tSettings(lang, lanIp ? "lanShareBadgeEnabled" : "lanShareBadgeNoAddress")}
           </span>
         </div>
 
@@ -2025,17 +2029,23 @@ function SettingsViewComponent({
             })}
           </div>
 
-          <p className="settings-lan-guides-head">
-            {tSettings(lang, "lanShareGuidesTitle")}
-          </p>
-          <div className="settings-lan-guides">
-            {lanGuides.map((guide) => (
-              <div key={guide.key} className="settings-lan-guide">
-                <span className="settings-lan-guide__title">{guide.title}</span>
-                <p className="settings-lan-guide__steps">{guide.steps}</p>
+          {lanIp ? (
+            <>
+              <p className="settings-lan-guides-head">
+                {tSettings(lang, "lanShareGuidesTitle")}
+              </p>
+              <div className="settings-lan-guides">
+                {lanGuides.map((guide) => (
+                  <div key={guide.key} className="settings-lan-guide">
+                    <span className="settings-lan-guide__title">{guide.title}</span>
+                    <p className="settings-lan-guide__steps">{guide.steps}</p>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </>
+          ) : (
+            <p className="settings-row__desc">{tSettings(lang, "lanShareNoAddressHint")}</p>
+          )}
         </div>
 
         <p className="settings-note settings-note--security">
@@ -2270,6 +2280,18 @@ function SettingsViewComponent({
                     )}
                   </p>
 
+                  {canInstallAppUpdate ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={busyAction !== null || checkingUpdates}
+                      aria-busy={installingAppUpdate}
+                      onClick={() => { void onInstallAppUpdate?.(); }}
+                    >
+                      {tInstallation(lang, installingAppUpdate ? "btnUpdatingApp" : "btnUpdateAppNow")}
+                    </button>
+                  ) : null}
+
                   {updateResult.hasUpdate && cleanedReleaseNotes.length > 0 ? (
                     <ul className="settings-update-notes">
                       {cleanedReleaseNotes.map((note, idx) => (
@@ -2363,6 +2385,27 @@ function SettingsViewComponent({
               </button>
             </div>
           </div>
+
+          {onRemovePacketDriver ? (
+            <div className="settings-row">
+              <div className="settings-row__copy">
+                <span className="settings-row__label">{tSettings(lang, "winDivertLabel")}</span>
+                <p className="settings-row__desc">
+                  {tSettings(lang, winDivertRemovalAvailable ? "winDivertDesc" : "winDivertBlockedDesc")}
+                </p>
+              </div>
+              <div className="settings-row__control">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={!winDivertRemovalAvailable || anyServiceBusy}
+                  onClick={onRemovePacketDriver}
+                >
+                  {tShell(lang, "winDivertRemovalTitle")}
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {onResetNetwork ? (
             <div className="settings-row">
@@ -2471,6 +2514,7 @@ function areSettingsPropsEqual(
     prev.updateInfo !== next.updateInfo ||
     prev.checkingUpdates !== next.checkingUpdates ||
     prev.onCheckUpdates !== next.onCheckUpdates ||
+    prev.onInstallAppUpdate !== next.onInstallAppUpdate ||
     prev.onOpenReleaseUrl !== next.onOpenReleaseUrl ||
     prev.onPreferencesPreview !== next.onPreferencesPreview ||
     prev.onPreferencesChanged !== next.onPreferencesChanged ||
@@ -2480,6 +2524,8 @@ function areSettingsPropsEqual(
     prev.onUpgradeService !== next.onUpgradeService ||
     prev.onUninstallService !== next.onUninstallService ||
     prev.onSaveLanShare !== next.onSaveLanShare ||
+    prev.onRemovePacketDriver !== next.onRemovePacketDriver ||
+    prev.winDivertRemovalAvailable !== next.winDivertRemovalAvailable ||
     prev.onResetNetwork !== next.onResetNetwork ||
     prev.onOpenTutorial !== next.onOpenTutorial ||
     prev.onNavigate !== next.onNavigate ||

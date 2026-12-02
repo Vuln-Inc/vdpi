@@ -2,6 +2,7 @@ pub mod actions;
 pub mod app_icons;
 pub mod app_update;
 pub mod commands;
+mod console;
 pub mod diagnostics;
 pub mod models;
 pub mod preferences;
@@ -449,6 +450,7 @@ fn spawn_status_poller(app: AppHandle, wake: StatusPollerWake) {
 
 pub fn run() {
     init_tracing();
+    console::record("info", "startup", "desktop application started");
 
     let status_wake = StatusPollerWake::new();
     let setup_wake = status_wake.clone();
@@ -628,6 +630,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_status,
+            console::get_console_log,
             commands::get_settings,
             commands::save_gui_preferences,
             commands::toggle_protection,
@@ -649,6 +652,7 @@ pub fn run() {
             commands::open_app_folder,
             commands::open_external_url,
             commands::quit_app,
+            commands::provision_wintun,
             commands::install_packet_driver,
             commands::remove_packet_driver,
             commands::run_auto_probe,

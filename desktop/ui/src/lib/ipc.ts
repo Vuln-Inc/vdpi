@@ -44,7 +44,7 @@ export const PACKET_DRIVER_PROGRESS_EVENT = "vdpi://packet-driver-progress";
 
 export type AppFolderTarget = "config" | "logs" | "app";
 
-const APP_VERSION = "0.7.0";
+const APP_VERSION = "0.7.1";
 const WINDIVERT_VERSION = "2.2.2-A";
 const READ_IPC_TIMEOUT_MS = 15_000;
 const APP_ICONS_TIMEOUT_MS = 10_000;
@@ -1102,6 +1102,13 @@ export function resetMockIpcState(): void {
 // ============================================================================
 // Typed IPC Commands (19 Backend Commands + File Picker + Status Subscription)
 // ============================================================================
+
+export async function getConsoleLog(full: boolean): Promise<string> {
+  if (isTauriRuntime()) {
+    return invokeWithTimeout<string>("get_console_log", READ_IPC_TIMEOUT_MS, { full });
+  }
+  return "vdpi desktop console (preview)\n[info] [startup] desktop preview started\n";
+}
 
 export async function getStatus(
   force?: boolean,
@@ -2286,6 +2293,16 @@ export async function quitApp(): Promise<ActionResult> {
     ok: false,
     message:
       "Preview mode: Quit GUI is only available in the native desktop app.",
+  };
+}
+
+export async function provisionWintun(): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invokeWithTimeout<ActionResult>("provision_wintun", SERVICE_ACTION_TIMEOUT_MS);
+  }
+  return {
+    ok: false,
+    message: "Wintun setup is only available in the native Windows app.",
   };
 }
 

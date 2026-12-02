@@ -4,6 +4,7 @@ export type NavTab =
   | "dns"
   | "diagnostics"
   | "installation"
+  | "console"
   | "settings";
 
 export type EngineMode = "tun" | "proxy" | "packet";
@@ -35,6 +36,7 @@ export type ServiceOperation =
   | "starting_session"
   | "stopping_session"
   | "updating_app"
+  | "provisioning_wintun"
   | "installing_packet_driver"
   | "removing_packet_driver"
   | "probing_network"
@@ -65,6 +67,7 @@ export type ActionErrorCode =
   | "wintun_missing"
   | "wintun_invalid"
   | "already_up_to_date"
+  | "windows_setup_started"
   | "packet_unsupported"
   | "packet_driver_missing"
   | "packet_driver_invalid"

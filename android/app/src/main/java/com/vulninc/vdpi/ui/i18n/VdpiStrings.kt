@@ -162,6 +162,8 @@ data class VdpiStrings(
     val logsEmptyTitle: String,
     val logsEmptySubtitle: String,
     val logsClipboardLabel: String,
+    val logsCopyFull: String,
+    val logsCopyUnavailable: String,
 
     // ── Diagnostics Report ──
     val reportHeader: String,
@@ -752,6 +754,8 @@ val EnglishStrings = VdpiStrings(
     logsEmptyTitle = "No Engine Logs Yet",
     logsEmptySubtitle = "Connect the tunnel to record activity.",
     logsClipboardLabel = "vdpi engine logs",
+    logsCopyFull = "Copy full logs",
+    logsCopyUnavailable = "Full logs aren’t available.",
 
     reportHeader = "vdpi Android Diagnostics Report",
     reportAppVersionLabel = "App Version",
@@ -1048,6 +1052,8 @@ val TurkishStrings = VdpiStrings(
     logsEmptyTitle = "Henüz Motor Günlüğü Yok",
     logsEmptySubtitle = "Etkinliği kaydetmek için tüneli bağlayın.",
     logsClipboardLabel = "vdpi motor günlükleri",
+    logsCopyFull = "Tüm günlükleri kopyala",
+    logsCopyUnavailable = "Tüm günlükler kullanılamıyor.",
 
     reportHeader = "vdpi Android Tanılama Raporu",
     reportAppVersionLabel = "Uygulama Sürümü",

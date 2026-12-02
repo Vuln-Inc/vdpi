@@ -507,6 +507,8 @@ struct EngineLogsSheet: View {
 
     @State private var copied = false
     @State private var copyFeedbackTask: Task<Void, Never>?
+    @State private var copyTask: Task<Void, Never>?
+    @State private var copyFailed = false
 
     private var l10n: L10n.Catalog {
         L10n.catalog(for: appLanguage)
@@ -542,6 +544,11 @@ struct EngineLogsSheet: View {
             }
             .onDisappear {
                 copyFeedbackTask?.cancel()
+                copyTask?.cancel()
+                copyTask = nil
+            }
+            .alert(l10n.consoleCopyUnavailable, isPresented: $copyFailed) {
+                Button(l10n.done) {}
             }
             .navigationTitle(l10n.engineLogsTitle)
             .navigationBarTitleDisplayMode(.inline)
@@ -552,10 +559,8 @@ struct EngineLogsSheet: View {
                     } label: {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     }
-                    .foregroundStyle(
-                        manager.telemetry.events.isEmpty ? palette.inkMuted : palette.accent
-                    )
-                    .disabled(manager.telemetry.events.isEmpty)
+                    .foregroundStyle(palette.accent)
+                    .disabled(copyTask != nil)
                     .accessibilityLabel(copied ? l10n.accessibilityCopiedLogs : l10n.accessibilityCopyLogs)
 
                     ShareLink(item: formattedLogs) {
@@ -677,16 +682,26 @@ struct EngineLogsSheet: View {
     // MARK: - Export Actions
 
     private func copyLogsToClipboard() {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = formattedLogs
-        #endif
-        VdpiHaptics.trigger(.success)
-        copyFeedbackTask?.cancel()
-        copied = true
-        copyFeedbackTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
+        guard copyTask == nil else { return }
+        copyTask = Task { @MainActor in
+            let text = await manager.consoleText()
             guard !Task.isCancelled else { return }
-            copied = false
+            copyTask = nil
+            guard let text, !text.isEmpty else {
+                copyFailed = true
+                return
+            }
+            #if canImport(UIKit)
+            UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
+            #endif
+            VdpiHaptics.trigger(.success)
+            copyFeedbackTask?.cancel()
+            copied = true
+            copyFeedbackTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_800_000_000)
+                guard !Task.isCancelled else { return }
+                copied = false
+            }
         }
     }
 }

@@ -9,6 +9,7 @@ import type {
 } from "../types";
 import {
   BrandMark,
+  IconConsole,
   IconDiagnostics,
   IconDns,
   IconInstall,
@@ -40,6 +41,7 @@ interface NavItemConfig {
     | "navSplit"
     | "navDns"
     | "navDiagnostics"
+    | "navConsole"
     | "navSettings";
   shortcut: string;
   Icon: ComponentType<{ size?: number; className?: string }>;
@@ -51,6 +53,7 @@ const NAV_ITEMS: ReadonlyArray<NavItemConfig> = [
   { id: "dns", labelKey: "navDns", shortcut: "Control+3", Icon: IconDns },
   { id: "diagnostics", labelKey: "navDiagnostics", shortcut: "Control+4", Icon: IconDiagnostics },
   { id: "settings", labelKey: "navSettings", shortcut: "Control+5", Icon: IconSettings },
+  { id: "console", labelKey: "navConsole", shortcut: "Control+7", Icon: IconConsole },
 ];
 
 const STYLE_ID = "vdpi-sidebar-styles";
@@ -466,7 +469,7 @@ function ensureStyles(): void {
 function formatVersionPill(version: string | undefined | null): string {
   const trimmed = version?.trim();
   const normalized = trimmed ? trimmed.replace(/^[vV]/, "") : "";
-  const base = normalized.length > 0 ? normalized : "0.7.0";
+  const base = normalized.length > 0 ? normalized : "0.7.1";
   return `v${base}`;
 }
 

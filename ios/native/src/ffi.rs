@@ -286,6 +286,12 @@ pub extern "C" fn vdpi_ios_clear_cache() {
 }
 
 #[no_mangle]
+pub extern "C" fn vdpi_ios_console_text() -> *mut c_char {
+    let payload = catch_unwind(AssertUnwindSafe(crate::console_text)).unwrap_or_default();
+    into_c_string(payload)
+}
+
+#[no_mangle]
 pub extern "C" fn vdpi_ios_snapshot_json() -> *mut c_char {
     let payload = catch_unwind(AssertUnwindSafe(snapshot_json))
         .unwrap_or_else(|_| r#"{"running":false}"#.to_string());

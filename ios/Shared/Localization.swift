@@ -423,7 +423,8 @@ public enum L10n {
         }
 
         public var accessibilityCopiedLogs: String { t("Copied logs", "Günlükler kopyalandı") }
-        public var accessibilityCopyLogs: String { t("Copy logs", "Günlükleri kopyala") }
+        public var accessibilityCopyLogs: String { t("Copy full logs", "Tüm günlükleri kopyala") }
+        public var consoleCopyUnavailable: String { t("Full logs aren’t available.", "Tüm günlükler kullanılamıyor.") }
         public var accessibilityShareLogs: String { t("Share logs", "Günlükleri paylaş") }
         public var noEngineLogsTitle: String { t("No Engine Logs Yet", "Henüz Motor Günlüğü Yok") }
         public var noEngineLogsSubtitle: String {

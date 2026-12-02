@@ -2,12 +2,12 @@
 
 [English](./README.md) | **Türkçe**
 
-# vdpi
+# <img src="./desktop/src-tauri/icons/128x128.png" width="26" height="26" align="middle" alt=""> vdpi
 
 Engelli siteleri ve çevrimiçi oyunları kendi cihazınızda açın.  
 vdpi masaüstü ve mobilde %100 yerel olarak çalışır, dış aktarma sunucusu veya uzak sunucu kullanmaz. Trafiğiniz doğrudan internete gider.
 
-[![Sürüm](https://img.shields.io/badge/Release-v0.7.0-38bdf8?style=for-the-badge&logo=github)](https://github.com/Vuln-Inc/vdpi/releases/latest)
+[![Sürüm](https://img.shields.io/badge/Release-v0.7.1-38bdf8?style=for-the-badge&logo=github)](https://github.com/Vuln-Inc/vdpi/releases/latest)
 [![Lisans: MIT](https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge)](./LICENSE)
 [![Platformlar](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-818cf8?style=for-the-badge)](#kurulum)
 
@@ -44,8 +44,9 @@ vdpi tamamen cihazınızda yerel olarak çalışır ve dış aktarma sunucusu ku
 - Hızlı 5 saniyelik Otomatik Tarama (`vdpi probe`) çalıştırarak internet sağlayıcınızda çalışan desync stratejisini otomatik olarak bulun ve kaydedin.
 - Hangi uygulamaların vdpi kullanacağını seçin. Örneğin yalnızca Discord ve Roblox profillerini seçerseniz bu uygulamalar açılırken tarayıcınız banka ve yerel siteler için normal bağlantıyı kullanır.
 - İsteğe bağlı LAN ve Konsol Paylaşımı (`--lan-share`) ile ev ağınızdaki oyun konsollarına veya akıllı TV cihazlarına koruma paylaşın. Yalnızca yerel RFC1918 alt ağlarından gelen bağlantıları kabul eder.
+- Masaüstü, Android veya iOS'ta istemci olaylarını Konsol'da görün. Günlükler siz kopyalayana kadar cihazda kalır.
 - Mevcut VPN uygulamanızı kullanmaya devam edin. Mullvad veya ProtonVPN bağlandığında vdpi otomatik olarak duraklar, böylece iki araç ağ yolları için çakışmaz. VPN kapandığında vdpi kendiliğinden devam eder.
-- Hile korumalı oyunları sorunsuz oynayın. Varsayılan Windows TUN modu imzalı Wintun 0.14.1 sürücüsünü kullanır, bu sayede oyun hile koruma yazılımları sanal ağ bağdaştırıcısını kabul eder.
+- Proxy ayarlarını kullanmayan oyunlar için TUN modunu seçin. Windows'ta TUN, WinDivert yerine imzalı Wintun kullanır. Hile koruması uyumluluğu oyuna göre değişir.
 - Türkçe veya İngilizce kullanın. vdpi sistem dilinizde açılır ve Ayarlar ekranından dil değiştirmenize izin verir.
 
 ---
@@ -60,7 +61,13 @@ Tüm indirme seçeneklerine [vuln-inc.github.io/vdpi](https://vuln-inc.github.io
 
 #### Windows (Windows 10 ve 11)
 
-PowerShell üzerinde şu komutlardan birini çalıştırın:
+[vdpi Desktop kurulum dosyasını](https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-windows-x86_64-setup.exe) çalıştırın. Başlat menüsünden **vdpi Desktop**'ı açın. Kurulum yalnızca uygulamayı ve komut satırı aracını yükler. WebView2 gereklidir.
+
+Tam PC koruması için **Kurulum** ekranında **Doğrulanmış Wintun'u indir** düğmesini seçin. Proxy Modu Wintun gerektirmez.
+
+Taşınabilir sürüm için [vdpi-desktop-windows-x86_64-portable.zip](https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-windows-x86_64-portable.zip) arşivini çıkarın ve `vdpi-desktop.exe` dosyasını açın.
+
+Diğer PowerShell kurulum seçenekleri:
 
 ```powershell
 # Kurulum betiği (dosya özetini doğrular ve Başlat Menüsü kısayolu ekler)
@@ -72,8 +79,6 @@ scoop install https://vuln-inc.github.io/vdpi/vdpi-desktop.json
 # WinGet (inceleme sürecinde)
 winget install Vuln-Inc.vdpi.Desktop
 ```
-
-Elle kurmak için [vdpi-desktop-windows-x86_64-portable.zip](https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-windows-x86_64-portable.zip) arşivini indirin, klasöre çıkarın ve `vdpi-desktop.exe` dosyasını açın.
 
 #### macOS (Apple Silicon ve Intel)
 
@@ -156,11 +161,11 @@ vdpi masaüstünde üç motor modu sunar. Masaüstü Uygulaması üst çubuğund
 
 TUN modu bilgisayarınızda sanal bir ağ bağdaştırıcısı oluşturur, böylece tüm uygulama ve oyunlar otomatik olarak vdpi üzerinden geçer.
 
-- Oyun hile koruma yazılımlarıyla uyumludur. Windows imzalı Wintun 0.14.1 sürücüsünü, macOS yerleşik `utun` arayüzünü ve Linux `/dev/net/tun` arayüzünü kullanır.
+- Windows imzalı Wintun 0.14.1 kullanır. macOS `utun`, Linux ise `/dev/net/tun` kullanır.
 - Roblox veya Discord sesli sohbet gibi sistem vekilini yok sayan uygulamaları da kapsar.
 - İşletim sisteminiz sanal ağ bağdaştırıcısı oluşturmak için yetki istediğinden ilk kurulumda bir kez yönetici onayı ister.
 
-### Proxy Modu (Hafif, Sürücüsüz)
+### Proxy Modu
 
 Proxy modu web tarayıcılarını ve Discord gibi sohbet uygulamalarını sanal bağdaştırıcı veya sürücü kurmadan bilgisayarınızdaki yerel vekil üzerinden yönlendirir.
 
@@ -175,9 +180,9 @@ Paket modu Windows üzerinde WinDivert, Linux üzerinde NFQUEUE kullanarak ham T
 > **Paket Modu Uyarısı**
 >
 > - Paket Modunu yalnızca TUN ve Proxy modları internet sağlayıcınızda işe yaramazsa kullanın.
-> - Windows üzerinde Paket Modu imzalı WinDivert v2.2.2-A sürücüsünü yalnızca gerektiğinde indirir ve SHA-256 doğrulamasından geçirir. WinDivert varsayılan vdpi sürümlerine asla dahil edilmez.
+> - Windows'ta Paket Modu, imzalı WinDivert v2.2.2-A sürücüsünü gerektiğinde indirir ve SHA-256 özetini doğrular. Varsayılan paketlerde WinDivert yoktur.
 > - WinDivert çekirdek düzeyi hile korumalarıyla (Riot Vanguard, FACEIT AC ve zaman zaman EAC veya BattlEye) çakışır ve antivirüs yazılımlarında PUA uyarılarına yol açabilir.
-> - Korumayı duraklattığınızda, durdurduğunuzda veya TUN moduna geri döndüğünüzde WinDivert sürücüsü otomatik olarak durdurulur ve bellekten kaldırılır.
+> - Windows'ta Paket Modundan çıkınca uygulama, vdpi'ye ait WinDivert dosyalarını kaldırmayı önerir. Sürücü etkin değilken bu dosyaları Ayarlar'dan da kaldırabilirsiniz.
 
 Mod değiştirmek için Masaüstü Uygulaması üst çubuğundaki TUN, Proxy veya Packet düğmesine tıklayın. Terminalde `vdpi engine tun`, `vdpi engine proxy` veya `vdpi engine packet` komutunu çalıştırın.
 

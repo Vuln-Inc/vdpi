@@ -11,6 +11,16 @@ const en = {
   navSplit: "Split Tunnel",
   navDns: "DNS & Rules",
   navDiagnostics: "Diagnostics",
+  navConsole: "Console",
+  consoleDescription: "Local app and engine diagnostics. No traffic contents or destinations are included.",
+  consoleFilter: "Filter logs",
+  consoleCopy: "Copy full logs",
+  consoleCopied: "Full logs copied",
+  consoleUnavailable: "Logs aren’t available.",
+  consoleCopyFailed: "Couldn’t copy the logs.",
+  consoleNoMatches: "No matching log entries.",
+  consolePause: "Pause view",
+  consoleResume: "Resume view",
   navSettings: "Settings",
   navInstallation: "Installation",
   updateBadgeAppAvailable: "Update available ({version})",
@@ -130,6 +140,15 @@ const en = {
     "WinDivert driver unloaded and removed from disk.",
   packetDriverRemoveCancelled: "WinDivert driver removal cancelled.",
   packetDriverRemoveFailed: "Failed to remove WinDivert driver.",
+  winDivertRemovalTitle: "Remove WinDivert",
+  winDivertRemovalBody:
+    "Remove the downloaded WinDivert driver files from this computer. To use Packet Mode again, you’ll need to download the driver again. Windows may ask for administrator permission.",
+  winDivertSwitchRemovalBody:
+    "Switch to {engine} and choose whether to keep the downloaded WinDivert files. Switching may briefly interrupt active connections. If you remove the driver, you’ll need to download it again to use Packet Mode. Windows may ask for administrator permission.",
+  winDivertSwitchAndRemove: "Switch and remove",
+  winDivertKeep: "Keep for later",
+  winDivertRemovalStateChanged:
+    "WinDivert was not removed. Check that TUN or Proxy is selected, Packet Mode is no longer running, and the driver is inactive, then try again.",
 
   // ServiceOperation labels
   opInstalling: "Installing service...",
@@ -220,6 +239,7 @@ const en = {
   appUpdateCancelled: "Desktop update cancelled.",
   appUpdateFailed: "Failed to install desktop update.",
   appUpdateAlreadyUpToDate: "vdpi Desktop is already up to date.",
+  appUpdateSetupStarted: "Closing vdpi Desktop so Windows Setup can install the verified update.",
   appUpdateRestartingToast:
     "Update verified and installed. Restarting vdpi Desktop...",
 
@@ -258,6 +278,16 @@ const tr: ShellDict = {
   navSplit: "Bölünmüş Tünel",
   navDns: "DNS ve Kurallar",
   navDiagnostics: "Tanılama",
+  navConsole: "Konsol",
+  consoleDescription: "Yerel uygulama ve motor tanılama kayıtları. Trafik içeriği veya hedefleri kaydedilmez.",
+  consoleFilter: "Günlükleri filtrele",
+  consoleCopy: "Tüm günlükleri kopyala",
+  consoleCopied: "Tüm günlükler kopyalandı",
+  consoleUnavailable: "Günlükler kullanılamıyor.",
+  consoleCopyFailed: "Günlükler kopyalanamadı.",
+  consoleNoMatches: "Eşleşen günlük kaydı yok.",
+  consolePause: "Görünümü duraklat",
+  consoleResume: "Görünümü sürdür",
   navSettings: "Ayarlar",
   navInstallation: "Kurulum",
   updateBadgeAppAvailable: "Güncelleme mevcut ({version})",
@@ -378,6 +408,15 @@ const tr: ShellDict = {
     "WinDivert sürücüsü kaldırıldı ve diskten silindi.",
   packetDriverRemoveCancelled: "WinDivert sürücüsü kaldırma işlemi iptal edildi.",
   packetDriverRemoveFailed: "WinDivert sürücüsü kaldırılamadı.",
+  winDivertRemovalTitle: "WinDivert’i Kaldır",
+  winDivertRemovalBody:
+    "İndirilen WinDivert sürücü dosyaları bu bilgisayardan silinir. Paket Modunu tekrar kullanmak için sürücüyü yeniden indirmeniz gerekir. Windows yönetici izni isteyebilir.",
+  winDivertSwitchRemovalBody:
+    "{engine} moduna geçin ve indirilen WinDivert dosyalarını saklayıp saklamayacağınızı seçin. Geçiş etkin bağlantıları kısa süreliğine kesebilir. Sürücüyü kaldırırsanız Paket Modunu tekrar kullanmak için yeniden indirmeniz gerekir. Windows yönetici izni isteyebilir.",
+  winDivertSwitchAndRemove: "Geç ve kaldır",
+  winDivertKeep: "Sonrası için sakla",
+  winDivertRemovalStateChanged:
+    "WinDivert kaldırılmadı. TUN veya Proxy’nin seçili, Paket Modunun kapalı ve sürücünün devre dışı olduğunu kontrol edip tekrar deneyin.",
 
   // ServiceOperation labels
   opInstalling: "Servis kuruluyor...",
@@ -468,6 +507,7 @@ const tr: ShellDict = {
   appUpdateCancelled: "Masaüstü güncellemesi iptal edildi.",
   appUpdateFailed: "Masaüstü güncellemesi kurulamadı.",
   appUpdateAlreadyUpToDate: "vdpi Desktop zaten güncel.",
+  appUpdateSetupStarted: "Windows Kurulumu doğrulanan güncellemeyi yükleyebilsin diye vdpi Desktop kapanıyor.",
   appUpdateRestartingToast:
     "Güncelleme doğrulandı ve kuruldu. vdpi Desktop yeniden başlatılıyor...",
 

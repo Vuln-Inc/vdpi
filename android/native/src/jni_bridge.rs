@@ -100,6 +100,15 @@ pub extern "system" fn Java_com_vulninc_vdpi_engine_NativeEngine_nativeStop(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_vulninc_vdpi_engine_NativeEngine_nativeConsoleText(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let payload = catch_unwind(AssertUnwindSafe(crate::console_text)).unwrap_or_default();
+    safe_jstring(&mut env, &payload)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_vulninc_vdpi_engine_NativeEngine_nativeSnapshotJson(
     mut env: JNIEnv,
     _class: JClass,

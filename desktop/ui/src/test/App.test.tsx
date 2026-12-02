@@ -26,11 +26,14 @@ let checkUpdatesOverride:
   | ((force?: boolean) => Promise<UpdateCheckPayload>)
   | null = null;
 let installAppUpdateOverride: (() => Promise<ActionResult>) | null = null;
+const provisionWintunMock = vi.hoisted(() => vi.fn<() => Promise<ActionResult>>());
 let appUpdateProgressListener: ((progress: AppUpdateProgress) => void) | null =
   null;
 let upgradeServiceOverride: (() => Promise<ActionResult>) | null = null;
 let resetNetworkSettingsOverride: (() => Promise<ActionResult>) | null = null;
 let onSwitchEngineCall: ((engine: EngineMode) => void) | null = null;
+let switchEngineOverride: ((engine: EngineMode) => Promise<ActionResult>) | null = null;
+let removePacketDriverOverride: (() => Promise<ActionResult>) | null = null;
 let onInstallPacketDriverCall: (() => void) | null = null;
 let onSaveLanShareCall: ((enabled: boolean) => void) | null = null;
 let onRunAutoProbeCall: (() => void) | null = null;
@@ -73,14 +76,17 @@ vi.mock("../lib/ipc", async (importOriginal) => {
       installAppUpdateOverride
         ? installAppUpdateOverride()
         : actual.installAppUpdate(),
+    provisionWintun: provisionWintunMock,
     upgradeService: async () =>
       upgradeServiceOverride
         ? upgradeServiceOverride()
         : actual.upgradeService(),
     switchEngine: async (engine: EngineMode) => {
       onSwitchEngineCall?.(engine);
-      return actual.switchEngine(engine);
+      return switchEngineOverride ? switchEngineOverride(engine) : actual.switchEngine(engine);
     },
+    removePacketDriver: async () =>
+      removePacketDriverOverride ? removePacketDriverOverride() : actual.removePacketDriver(),
     installPacketDriver: async () => {
       onInstallPacketDriverCall?.();
       return actual.installPacketDriver();
@@ -130,6 +136,19 @@ function getNavButton(name: RegExp | string) {
   return within(nav).getByRole("button", { name });
 }
 
+const installedWinDivert = {
+  supported: true, backend: "windivert", requiresDriverDownload: true,
+  installed: true, verified: true, driverActive: false, anticheatWarning: true,
+  version: "2.2.2-A", installDir: null, message: "",
+};
+
+async function requestLeavingPacketMode() {
+  render(<App />);
+  await screen.findByRole("heading", { name: "Protected" });
+  fireEvent.click(within(screen.getByRole("radiogroup")).getByRole("radio", { name: "Proxy" }));
+  return screen.findByRole("alertdialog", { name: "Remove WinDivert" });
+}
+
 describe("App", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -146,6 +165,8 @@ describe("App", () => {
     onRunAutoProbeCall = null;
     resetMockIpcState();
     vi.clearAllMocks();
+    switchEngineOverride = null;
+    removePacketDriverOverride = null;
   });
 
   afterEach(() => {
@@ -898,6 +919,49 @@ describe("App", () => {
     ).toBeInTheDocument();
   });
 
+  it("offers in-app Wintun provisioning on Windows and refreshes readiness", async () => {
+    let ready = false;
+    statusSnapshotOverride = (snapshot) => ({
+      ...snapshot,
+      platform: "windows",
+      configuredEngine: "proxy",
+      wintun: { required: false, ready, message: null },
+      live: null,
+    });
+    provisionWintunMock.mockImplementationOnce(async () => {
+      ready = true;
+      return { ok: true, message: "Wintun is verified and ready." };
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Installation/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Download verified Wintun" }));
+    await waitFor(() => {
+      expect(provisionWintunMock).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("button", { name: "Download verified Wintun" })).not.toBeInTheDocument();
+    });
+  });
+
+  it("offers Wintun on a fresh Windows setup without blocking Proxy installation", async () => {
+    statusSnapshotOverride = (snapshot) => ({
+      ...snapshot,
+      platform: "windows",
+      serviceState: "not_installed",
+      configuredEngine: "proxy",
+      canInstallFromBundle: true,
+      wintun: { required: false, ready: false, message: null },
+      live: null,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Installation/i }));
+    fireEvent.click(await screen.findByRole("radio", { name: /Proxy/i }));
+    expect(await screen.findByRole("button", { name: "Download verified Wintun" })).toBeEnabled();
+    const install = screen.getByRole("button", { name: "Install & Protect" });
+    expect(install).toBeEnabled();
+    fireEvent.click(screen.getByRole("radio", { name: "TUN Mode" }));
+    expect(install).toBeDisabled();
+    expect(provisionWintunMock).not.toHaveBeenCalled();
+  });
+
   it("renders Update cancelled instead of Installation cancelled when an engine upgrade is cancelled", async () => {
     statusSnapshotOverride = {
       installedVersion: "0.5.6",
@@ -1175,6 +1239,51 @@ describe("App", () => {
     ).toBeEnabled();
   });
 
+  it("loads the console and copies the unfiltered session", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "Protected" });
+    fireEvent.click(getNavButton("Console"));
+    expect(await screen.findByRole("heading", { name: "Console" })).toBeInTheDocument();
+    const search = screen.getByRole("searchbox", { name: "Filter logs" });
+    fireEvent.change(search, { target: { value: "does-not-match" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Copy full logs" }));
+    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+      expect.stringContaining("vdpi desktop console"),
+    ));
+  });
+
+  it.each([true, false])("shows the right Settings update action when in-app support is %s", async (supported) => {
+    checkUpdatesOverride = async () => ({
+      currentVersion: "0.6.6",
+      latestVersion: "v0.7.0",
+      hasUpdate: true,
+      releaseUrl: "https://github.com/Vuln-Inc/vdpi/releases/tag/v0.7.0",
+      releaseNotes: [],
+      selfUpdateSupported: supported,
+      selfUpdateReason: null,
+    });
+    const installSpy = vi.fn(async (): Promise<ActionResult> => ({
+      ok: true,
+      code: "already_up_to_date",
+      message: "",
+    }));
+    installAppUpdateOverride = installSpy;
+
+    render(<App />);
+    const dialog = await screen.findByRole("dialog", { name: "Update available" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "View in Installation" }));
+    fireEvent.click(getNavButton("Settings"));
+    fireEvent.click(await screen.findByRole("button", { name: "Check for Updates" }));
+    expect(await screen.findByRole("button", { name: "View release" })).toBeEnabled();
+    if (supported) {
+      fireEvent.click(screen.getByRole("button", { name: "Update Now" }));
+      await waitFor(() => expect(installSpy).toHaveBeenCalledTimes(1));
+    } else {
+      expect(screen.queryByRole("button", { name: "Update Now" })).not.toBeInTheDocument();
+      expect(installSpy).not.toHaveBeenCalled();
+    }
+  });
+
   it("installs app update with progress bar directly from InstallationView when supported", async () => {
     checkUpdatesOverride = async () => ({
       currentVersion: "0.6.6",
@@ -1325,6 +1434,173 @@ describe("App", () => {
     expect(installDriverSpy).not.toHaveBeenCalled();
   });
 
+  it("offers to remove WinDivert on Windows when leaving Packet Mode", async () => {
+    statusSnapshotOverride = {
+      platform: "windows",
+      configuredEngine: "packet",
+      packetDriver: installedWinDivert,
+    };
+    const switchSpy = vi.fn();
+    const removeSpy = vi.fn();
+    onSwitchEngineCall = switchSpy;
+    removePacketDriverOverride = removeSpy;
+    const dialog = await requestLeavingPacketMode();
+    expect(switchSpy).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep for later" }));
+    await waitFor(() => expect(switchSpy).toHaveBeenCalledWith("proxy"));
+    await screen.findByText("Switched engine to Proxy.");
+    expect(removeSpy).not.toHaveBeenCalled();
+  });
+
+  it("cancels leaving Packet Mode without switching or removing WinDivert", async () => {
+    statusSnapshotOverride = {
+      platform: "windows", configuredEngine: "packet", packetDriver: installedWinDivert,
+    };
+    const switchSpy = vi.fn();
+    const removeSpy = vi.fn();
+    onSwitchEngineCall = switchSpy;
+    removePacketDriverOverride = removeSpy;
+    const dialog = await requestLeavingPacketMode();
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    fireEvent.click(cancel);
+    expect(dialog).not.toBeInTheDocument();
+    expect(switchSpy).not.toHaveBeenCalled();
+    expect(removeSpy).not.toHaveBeenCalled();
+  });
+
+  it("waits for a successful switch before removing WinDivert and shows a cleanup failure", async () => {
+    let switched = false;
+    let completeSwitch!: (result: ActionResult) => void;
+    switchEngineOverride = vi.fn(() => new Promise<ActionResult>((resolve) => { completeSwitch = resolve; }));
+    statusSnapshotOverride = (snapshot) => ({
+      ...snapshot, platform: "windows", configuredEngine: switched ? "proxy" : "packet",
+      live: snapshot.live ? { ...snapshot.live, engine: switched ? "proxy" : "packet" } : null,
+      packetDriver: { ...installedWinDivert, driverActive: !switched },
+    });
+    const removeSpy = vi.fn(async () => ({ ok: false, message: "WinDivert driver files are locked." }));
+    removePacketDriverOverride = removeSpy;
+    const dialog = await requestLeavingPacketMode();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Switch and remove" }));
+    expect(switchEngineOverride).toHaveBeenCalledWith("proxy");
+    expect(removeSpy).not.toHaveBeenCalled();
+    await act(async () => {
+      switched = true;
+      completeSwitch({ ok: true, message: "Switched engine to Proxy." });
+    });
+    expect(await screen.findByText("WinDivert driver files are locked.")).toBeInTheDocument();
+    expect(removeSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("radio", { name: "Proxy" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.queryByText(/removed from disk/i)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { ok: false, message: "Engine switch failed." },
+    { ok: false, cancelled: true, message: "Engine switch cancelled." },
+    { ok: true, needsRestart: true, message: "Restart required." },
+  ])("does not remove WinDivert when the switch reports $message", async (result) => {
+    statusSnapshotOverride = {
+      platform: "windows", configuredEngine: "packet", packetDriver: installedWinDivert,
+    };
+    switchEngineOverride = async () => result;
+    const removeSpy = vi.fn();
+    removePacketDriverOverride = removeSpy;
+    const dialog = await requestLeavingPacketMode();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Switch and remove" }));
+    await screen.findByText(result.message);
+    expect(removeSpy).not.toHaveBeenCalled();
+  });
+
+  it("skips WinDivert removal when fresh status still shows Packet Mode", async () => {
+    statusSnapshotOverride = {
+      platform: "windows", configuredEngine: "packet", packetDriver: installedWinDivert,
+    };
+    const removeSpy = vi.fn();
+    removePacketDriverOverride = removeSpy;
+    const dialog = await requestLeavingPacketMode();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Switch and remove" }));
+    expect(await screen.findByText(/WinDivert was not removed/i)).toBeInTheDocument();
+    expect(removeSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not remove WinDivert if the new engine cannot be verified while protection is running", async () => {
+    let switched = false;
+    statusSnapshotOverride = (snapshot) => ({
+      ...snapshot,
+      platform: "windows",
+      configuredEngine: switched ? "proxy" : "packet",
+      live: switched ? null : snapshot.live,
+      packetDriver: installedWinDivert,
+    });
+    switchEngineOverride = async () => {
+      switched = true;
+      return { ok: true, message: "Switched engine to Proxy." };
+    };
+    const removeSpy = vi.fn();
+    removePacketDriverOverride = removeSpy;
+    const dialog = await requestLeavingPacketMode();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Switch and remove" }));
+    expect(await screen.findByText(/WinDivert was not removed/i)).toBeInTheDocument();
+    expect(removeSpy).not.toHaveBeenCalled();
+  });
+
+  it("requires confirmation to remove WinDivert from Settings", async () => {
+    let installed = true;
+    statusSnapshotOverride = (snapshot) => ({
+      ...snapshot, platform: "windows",
+      packetDriver: { ...installedWinDivert, installed },
+    });
+    const removeSpy = vi.fn(async () => {
+      installed = false;
+      return { ok: true, message: "WinDivert driver removed." };
+    });
+    removePacketDriverOverride = removeSpy;
+    render(<App />);
+    await screen.findByRole("heading", { name: "Protected" });
+    fireEvent.click(getNavButton("Settings"));
+    const removeButton = await screen.findByRole("button", { name: "Remove WinDivert" });
+    fireEvent.click(removeButton);
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove WinDivert" });
+    expect(removeSpy).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(removeButton).not.toBeDisabled();
+    fireEvent.click(removeButton);
+    const reopened = await screen.findByRole("alertdialog", { name: "Remove WinDivert" });
+    fireEvent.click(within(reopened).getByRole("button", { name: "Remove WinDivert" }));
+    expect(await screen.findByText("WinDivert driver removed.")).toBeInTheDocument();
+    expect(removeSpy).toHaveBeenCalledTimes(1);
+    expect(removeButton).not.toBeInTheDocument();
+  });
+
+  it("disables the Settings WinDivert removal action while the driver is active", async () => {
+    statusSnapshotOverride = {
+      platform: "windows", packetDriver: { ...installedWinDivert, driverActive: true },
+    };
+    render(<App />);
+    await screen.findByRole("heading", { name: "Protected" });
+    fireEvent.click(getNavButton("Settings"));
+    expect(await screen.findByRole("button", { name: "Remove WinDivert" })).toBeDisabled();
+  });
+
+  it("does not remove WinDivert from Settings if the driver becomes active before confirmation", async () => {
+    let driverActive = false;
+    statusSnapshotOverride = (snapshot) => ({
+      ...snapshot, platform: "windows",
+      packetDriver: { ...installedWinDivert, driverActive },
+    });
+    const removeSpy = vi.fn();
+    removePacketDriverOverride = removeSpy;
+    render(<App />);
+    await screen.findByRole("heading", { name: "Protected" });
+    fireEvent.click(getNavButton("Settings"));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove WinDivert" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove WinDivert" });
+    driverActive = true;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove WinDivert" }));
+    expect(await screen.findByText(/WinDivert was not removed/i)).toBeInTheDocument();
+    expect(removeSpy).not.toHaveBeenCalled();
+  });
+
   it("hides Packet Mode in Overview and Installation when packetDriver.supported is false (macOS)", async () => {
     statusSnapshotOverride = {
       platform: "macos",
@@ -1371,6 +1647,21 @@ describe("App", () => {
     expect(
       within(installEngineGroup).queryByRole("radio", { name: /Packet/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it("does not advertise usable LAN endpoints without a private address", async () => {
+    statusSnapshotOverride = {
+      lanShare: { enabled: true, lanIp: null, httpPort: 8080, socksPort: 1080, dnsPort: 53 },
+    };
+    render(<App />);
+    await screen.findByRole("heading", { name: "Protected" });
+    fireEvent.click(getNavButton("Settings"));
+    const lan = within(await screen.findByTestId("settings-lan-share-card"));
+    expect(lan.getByRole("switch")).toHaveAttribute("aria-checked", "true");
+    expect(lan.getByTestId("lan-share-status-badge")).toHaveTextContent("No LAN address");
+    expect(lan.getByRole("button", { name: "Copy HTTP / HTTPS Proxy" })).toBeDisabled();
+    expect(lan.getByRole("button", { name: "Copy SOCKS5 Proxy" })).toBeDisabled();
+    expect(lan.getByRole("button", { name: "Copy DNS Port" })).toBeDisabled();
   });
 
   it("renders LAN & Console Share toggle in Settings and invokes saveLanShare IPC cleanly", async () => {

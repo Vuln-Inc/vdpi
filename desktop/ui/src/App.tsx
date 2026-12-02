@@ -49,6 +49,7 @@ import {
   listenPacketDriverProgress,
   openAppFolder,
   openExternalUrl,
+  provisionWintun,
   removePacketDriver,
   repairService,
   resetNetworkSettings,
@@ -80,6 +81,7 @@ import type {
   ThemePreference,
   UpdateCheckPayload,
 } from "./types";
+import { ConsoleView } from "./views/ConsoleView";
 import { DiagnosticsView } from "./views/DiagnosticsView";
 import { DnsRulesView } from "./views/DnsRulesView";
 import { InstallationView } from "./views/InstallationView";
@@ -379,6 +381,8 @@ function getNavTabTitle(lang: ResolvedLanguage, tab: NavTab): string {
       return tShell(lang, "navDns");
     case "diagnostics":
       return tShell(lang, "navDiagnostics");
+    case "console":
+      return tShell(lang, "navConsole");
     case "installation":
       return tShell(lang, "navInstallation");
     case "settings":
@@ -404,6 +408,32 @@ type PendingPacketIntent =
   | { kind: "switch" }
   | { kind: "install"; resolve?: (result: ActionResult | void) => void }
   | { kind: "session"; resolve?: (result: ActionResult) => void };
+
+type NonPacketEngine = Exclude<EngineMode, "packet">;
+type WinDivertRemovalIntent = NonPacketEngine | "remove";
+
+function hasInstalledWinDivert(status: DesktopStatusSnapshot | null): boolean {
+  const driver = status?.packetDriver;
+  return (
+    status?.platform === "windows" &&
+    driver?.backend === "windivert" &&
+    driver.installed
+  );
+}
+
+function isUsingPacketMode(status: DesktopStatusSnapshot | null): boolean {
+  return status?.configuredEngine === "packet" || status?.live?.engine === "packet";
+}
+
+function canRemoveWinDivert(status: DesktopStatusSnapshot | null): boolean {
+  return (
+    status !== null &&
+    hasInstalledWinDivert(status) &&
+    !isUsingPacketMode(status) &&
+    status.packetDriver?.driverActive === false &&
+    ((status.serviceState !== "running" && !status.temporarySession) || status.live !== null)
+  );
+}
 
 interface UpdatePromptFeedback {
   tone: "info" | "error";
@@ -898,6 +928,8 @@ function AppShellContent({
   const [dnsDirty, setDnsDirty] = useState(false);
   const [pendingTab, setPendingTab] = useState<NavTab | null>(null);
   const [confirmSwitchToTunOpen, setConfirmSwitchToTunOpen] = useState(false);
+  const [winDivertRemovalIntent, setWinDivertRemovalIntent] =
+    useState<WinDivertRemovalIntent | null>(null);
   const [confirmResetNetworkOpen, setConfirmResetNetworkOpen] = useState(false);
   const [pendingPacketIntent, setPendingPacketIntent] =
     useState<PendingPacketIntent | null>(null);
@@ -1237,6 +1269,10 @@ function AppShellContent({
   const isProtectionActive = Boolean(
     status?.live?.running || status?.serviceState === "running",
   );
+  const winDivertInstalled = hasInstalledWinDivert(status);
+  const offerWinDivertRemovalOnSwitch = winDivertInstalled && isUsingPacketMode(status);
+  const winDivertRemovalAvailable = canRemoveWinDivert(status);
+  const winDivertSwitchTarget = winDivertRemovalIntent === "remove" ? null : winDivertRemovalIntent;
   const hasAppUpdate = Boolean(updateInfo?.hasUpdate);
   const hasEngineUpgrade =
     status?.cliVersionRelation === "upgrade_available";
@@ -1271,6 +1307,7 @@ function AppShellContent({
     status !== null &&
     pendingTab === null &&
     !confirmSwitchToTunOpen &&
+    winDivertRemovalIntent === null &&
     !confirmResetNetworkOpen &&
     !packetWarningOpen &&
     !childModalOpen &&
@@ -1294,6 +1331,7 @@ function AppShellContent({
       setActiveTab(tab);
       setPendingTab(null);
       setConfirmSwitchToTunOpen(false);
+      setWinDivertRemovalIntent(null);
       setChildModalOpen(false);
       if (
         busyActionRef.current === null &&
@@ -1430,6 +1468,10 @@ function AppShellContent({
       }
       return;
     }
+    if (winDivertRemovalIntent !== null) {
+      setWinDivertRemovalIntent(null);
+      return;
+    }
     if (confirmResetNetworkOpen) {
       if (!resetNetworkBusy) {
         setConfirmResetNetworkOpen(false);
@@ -1464,11 +1506,13 @@ function AppShellContent({
     resetNetworkBusy,
     updatePromptOpen,
     updatePromptUpgrading,
+    winDivertRemovalIntent,
   ]);
 
   const anyModalOpen =
     pendingTab !== null ||
     confirmSwitchToTunOpen ||
+    winDivertRemovalIntent !== null ||
     confirmResetNetworkOpen ||
     packetWarningOpen ||
     childModalOpen ||
@@ -1763,7 +1807,7 @@ function AppShellContent({
   );
 
   const executeSwitchEngine = useCallback(
-    async (engine: EngineMode) => {
+    async (engine: EngineMode, afterSuccessfulSwitch?: () => Promise<void>) => {
       if (
         busyActionRef.current !== null ||
         effectiveBusyActionRef.current !== null
@@ -1849,6 +1893,7 @@ function AppShellContent({
               tShell(currentLang, "engineSwitchSuccess", { engine: label }),
             ),
           );
+          await afterSuccessfulSwitch?.();
         }
       } catch (err) {
         if (mountedRef.current) {
@@ -1901,6 +1946,11 @@ function AppShellContent({
         return;
       }
 
+      const current = statusRef.current;
+      if (hasInstalledWinDivert(current) && isUsingPacketMode(current)) {
+        setWinDivertRemovalIntent(engine);
+        return;
+      }
       await executeSwitchEngine(engine);
     },
     [executeSwitchEngine, isEngineEffective, pushToast],
@@ -1914,12 +1964,12 @@ function AppShellContent({
     ) {
       return;
     }
-    if (isProtectionActive) {
+    if (isProtectionActive && !offerWinDivertRemovalOnSwitch) {
       setConfirmSwitchToTunOpen(true);
       return;
     }
     return handleSwitchEngine("tun");
-  }, [handleSwitchEngine, isEngineEffective, isProtectionActive]);
+  }, [handleSwitchEngine, isEngineEffective, isProtectionActive, offerWinDivertRemovalOnSwitch]);
 
   const handleConfirmSwitchToTun = useCallback(() => {
     if (
@@ -2420,16 +2470,26 @@ function AppShellContent({
     }
   }, [ingestActionSnapshot, pushToast, setBusy, syncAfterServiceMutation]);
 
-  const handleRemovePacketDriver = useCallback(async () => {
-    if (
-      busyActionRef.current !== null ||
-      effectiveBusyActionRef.current !== null
-    ) {
-      return;
-    }
-
+  const handleRemovePacketDriver = useCallback(async (afterSwitchTo?: NonPacketEngine) => {
     setBusy("remove-packet-driver");
     try {
+      const fresh = await refreshStatus(true);
+      if (!mountedRef.current) {
+        return;
+      }
+      const latest = statusRef.current;
+      if (
+        !fresh || !canRemoveWinDivert(fresh) ||
+        fresh.pendingOperation ||
+        (typeof latest?.snapshotSeq === "number" &&
+          typeof fresh.snapshotSeq === "number" && latest.snapshotSeq > fresh.snapshotSeq) ||
+        (afterSwitchTo && (fresh.configuredEngine !== afterSwitchTo ||
+          (fresh.live && fresh.live.engine !== afterSwitchTo)))
+      ) {
+        pushToast("warn", tShell(langRef.current, "winDivertRemovalStateChanged"));
+        return;
+      }
+
       const result = await removePacketDriver();
       if (!mountedRef.current) {
         return;
@@ -2493,9 +2553,43 @@ function AppShellContent({
         );
       }
     } finally {
-      setBusy(null);
+      // The switch handler owns the lock until the chained removal completes.
+      if (!afterSwitchTo) setBusy(null);
     }
-  }, [ingestActionSnapshot, pushToast, setBusy, syncAfterServiceMutation]);
+  }, [ingestActionSnapshot, pushToast, refreshStatus, setBusy, syncAfterServiceMutation]);
+
+  const handleRequestRemovePacketDriver = useCallback(() => {
+    if (busyActionRef.current !== null || effectiveBusyActionRef.current !== null) return;
+    if (!canRemoveWinDivert(statusRef.current)) {
+      pushToast("warn", tShell(langRef.current, "winDivertRemovalStateChanged"));
+      return;
+    }
+    setWinDivertRemovalIntent("remove");
+  }, [pushToast]);
+
+  const handleConfirmWinDivertAction = (remove: boolean) => {
+    if (
+      !winDivertRemovalIntent ||
+      busyActionRef.current !== null ||
+      effectiveBusyActionRef.current !== null
+    ) return;
+    setWinDivertRemovalIntent(null);
+    const target = winDivertSwitchTarget;
+    if (target) {
+      if (!isUsingPacketMode(statusRef.current)) {
+        pushToast("warn", tShell(langRef.current, "engineSwitchCancelled", {
+          engine: target === "tun" ? "TUN" : "Proxy",
+        }));
+        return;
+      }
+      void executeSwitchEngine(
+        target,
+        remove ? () => handleRemovePacketDriver(target) : undefined,
+      );
+    } else if (remove) {
+      void handleRemovePacketDriver();
+    }
+  };
 
   const handleRunAutoProbe = useCallback(async (): Promise<AutoProbeReport> => {
     return runAutoProbe();
@@ -3256,14 +3350,19 @@ function AppShellContent({
           return { outcome: "already_up_to_date" };
         }
 
+        const startingSetup = result.code === "windows_setup_started";
         setAppUpdateProgress((prev) => ({
-          stage: "restarting",
+          stage: startingSetup ? "installing" : "restarting",
           downloadedBytes: prev?.downloadedBytes ?? 0,
           totalBytes: prev?.totalBytes ?? null,
           percent: 100,
           message: "",
         }));
-        pushToast("success", tShell(currentLang, "appUpdateRestartingToast"));
+        if (startingSetup) {
+          pushToast("info", tShell(currentLang, "appUpdateSetupStarted"));
+        } else {
+          pushToast("success", tShell(currentLang, "appUpdateRestartingToast"));
+        }
         if (!fromPrompt) {
           setUpdatePromptDismissed(true);
         }
@@ -3651,6 +3750,7 @@ function AppShellContent({
                 onDismissUpgrade={handleDismissUpgrade}
                 onToggleProtection={handleToggleProtection}
                 onSwitchEngine={handleSwitchEngine}
+                offerWinDivertRemovalOnSwitch={offerWinDivertRemovalOnSwitch}
                 onInstallService={handleInstallServiceVoid}
                 onStartTemporarySession={handleStartTemporarySessionVoid}
                 onStopTemporarySession={handleStopTemporarySessionVoid}
@@ -3693,6 +3793,10 @@ function AppShellContent({
               />
             ) : null}
 
+            {activeTab === "console" ? (
+              <ConsoleView lang={lang} onCopy={copyTextToClipboard} />
+            ) : null}
+
             {activeTab === "diagnostics" ? (
               <DiagnosticsView
                 status={status}
@@ -3725,7 +3829,10 @@ function AppShellContent({
                 onRepairService={handleRepairService}
                 onUninstallService={handleUninstallService}
                 onInstallPacketDriver={handleInstallPacketDriver}
-                onRemovePacketDriver={handleRemovePacketDriver}
+                onProvisionWintun={provisionWintun}
+                offerWinDivertRemovalOnSwitch={offerWinDivertRemovalOnSwitch}
+                winDivertRemovalAvailable={winDivertRemovalAvailable}
+                onRemovePacketDriver={handleRequestRemovePacketDriver}
                 onResetNetwork={handleRequestResetNetwork}
                 onCheckUpdates={handleCheckUpdates}
                 onInstallAppUpdate={handleInstallAppUpdate}
@@ -3753,9 +3860,12 @@ function AppShellContent({
                 onUpgradeService={handleUpgradeService}
                 onUninstallService={handleUninstallService}
                 onSaveLanShare={handleSaveLanShare}
+                onRemovePacketDriver={winDivertInstalled ? handleRequestRemovePacketDriver : undefined}
+                winDivertRemovalAvailable={winDivertRemovalAvailable}
                 onResetNetwork={handleRequestResetNetwork}
                 onOpenTutorial={handleOpenTutorial}
                 onCheckUpdates={handleCheckUpdates}
+                onInstallAppUpdate={handleInstallAppUpdate}
                 onOpenReleaseUrl={handleOpenReleaseUrl}
                 onNavigate={handleProgrammaticNavigate}
                 onPushToast={handlePushToast}
@@ -3838,6 +3948,30 @@ function AppShellContent({
         busy={packetModalBusy}
         onConfirm={handleConfirmPacketWarning}
         onCancel={handleCancelPacketWarning}
+      />
+
+      <ConfirmDialog
+        open={winDivertRemovalIntent !== null}
+        title={tShell(lang, "winDivertRemovalTitle")}
+        description={
+          winDivertSwitchTarget
+            ? tShell(lang, "winDivertSwitchRemovalBody", {
+                engine: winDivertSwitchTarget === "tun" ? "TUN" : "Proxy",
+              })
+            : tShell(lang, "winDivertRemovalBody")
+        }
+        confirmLabel={tShell(lang, winDivertSwitchTarget ? "winDivertSwitchAndRemove" : "winDivertRemovalTitle")}
+        alternativeAction={
+          winDivertSwitchTarget
+            ? {
+                label: tShell(lang, "winDivertKeep"),
+                onClick: () => handleConfirmWinDivertAction(false),
+              }
+            : undefined
+        }
+        danger
+        onConfirm={() => handleConfirmWinDivertAction(true)}
+        onCancel={() => setWinDivertRemovalIntent(null)}
       />
 
       <ConfirmDialog

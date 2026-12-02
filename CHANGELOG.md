@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-02
+
+- Added Windows Desktop Setup and kept the portable ZIP.
+- Added verified Wintun downloads in Windows Desktop. Proxy Mode still works without Wintun.
+- Added a local Console on Desktop, Android, and iOS for client events. Copied logs exclude traffic, destinations, and credentials.
+- Fixed Windows LAN address detection when a tunnel owns the default route.
+- Fixed Desktop Auto-Probe results that counted successful TLS replies as failures.
+- Fixed the update action in Desktop Settings for packages that support in-app updates.
+- Simplified the Packet Mode warning and added an option to remove vdpi's WinDivert files after switching modes on Windows.
+
 ## [0.7.0] - 2026-12-02
 
 ### Added
@@ -310,7 +320,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Configured `CODE_SIGN_ENTITLEMENTS` in iOS `project.yml` so XcodeGen preserves `.entitlements` files.
 - Fixed release workflow entitlement verification and restricted automatic release runs to version tags and manual dispatch.
 
-[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/Vuln-Inc/vdpi/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.6...v0.7.0
 [0.6.6]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.4...v0.6.5

@@ -570,6 +570,8 @@ jobs:
     needs: [test, test-desktop]
     runs-on: windows-latest
     timeout-minutes: 40
+    outputs:
+      installer_sha256: ${{ steps.installer.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -809,11 +811,49 @@ jobs:
             $zip.Dispose()
           }
           Write-Host "Verified Windows desktop portable archive (vdpi-desktop.exe + vdpi.exe + SHA-256-verified wintun.dll [$actualPortableDllSha256] + WINTUN-LICENSE.txt)"
+      - name: Build & Verify App-Only Windows Desktop Installer
+        id: installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installerConfig = (Resolve-Path -LiteralPath 'desktop/src-tauri/installer/windows.json').Path
+          $stageDir = 'desktop/src-tauri/target/windows-installer'
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/vdpi.exe' -Destination "$stageDir/vdpi.exe" -Force
+
+          # Reuse the portable GUI build as-is; the Tauri updater is not used.
+          npx --prefix desktop/ui tauri bundle --config $installerConfig --bundles nsis --target x86_64-pc-windows-msvc --ci --no-binary-patching
+          if ($LASTEXITCODE -ne 0) {
+            throw "tauri bundle failed with exit code $LASTEXITCODE"
+          }
+
+          $tauriConf = Get-Content -LiteralPath 'desktop/src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $bundleName = "$($tauriConf.productName)_$($tauriConf.version)_x64-setup.exe"
+          $bundleDir = 'desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis'
+          $installer = 'dist/desktop-win/vdpi-desktop-windows-x86_64-setup.exe'
+          Copy-Item -LiteralPath (Join-Path $bundleDir $bundleName) -Destination $installer
+
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          if (-not (Test-Path -LiteralPath $sevenZip -PathType Leaf)) {
+            $sevenZip = (Get-Command 7z.exe -CommandType Application).Source
+          }
+          python -B -m unittest discover -s desktop/src-tauri/installer -v
+          if ($LASTEXITCODE -ne 0) {
+            throw "Installer verifier tests failed with exit code $LASTEXITCODE"
+          }
+          python -B desktop/src-tauri/installer/verify_windows.py $installer dist/desktop-win/vdpi-desktop-windows-x86_64-portable.zip --seven-zip $sevenZip
+          if ($LASTEXITCODE -ne 0) {
+            throw "Installer payload verification failed with exit code $LASTEXITCODE"
+          }
+          $installerHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$installerHash" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         with:
           name: release-desktop-windows
+          if-no-files-found: error
           path: |
             dist/desktop-win/vdpi-desktop-windows-x86_64-portable.zip
+            dist/desktop-win/vdpi-desktop-windows-x86_64-setup.exe
 
   build-desktop-macos:
     name: Build Desktop GUI (macOS Universal)
@@ -1354,6 +1394,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          EXPECTED_WINDOWS_SETUP_SHA256: ${{ needs.build-desktop-windows.outputs.installer_sha256 }}
         run: |
           set -euo pipefail
           git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}" --force
@@ -1407,11 +1448,12 @@ jobs:
             sed "s|__BASE_URL__|${BASE_URL}|g" <<'EOF'
           ## Downloads
 
-          Desktop GUI packages already include the `vdpi` engine and `wintun.dll`. Most desktop users only need one file.
+          Desktop GUI packages include the `vdpi` engine. The Windows setup adds `vdpi Desktop` to Start and leaves tunnel setup to the app. The Windows portable ZIP also includes `wintun.dll`.
 
           | Platform | File | Notes |
           | :--- | :--- | :--- |
-          | Windows x64 (GUI) | [vdpi-desktop-windows-x86_64-portable.zip](__BASE_URL__/vdpi-desktop-windows-x86_64-portable.zip) | Unzip and run `vdpi-desktop.exe` |
+          | Windows x64 (GUI setup) | [vdpi-desktop-windows-x86_64-setup.exe](__BASE_URL__/vdpi-desktop-windows-x86_64-setup.exe) | Per-user install; requires WebView2 |
+          | Windows x64 (GUI portable) | [vdpi-desktop-windows-x86_64-portable.zip](__BASE_URL__/vdpi-desktop-windows-x86_64-portable.zip) | Unzip and run `vdpi-desktop.exe` |
           | macOS Universal (GUI) | [vdpi-desktop-macos-universal.dmg](__BASE_URL__/vdpi-desktop-macos-universal.dmg) | Drag `vdpi Desktop` to Applications |
           | Linux x64 (DEB) | [vdpi-desktop-linux-x86_64.deb](__BASE_URL__/vdpi-desktop-linux-x86_64.deb) | `sudo apt install ./vdpi-desktop-linux-x86_64.deb` |
           | Linux x64 (AppImage) | [vdpi-desktop-linux-x86_64.AppImage](__BASE_URL__/vdpi-desktop-linux-x86_64.AppImage) | `chmod +x` and run |
@@ -1428,12 +1470,22 @@ jobs:
           } > release-notes.md
 
           cd release-assets
-          FORBIDDEN_ASSETS="$(find . -type f \( -iname '*.exe' -o -iname '*setup*' -o -iname '*nsis*' -o -iname '*.msi' \) | sort)"
+          WINDOWS_SETUP_ASSET='vdpi-desktop-windows-x86_64-setup.exe'
+          if [ ! -f "$WINDOWS_SETUP_ASSET" ] || [ -L "$WINDOWS_SETUP_ASSET" ] || [ ! -s "$WINDOWS_SETUP_ASSET" ]; then
+            echo "ERROR: Missing or invalid verified installer: $WINDOWS_SETUP_ASSET" >&2
+            exit 1
+          fi
+          FORBIDDEN_ASSETS="$(find . -type f \( -iname '*.exe' -o -iname '*setup*' -o -iname '*nsis*' -o -iname '*.msi' \) ! -path "./$WINDOWS_SETUP_ASSET" | sort)"
           if [ -n "$FORBIDDEN_ASSETS" ]; then
             echo "ERROR: Forbidden Windows installer/executable artifact(s) found in release-assets:" >&2
             printf '%s\n' "$FORBIDDEN_ASSETS" >&2
             exit 1
           fi
+          if [[ ! "$EXPECTED_WINDOWS_SETUP_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "ERROR: Missing or invalid SHA-256 from Windows installer verification" >&2
+            exit 1
+          fi
+          printf '%s  %s\n' "$EXPECTED_WINDOWS_SETUP_SHA256" "$WINDOWS_SETUP_ASSET" | sha256sum -c -
 
           EXPECTED_WINTUN_SHA256="e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce"
           WINTUN_VERIFY_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/vdpi-wintun-verify.XXXXXX")"
@@ -1459,6 +1511,7 @@ jobs:
             vdpi-android-universal.apk
             vdpi-ios-unsigned.ipa
             vdpi-desktop-windows-x86_64-portable.zip
+            "$WINDOWS_SETUP_ASSET"
             vdpi-desktop-macos-universal.dmg
             vdpi-desktop-linux-x86_64.deb
             vdpi-desktop-linux-x86_64.AppImage

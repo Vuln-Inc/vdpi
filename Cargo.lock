@@ -2178,7 +2178,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vdpi"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2207,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "vdpi-android"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "jni",
@@ -2220,7 +2220,7 @@ dependencies = [
 
 [[package]]
 name = "vdpi-core"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2241,7 +2241,7 @@ dependencies = [
 
 [[package]]
 name = "vdpi-ios"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "etherparse",
@@ -2254,7 +2254,7 @@ dependencies = [
 
 [[package]]
 name = "vdpi-packet"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "etherparse",
@@ -2271,7 +2271,7 @@ dependencies = [
 
 [[package]]
 name = "vdpi-tun"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "etherparse",

@@ -1419,6 +1419,7 @@ fn record_quic_drop(
     let count = stats.quic_blocked.fetch_add(1, Ordering::Relaxed) + 1;
     ctx.telemetry.quic_blocked.fetch_add(1, Ordering::Relaxed);
     if count == 1 || count.is_multiple_of(50) {
+        // Traffic-triggered diagnostics belong to live telemetry, not Console.
         events.push(
             "debug",
             "quic",
@@ -2363,8 +2364,8 @@ pub async fn run_tun_pipeline_with_app_bypass(
                     last_wall = curr_wall;
                     last_mono = curr_mono;
 
-                    if let Some(drift) = sleep_jump {
-                        let drained = drain_udp_nat(
+                    if sleep_jump.is_some() {
+                        drain_udp_nat(
                             &reaper_nat,
                             &reaper_route_gen,
                             &reaper_stats,
@@ -2373,14 +2374,10 @@ pub async fn run_tun_pipeline_with_app_bypass(
                         reaper_ctx.dns.clear_cache().await;
                         reaper_rdns.clear();
                         reaper_ipv6_unavailable.set(is_outbound_ipv6_unavailable(&reaper_ctx));
-                        reaper_events.push(
+                        reaper_events.push_client(
                             "info",
                             "udp",
-                            format!(
-                                "system wake detected (+{}s clock jump): drained {} UDP NAT flows and cleared DNS/rDNS cache",
-                                drift.as_secs(),
-                                drained
-                            ),
+                            "system wake detected; network caches refreshed",
                         );
                     } else {
                         let now = now_secs();
@@ -2428,18 +2425,11 @@ pub async fn run_tun_pipeline_with_app_bypass(
                     route_rx = None;
                     continue;
                 }
-                let watch_route_gen = route_rx.as_ref().map(|rx| *rx.borrow()).unwrap_or(0);
-                let drained = drain_udp_nat(&udp_nat, &route_gen, &tun_stats, &ctx);
+                drain_udp_nat(&udp_nat, &route_gen, &tun_stats, &ctx);
                 ctx.dns.clear_cache().await;
                 reverse_dns.clear();
                 ipv6_unavailable.set(is_outbound_ipv6_unavailable(&ctx));
-                if drained > 0 {
-                    events.push(
-                        "info",
-                        "udp",
-                        format!("route change (gen {watch_route_gen}): rebound {drained} UDP NAT flows"),
-                    );
-                }
+                events.push_client("info", "udp", "route change applied; network caches refreshed");
             }
         }
     }

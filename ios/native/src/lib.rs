@@ -299,7 +299,8 @@ fn stop_active_locked(mgr: &IosTunnelManager) {
             ));
         }
 
-        mgr.events.push("info", "tunnel", "disconnect completed");
+        mgr.events
+            .push_client("info", "tunnel", "disconnect completed");
     }
 }
 
@@ -310,14 +311,19 @@ fn start_packet_flow_tunnel(cfg: IosConfig, callback: PacketWriterCallback) -> R
     let profile = TunProfile::LOW_MEMORY;
     let mtu = cfg.clamped_mtu().min(IOS_MAX_MTU);
     let mode_label = format!("{:?}", cfg.mode);
-    let dns_label = vdpi_core::dns::redact_dns_for_display(&cfg.dns_addr);
     let doh_enabled = vdpi_core::dns::is_effective_doh_target(&cfg.dns_addr, cfg.enable_doh);
 
     // Tear down any previous tunnel BEFORE loading `adaptive-cache.json` so the old session
     // flushes newly learned strategies and never overwrites the new session's cache.
     stop_active_locked(mgr);
 
-    let ctx = mgr.runtime.block_on(vdpi_tun::build_engine_context(cfg))?;
+    let ctx = mgr
+        .runtime
+        .block_on(vdpi_tun::build_engine_context(cfg))
+        .inspect_err(|_| {
+            mgr.events
+                .push_client("error", "tunnel", "engine initialization failed")
+        })?;
 
     let tun_stats = Arc::new(TunStats::default());
     let inbound_cap = profile.channel_capacity.max(PACKET_FLOW_MIN_CHANNEL_CAP);
@@ -331,18 +337,21 @@ fn start_packet_flow_tunnel(cfg: IosConfig, callback: PacketWriterCallback) -> R
 
     let writer_stop = Arc::new(AtomicBool::new(false));
     let wake_tx = outbound_tx.downgrade();
-    let writer_handle =
-        spawn_packet_writer_thread(outbound_rx, Arc::clone(&writer_stop), callback)?;
+    let writer_handle = spawn_packet_writer_thread(outbound_rx, Arc::clone(&writer_stop), callback)
+        .inspect_err(|_| {
+            mgr.events
+                .push_client("error", "tunnel", "packet writer initialization failed")
+        })?;
 
     let path_label = match callback {
         PacketWriterCallback::Single(_) => "packetflow-legacy",
         PacketWriterCallback::Batched(_) => "packetflow-batched",
     };
-    mgr.events.push(
+    mgr.events.push_client(
         "info",
         "tunnel",
         format!(
-            "iOS engine started (path={path_label}, mode={mode_label}, dns={dns_label}, doh={doh_enabled}, mtu={mtu}, profile=low-memory)"
+            "iOS engine started (path={path_label}, mode={mode_label}, doh={doh_enabled}, mtu={mtu}, profile=low-memory)"
         ),
     );
 
@@ -363,9 +372,9 @@ fn start_packet_flow_tunnel(cfg: IosConfig, callback: PacketWriterCallback) -> R
         )
         .await
         {
-            task_events.push("error", "tunnel", format!("tunnel exited: {e:#}"));
+            task_events.push_client("error", "tunnel", vdpi_tun::events::console_io_error(&e));
         } else {
-            task_events.push("info", "tunnel", "tunnel stopped cleanly");
+            task_events.push_client("info", "tunnel", "tunnel stopped cleanly");
         }
     });
 
@@ -410,7 +419,6 @@ pub fn start_tunnel_fd(owned_fd: std::os::unix::io::OwnedFd, cfg: IosConfig) -> 
     let profile = TunProfile::LOW_MEMORY;
     let mtu = cfg.clamped_mtu().min(IOS_MAX_MTU);
     let mode_label = format!("{:?}", cfg.mode);
-    let dns_label = vdpi_core::dns::redact_dns_for_display(&cfg.dns_addr);
     let doh_enabled = vdpi_core::dns::is_effective_doh_target(&cfg.dns_addr, cfg.enable_doh);
 
     // Stop any previous direct-FD session BEFORE registering the new dup(utun) fd and
@@ -418,22 +426,33 @@ pub fn start_tunnel_fd(owned_fd: std::os::unix::io::OwnedFd, cfg: IosConfig) -> 
     // utun socket and the old cache flushes cleanly first.
     stop_active_locked(mgr);
 
-    let ctx = mgr.runtime.block_on(vdpi_tun::build_engine_context(cfg))?;
+    let ctx = mgr
+        .runtime
+        .block_on(vdpi_tun::build_engine_context(cfg))
+        .inspect_err(|_| {
+            mgr.events
+                .push_client("error", "tunnel", "engine initialization failed")
+        })?;
 
     let async_fd = {
         let _enter = mgr.runtime.enter();
-        vdpi_tun::fd::register_tun_fd(owned_fd).context("failed to register iOS utun fd")?
+        vdpi_tun::fd::register_tun_fd(owned_fd)
+            .context("failed to register iOS utun fd")
+            .inspect_err(|_| {
+                mgr.events
+                    .push_client("error", "tunnel", "utun registration failed")
+            })?
     };
 
     let tun_stats = Arc::new(TunStats::default());
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (route_tx, route_rx) = watch::channel(0u64);
 
-    mgr.events.push(
+    mgr.events.push_client(
         "info",
         "tunnel",
         format!(
-            "iOS engine started (path=utun-fd, mode={mode_label}, dns={dns_label}, doh={doh_enabled}, mtu={mtu}, profile=low-memory)"
+            "iOS engine started (path=utun-fd, mode={mode_label}, doh={doh_enabled}, mtu={mtu}, profile=low-memory)"
         ),
     );
 
@@ -453,9 +472,9 @@ pub fn start_tunnel_fd(owned_fd: std::os::unix::io::OwnedFd, cfg: IosConfig) -> 
         )
         .await
         {
-            task_events.push("error", "tunnel", format!("tunnel exited: {e:#}"));
+            task_events.push_client("error", "tunnel", vdpi_tun::events::console_io_error(&e));
         } else {
-            task_events.push("info", "tunnel", "tunnel stopped cleanly");
+            task_events.push_client("info", "tunnel", "tunnel stopped cleanly");
         }
     });
 
@@ -549,21 +568,12 @@ pub fn notify_route_change() {
         .as_ref()
         .map(|t| (t.ctx.clone(), t.route_tx.clone()));
     if let Some((ctx, route_tx)) = target {
-        let mut generation = 0u64;
-        route_tx.send_modify(|g| {
-            *g = g.wrapping_add(1);
-            generation = *g;
-        });
+        route_tx.send_modify(|g| *g = g.wrapping_add(1));
         mgr.runtime.block_on(async move {
             ctx.dns.clear_cache().await;
         });
-        mgr.events.push(
-            "info",
-            "tunnel",
-            format!(
-                "route change notified (gen={generation}): rebinding UDP flows and cleared DNS cache"
-            ),
-        );
+        mgr.events
+            .push_client("info", "tunnel", "route change notified");
     }
 }
 
@@ -592,14 +602,21 @@ pub fn clear_engine_cache() {
         });
     }
     mgr.events
-        .push("info", "cache", "cleared adaptive TLS and DNS caches");
+        .push_client("info", "cache", "cleared adaptive TLS and DNS caches");
+}
+
+pub fn console_text() -> String {
+    manager()
+        .map(|mgr| mgr.events.console_text())
+        .unwrap_or_default()
 }
 
 pub fn snapshot_json() -> String {
     let Ok(mgr) = manager() else {
         return r#"{"running":false}"#.to_string();
     };
-    let events = mgr.events.snapshot();
+    // The Console sheet renders this event array; keep its wire shape but not raw telemetry.
+    let events = mgr.events.client_snapshot();
     let snapshot = {
         let guard = mgr.active.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tunnel) = guard.as_ref() {
@@ -623,22 +640,41 @@ pub fn snapshot_json() -> String {
     serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string())
 }
 
+#[cfg(test)]
+#[test]
+fn console_does_not_expose_generic_snapshot_events() {
+    let ring = &manager().unwrap().events;
+    ring.push_client("error", "tunnel", "ios test: engine initialization failed");
+    ring.push("info", "tunnel", "connected to ios-private.example");
+    let snapshot: serde_json::Value = serde_json::from_str(&snapshot_json()).unwrap();
+    let events = snapshot["events"].as_array().unwrap();
+    assert!(events
+        .iter()
+        .any(|event| event["message"] == "ios test: engine initialization failed"));
+    assert!(!events
+        .iter()
+        .any(|event| event.to_string().contains("ios-private.example")));
+    let export = console_text();
+    assert!(export.contains("ios test: engine initialization failed"));
+    assert!(!export.contains("ios-private.example"));
+}
+
 pub fn run_doctor_json(config_json: &str) -> String {
     let cfg = IosConfig::from_json_str(config_json).unwrap_or_default();
     let Ok(mgr) = manager() else {
         return r#"{"ok":false,"checks":[]}"#.to_string();
     };
     mgr.events
-        .push("info", "doctor", "running live connectivity diagnostics");
+        .push_client("info", "doctor", "running live connectivity diagnostics");
     let report = mgr.runtime.block_on(run_doctor(&cfg));
-    let passed = report.checks.iter().filter(|c| c.passed).count();
-    mgr.events.push(
+    mgr.events.push_client(
         if report.ok { "info" } else { "warn" },
         "doctor",
-        format!(
-            "diagnostics finished ({passed}/{} passed)",
-            report.checks.len()
-        ),
+        if report.ok {
+            "diagnostics passed"
+        } else {
+            "diagnostics reported an issue"
+        },
     );
     serde_json::to_string(&report).unwrap_or_else(|_| r#"{"ok":false,"checks":[]}"#.to_string())
 }
@@ -652,22 +688,16 @@ pub fn run_auto_probe_json(config_json: &str) -> String {
     let mut runtime_cfg = cfg.into_runtime_config();
     runtime_cfg.disable_system_dns_fallback = true;
     mgr.events
-        .push("info", "probe", "running 5-second ISP auto-probe");
+        .push_client("info", "probe", "running ISP auto-probe");
     let report = mgr.runtime.block_on(run_auto_probe(&runtime_cfg));
-    let reachable = report.hosts.iter().filter(|h| h.reachable).count();
-    let stage_note = match (report.winning_stage, report.stage_label.as_deref()) {
-        (Some(num), Some(label)) => format!(", stage S{num} ({label})"),
-        (Some(num), None) => format!(", stage S{num}"),
-        _ => String::new(),
-    };
-    mgr.events.push(
+    mgr.events.push_client(
         if report.ok { "info" } else { "warn" },
         "probe",
-        format!(
-            "auto-probe finished ({reachable}/{} reachable in {}ms{stage_note})",
-            report.hosts.len(),
-            report.elapsed_ms
-        ),
+        if report.ok {
+            "auto-probe completed"
+        } else {
+            "auto-probe did not find a usable strategy"
+        },
     );
     serde_json::to_string(&report).unwrap_or_else(|_| FALLBACK_JSON.to_string())
 }

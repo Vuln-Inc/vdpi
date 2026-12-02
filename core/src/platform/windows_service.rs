@@ -552,6 +552,14 @@ fn should_block_uac_elevation(
 /// Relaunches the current `vdpi.exe` with explicit CLI arguments under UAC elevation (`runas`)
 /// and waits for the elevated process to finish.
 pub fn relaunch_elevated_and_wait(args: &[String]) -> Result<()> {
+    relaunch_elevated_and_wait_impl(args, false)
+}
+
+pub(crate) fn relaunch_elevated_and_require_success(args: &[String]) -> Result<()> {
+    relaunch_elevated_and_wait_impl(args, true)
+}
+
+fn relaunch_elevated_and_wait_impl(args: &[String], require_success: bool) -> Result<()> {
     let process_args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
@@ -654,6 +662,9 @@ pub fn relaunch_elevated_and_wait(args: &[String]) -> Result<()> {
         bail!("GetExitCodeProcess for elevated vdpi command failed with Win32 error {err}");
     }
 
+    if require_success && exit_code != 0 {
+        bail!("elevated vdpi cleanup failed (exit code {exit_code})");
+    }
     classify_elevated_child_exit(exit_code)
 }
 
@@ -1037,21 +1048,23 @@ impl TunSupervisor {
                 }
                 self.sync_runtime_state(slot);
             }
-            Err(err) => match classify_tun_start_error_log(&mut self.offline_standby_logged, &err) {
-                TunStartErrorLogAction::LogOfflineStandby => {
-                    warn!(
-                        error = %err,
-                        "no active physical network uplink; holding Windows TUN in standby and polling for connectivity"
-                    );
+            Err(err) => {
+                match classify_tun_start_error_log(&mut self.offline_standby_logged, &err) {
+                    TunStartErrorLogAction::LogOfflineStandby => {
+                        warn!(
+                            error = %err,
+                            "no active physical network uplink; holding Windows TUN in standby and polling for connectivity"
+                        );
+                    }
+                    TunStartErrorLogAction::SuppressOfflineStandby => {}
+                    TunStartErrorLogAction::LogRetryableError => {
+                        warn!(
+                            error = %err,
+                            "failed to start or resume Windows TUN session; will retry"
+                        );
+                    }
                 }
-                TunStartErrorLogAction::SuppressOfflineStandby => {}
-                TunStartErrorLogAction::LogRetryableError => {
-                    warn!(
-                        error = %err,
-                        "failed to start or resume Windows TUN session; will retry"
-                    );
-                }
-            },
+            }
         }
     }
 
@@ -1260,9 +1273,9 @@ async fn run_packet_service_runtime(
     let lan_proxy_task = if cfg.lan_share {
         let mut lan_cfg = cfg.clone();
         lan_cfg.addr = std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
-        match EngineContext::new(lan_cfg).and_then(|lan_ctx| {
-            bind_listeners(&lan_ctx).map(|bound| (lan_ctx, bound))
-        }) {
+        match EngineContext::new(lan_cfg)
+            .and_then(|lan_ctx| bind_listeners(&lan_ctx).map(|bound| (lan_ctx, bound)))
+        {
             Ok((lan_ctx, bound_lan)) => Some(tokio::spawn(serve_until_shutdown(
                 bound_lan,
                 lan_ctx,
@@ -1315,7 +1328,8 @@ async fn run_packet_service_runtime(
     let (packet_done_tx, mut packet_done_rx) = watch::channel(false);
     let engine_shutdown_rx = shutdown_rx.clone();
     let mut packet_task = tokio::spawn(async move {
-        let res = vdpi_packet::run_packet_engine(packet_cfg, packet_stats, engine_shutdown_rx).await;
+        let res =
+            vdpi_packet::run_packet_engine(packet_cfg, packet_stats, engine_shutdown_rx).await;
         let _ = packet_done_tx.send(true);
         res
     });
@@ -1918,9 +1932,7 @@ async fn run_proxy_service_runtime(
                 }
                 GuardAction::ResumeTun => {
                     last_warned_provider = None;
-                    info!(
-                        "full-tunnel VPN cleared after cooldown; restoring Windows system proxy"
-                    );
+                    info!("full-tunnel VPN cleared after cooldown; restoring Windows system proxy");
                     watchdog_ctx.dns.clear_cache().await;
                     if *watchdog_shutdown.borrow() {
                         break;
@@ -2043,10 +2055,7 @@ async fn run_proxy_service_runtime(
             .await;
         }
     } else {
-        info!(
-            ?reason,
-            "preserving Windows proxy settings across upgrade"
-        );
+        info!(?reason, "preserving Windows proxy settings across upgrade");
     }
 
     report_pending_status(handle, SERVICE_STOP_PENDING);
@@ -2495,6 +2504,104 @@ pub(crate) fn install_or_update_windows_service_with_start(
         wait_for_service_running(svc.0, SERVICE_START_RUNNING_TIMEOUT)?;
     }
     Ok(())
+}
+
+fn setup_owns_service_command(command: Option<&str>, bin: &std::path::Path) -> bool {
+    let command = command.unwrap_or_default();
+    [false, true].into_iter().any(|debug| {
+        let cfg = RuntimeConfig {
+            debug,
+            ..RuntimeConfig::default()
+        };
+        command.eq_ignore_ascii_case(&crate::service::build_windows_service_bin_path(bin, &cfg))
+    })
+}
+
+/// True only for vdpi's normal system service, not another service with the same name.
+/// When removing it, verify ownership on the same handle used to stop and delete it.
+pub(crate) fn setup_managed_service(remove: bool) -> Result<bool> {
+    let scm = open_scm(SC_MANAGER_CONNECT)?;
+    let name = to_wide_null(SERVICE_NAME);
+    let access = SERVICE_QUERY_CONFIG
+        | if remove {
+            SERVICE_QUERY_STATUS | SERVICE_STOP | DELETE
+        } else {
+            0
+        };
+    // SAFETY: the SCM handle and NUL-terminated service name remain valid during the call.
+    let service = unsafe { OpenServiceW(scm.0, name.as_ptr(), access) };
+    if service.is_null() {
+        // SAFETY: GetLastError retrieves the error from the preceding OpenServiceW call.
+        let error = unsafe { GetLastError() };
+        if error == ERROR_SERVICE_DOES_NOT_EXIST {
+            return Ok(false);
+        }
+        bail!("Could not inspect the vdpi service (Windows error {error}).");
+    }
+    let service = ScmHandle(service);
+    let (_, command) =
+        query_service_config(service.0).context("Could not verify vdpi service ownership.")?;
+    if !setup_owns_service_command(
+        command.as_deref(),
+        &crate::service::installed_binary_path()?,
+    ) {
+        bail!("The Windows service named vdpi was not installed at vdpi's managed path. It was left alone.");
+    }
+    if !remove {
+        return Ok(true);
+    }
+    stop_service_handle(service.0)?;
+    let (_, current) =
+        query_service_config(service.0).context("Could not recheck vdpi service ownership.")?;
+    if current != command {
+        bail!("The vdpi service configuration changed during cleanup. It was not deleted.");
+    }
+    // SAFETY: this verified service handle has DELETE access and has stopped.
+    if unsafe { DeleteService(service.0) } == 0 {
+        // SAFETY: GetLastError retrieves the error from the preceding DeleteService call.
+        let error = unsafe { GetLastError() };
+        if error != ERROR_SERVICE_MARKED_FOR_DELETE {
+            bail!("Could not delete the vdpi service (Windows error {error}).");
+        }
+    }
+    drop(service);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        // SAFETY: the same valid SCM handle and service name are used for a read-only check.
+        let service = unsafe { OpenServiceW(scm.0, name.as_ptr(), SERVICE_QUERY_STATUS) };
+        if !service.is_null() {
+            drop(ScmHandle(service));
+            bail!("A vdpi service remains registered. It was left alone.");
+        }
+        // SAFETY: GetLastError retrieves the error from the preceding OpenServiceW call.
+        match unsafe { GetLastError() } {
+            ERROR_SERVICE_DOES_NOT_EXIST => return Ok(true),
+            ERROR_SERVICE_MARKED_FOR_DELETE if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            ERROR_SERVICE_MARKED_FOR_DELETE => bail!("Windows still has the vdpi service marked for deletion. Close Services or restart, then retry Setup uninstall."),
+            error => bail!("Could not verify vdpi service removal (Windows error {error})."),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn setup_cleanup_only_accepts_the_managed_service_command() {
+    let executable = std::path::Path::new(r"C:\Program Files\vdpi\bin\vdpi.exe");
+    let valid = r#""C:\program files\vdpi\bin\vdpi.exe" --service"#;
+    assert!(setup_owns_service_command(Some(valid), executable));
+    assert!(setup_owns_service_command(
+        Some(&format!("{valid} --debug")),
+        executable
+    ));
+    assert!(!setup_owns_service_command(
+        Some(&format!("{valid} --other")),
+        executable
+    ));
+    assert!(!setup_owns_service_command(
+        Some(r#""C:\other\vdpi.exe" --service"#),
+        executable
+    ));
+    assert!(!setup_owns_service_command(None, executable));
 }
 
 /// Stops and removes the `vdpi` Windows service. Returns `Ok(true)` if a service was removed.
@@ -2977,7 +3084,10 @@ mod tests {
             stop_reason_for_control(SERVICE_CONTROL_UPGRADE_STOP),
             StopReason::Upgrade
         );
-        assert_eq!(stop_reason_for_control(SERVICE_CONTROL_STOP), StopReason::Stop);
+        assert_eq!(
+            stop_reason_for_control(SERVICE_CONTROL_STOP),
+            StopReason::Stop
+        );
 
         assert_eq!(
             reconcile_event_for_session_change(WTS_CONSOLE_CONNECT),
@@ -3149,32 +3259,22 @@ mod tests {
         // Stopped TUN slot must not mutate DNS filtering or flush OS cache.
         let flushes = Arc::new(AtomicU32::new(0));
         let flushes_clone = Arc::clone(&flushes);
-        let changed = sync_tun_dns_ipv4_only_if_changed(
-            &ctx.dns,
-            false,
-            false,
-            true,
-            move || async move {
+        let changed =
+            sync_tun_dns_ipv4_only_if_changed(&ctx.dns, false, false, true, move || async move {
                 flushes_clone.fetch_add(1, Ordering::SeqCst);
-            },
-        )
-        .await;
+            })
+            .await;
         assert!(!changed);
         assert!(ctx.dns.is_ipv4_only());
         assert_eq!(flushes.load(Ordering::SeqCst), 0);
 
         // No-op when effective ipv4_only matches current state (true -> true).
         let flushes_clone = Arc::clone(&flushes);
-        let changed = sync_tun_dns_ipv4_only_if_changed(
-            &ctx.dns,
-            true,
-            false,
-            false,
-            move || async move {
+        let changed =
+            sync_tun_dns_ipv4_only_if_changed(&ctx.dns, true, false, false, move || async move {
                 flushes_clone.fetch_add(1, Ordering::SeqCst);
-            },
-        )
-        .await;
+            })
+            .await;
         assert!(!changed);
         assert!(ctx.dns.is_ipv4_only());
         assert_eq!(flushes.load(Ordering::SeqCst), 0);
@@ -3185,17 +3285,12 @@ mod tests {
         let ipv4_only_seen_at_flush = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let ipv4_only_seen_clone = Arc::clone(&ipv4_only_seen_at_flush);
         let dns_ref = &ctx.dns;
-        let changed = sync_tun_dns_ipv4_only_if_changed(
-            dns_ref,
-            true,
-            false,
-            true,
-            move || async move {
+        let changed =
+            sync_tun_dns_ipv4_only_if_changed(dns_ref, true, false, true, move || async move {
                 ipv4_only_seen_clone.store(dns_ref.is_ipv4_only(), Ordering::SeqCst);
                 flushes_clone.fetch_add(1, Ordering::SeqCst);
-            },
-        )
-        .await;
+            })
+            .await;
         assert!(changed);
         assert!(!ctx.dns.is_ipv4_only());
         assert!(!ipv4_only_seen_at_flush.load(Ordering::SeqCst));
@@ -3203,16 +3298,11 @@ mod tests {
 
         // Repeated route notification with the same IPv6 state must not re-flush.
         let flushes_clone = Arc::clone(&flushes);
-        let changed = sync_tun_dns_ipv4_only_if_changed(
-            &ctx.dns,
-            true,
-            false,
-            true,
-            move || async move {
+        let changed =
+            sync_tun_dns_ipv4_only_if_changed(&ctx.dns, true, false, true, move || async move {
                 flushes_clone.fetch_add(1, Ordering::SeqCst);
-            },
-        )
-        .await;
+            })
+            .await;
         assert!(!changed);
         assert!(!ctx.dns.is_ipv4_only());
         assert_eq!(flushes.load(Ordering::SeqCst), 1);
@@ -3223,17 +3313,12 @@ mod tests {
         let ipv4_only_seen_at_flush = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ipv4_only_seen_clone = Arc::clone(&ipv4_only_seen_at_flush);
         let dns_ref = &ctx.dns;
-        let changed = sync_tun_dns_ipv4_only_if_changed(
-            dns_ref,
-            true,
-            false,
-            false,
-            move || async move {
+        let changed =
+            sync_tun_dns_ipv4_only_if_changed(dns_ref, true, false, false, move || async move {
                 ipv4_only_seen_clone.store(dns_ref.is_ipv4_only(), Ordering::SeqCst);
                 flushes_clone.fetch_add(1, Ordering::SeqCst);
-            },
-        )
-        .await;
+            })
+            .await;
         assert!(changed);
         assert!(ctx.dns.is_ipv4_only());
         assert!(ipv4_only_seen_at_flush.load(Ordering::SeqCst));
@@ -3241,16 +3326,11 @@ mod tests {
 
         // Explicit --ipv4-only stays true even when IPv6 TUN is active; no flush.
         let flushes_clone = Arc::clone(&flushes);
-        let changed = sync_tun_dns_ipv4_only_if_changed(
-            &ctx.dns,
-            true,
-            true,
-            true,
-            move || async move {
+        let changed =
+            sync_tun_dns_ipv4_only_if_changed(&ctx.dns, true, true, true, move || async move {
                 flushes_clone.fetch_add(1, Ordering::SeqCst);
-            },
-        )
-        .await;
+            })
+            .await;
         assert!(!changed);
         assert!(ctx.dns.is_ipv4_only());
         assert_eq!(flushes.load(Ordering::SeqCst), 2);
@@ -3299,7 +3379,10 @@ mod tests {
                 .is_some_and(|n| n.eq_ignore_ascii_case("System32")),
             "expected System32 directory, got {dir:?}"
         );
-        assert!(dir.is_dir(), "resolved System32 directory must exist: {dir:?}");
+        assert!(
+            dir.is_dir(),
+            "resolved System32 directory must exist: {dir:?}"
+        );
         assert_ne!(
             dir,
             crate::update::strip_windows_verbatim_prefix(&std::env::temp_dir()),

@@ -1,0 +1,42 @@
+.console-view__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.console-view__filter {
+  width: min(100%, 240px);
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-control, var(--border, GrayText));
+  border-radius: 6px;
+  background: var(--surface, Canvas);
+  color: var(--text, CanvasText);
+  font: inherit;
+}
+
+.console-view__feedback {
+  min-height: 1em;
+  font-size: 12px;
+}
+
+.console-view__stream {
+  min-height: 160px;
+  height: min(56vh, 520px);
+  box-sizing: border-box;
+  overflow: auto;
+  overflow-anchor: none;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border-subtle, var(--border, GrayText));
+  border-radius: 8px;
+  background: var(--surface, Canvas);
+  color: var(--text, CanvasText);
+  font: 12px/1.55 var(--font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  cursor: text;
+}

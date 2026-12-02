@@ -1,0 +1,18 @@
+{
+  "bundle": {
+    "useLocalToolsDir": true,
+    "createUpdaterArtifacts": false,
+    "resources": {
+      "target/windows-installer/vdpi.exe": "vdpi.exe"
+    },
+    "windows": {
+      "allowDowngrades": false,
+      "bundleVCRuntime": false,
+      "webviewInstallMode": { "type": "skip" },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "installer/hooks.nsh"
+      }
+    }
+  }
+}

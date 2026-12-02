@@ -3,6 +3,7 @@ package com.vulninc.vdpi.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.PersistableBundle
 import android.content.Intent
 import android.os.Build
 import androidx.compose.foundation.Canvas
@@ -45,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -80,6 +82,7 @@ import com.vulninc.vdpi.engine.AutoProbeReport
 import com.vulninc.vdpi.engine.DoctorCheck
 import com.vulninc.vdpi.engine.DoctorReport
 import com.vulninc.vdpi.engine.EngineEvent
+import com.vulninc.vdpi.engine.NativeEngine
 import com.vulninc.vdpi.ui.DoctorUiState
 import com.vulninc.vdpi.ui.components.HairlineRule
 import com.vulninc.vdpi.ui.components.InsetGroupedCard
@@ -93,7 +96,10 @@ import com.vulninc.vdpi.ui.theme.GeistSans
 import com.vulninc.vdpi.ui.theme.VdpiTextStyles
 import com.vulninc.vdpi.ui.theme.VdpiThemeTokens
 import com.vulninc.vdpi.util.formatEventTime
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private val DarkLogWellBackground = Color(0xFF0D0D0F)
@@ -979,6 +985,9 @@ internal fun EngineLogSheetContent(
     val listState = rememberLazyListState()
     var copiedFeedback by remember { mutableStateOf(false) }
     var copyTick by remember { mutableIntStateOf(0) }
+    var copying by remember { mutableStateOf(false) }
+    var copyFailed by remember { mutableStateOf(false) }
+    val copyScope = rememberCoroutineScope()
 
     LaunchedEffect(copyTick) {
         if (copyTick > 0) {
@@ -1060,17 +1069,34 @@ internal fun EngineLogSheetContent(
         ) {
             SheetHeaderBar(
                 title = strings.logsTitle,
-                leadingLabel = if (copiedFeedback) strings.actionCopied else strings.actionCopy,
-                leadingEnabled = events.isNotEmpty(),
+                leadingLabel = if (copiedFeedback) strings.actionCopied else strings.logsCopyFull,
+                leadingEnabled = !copying,
                 onLeadingClick = {
-                    copyEngineLogsToClipboard(context, events, strings.logsClipboardLabel)
-                    copiedFeedback = true
-                    copyTick++
+                    copying = true
+                    copyFailed = false
+                    copyScope.launch {
+                        try {
+                            val text = withContext(Dispatchers.IO) {
+                                runCatching { NativeEngine.consoleText() }.getOrDefault("")
+                            }
+                            copiedFeedback = text.isNotEmpty() && runCatching {
+                                copyEngineLogsToClipboard(context, text, strings.logsClipboardLabel)
+                            }.getOrDefault(false)
+                            copyFailed = !copiedFeedback
+                            if (copiedFeedback) copyTick++
+                        } finally {
+                            copying = false
+                        }
+                    }
                 },
                 onDismiss = onDismiss,
             )
 
             Spacer(Modifier.height(if (isLandscape) 8.dp else 12.dp))
+            if (copyFailed) {
+                Text(strings.logsCopyUnavailable, color = palette.inkSecondary)
+                Spacer(Modifier.height(8.dp))
+            }
 
             Box(
                 modifier = Modifier
@@ -1179,17 +1205,12 @@ private fun formatLogLevelTag(level: String): String = when (level.lowercase(Loc
     else -> "[INFO]"
 }
 
-private fun formatEngineLogDump(events: List<EngineEvent>): String =
-    events.joinToString("\n") { ev ->
-        val level = formatLogLevelTag(ev.level)
-        "${formatEventTime(ev.tsMs)} $level [${ev.tag}] ${ev.message}"
+private fun copyEngineLogsToClipboard(context: Context, text: String, label: String): Boolean {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+    val clip = ClipData.newPlainText(label, text)
+    clip.description.extras = PersistableBundle().apply {
+        putBoolean("android.content.extra.IS_SENSITIVE", true)
     }
-
-private fun copyEngineLogsToClipboard(
-    context: Context,
-    events: List<EngineEvent>,
-    label: String,
-) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    cm?.setPrimaryClip(ClipData.newPlainText(label, formatEngineLogDump(events)))
+    cm.setPrimaryClip(clip)
+    return true
 }

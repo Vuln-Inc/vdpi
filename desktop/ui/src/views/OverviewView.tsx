@@ -41,6 +41,7 @@ export interface OverviewViewProps {
   onDismissUpgrade?: (key: string) => void;
   onToggleProtection: (connect?: boolean) => void | Promise<void>;
   onSwitchEngine: (engine: EngineMode) => void | Promise<void>;
+  offerWinDivertRemovalOnSwitch?: boolean;
   onInstallService?: (engine?: EngineMode) => void | Promise<void>;
   onStartTemporarySession?: (engine?: EngineMode) => void | Promise<void>;
   onStopTemporarySession?: () => void | Promise<void>;
@@ -114,6 +115,7 @@ export function OverviewView({
   onDismissUpgrade,
   onToggleProtection,
   onSwitchEngine,
+  offerWinDivertRemovalOnSwitch,
   onInstallService,
   onStartTemporarySession,
   onStopTemporarySession,
@@ -678,8 +680,8 @@ export function OverviewView({
   const handleEngineChange = (next: EngineMode) => {
     if (isEngineEffective(next) || isAnyBusy) return;
     if (next === "tun" && tunSwitchBlockedByWintun) return;
-    if (next === "packet") {
-      // Packet Mode always routes directly to App's mandatory PacketModeWarningModal.
+    if (next === "packet" || offerWinDivertRemovalOnSwitch) {
+      // App owns the confirmations for entering Packet Mode or leaving it with WinDivert installed.
       void onSwitchEngine(next);
       return;
     }

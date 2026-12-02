@@ -2,9 +2,8 @@
 //!
 //! - **Windows**: Dynamically loads the official signed `WinDivert` v2.2.2 driver
 //!   fetched on demand over HTTPS and verified against pinned SHA-256 digests
-//!   (never bundled in default `vdpi` releases). Cleanly stops and deletes the
-//!   `WinDivert` SCM service when paused, stopped, switched back to TUN/Proxy,
-//!   or uninstalled.
+//!   (never bundled in default `vdpi` releases). Removes only stopped, verified
+//!   vdpi WinDivert registrations; never forces the shared driver to stop.
 //! - **Linux**: Uses native kernel `NFQUEUE` via pure-Rust netlink (`AF_NETLINK` /
 //!   `NETLINK_NETFILTER`) plus `IPPROTO_RAW` (`IP_HDRINCL`, `SO_MARK`) injection
 //!   and scoped `nft`/`iptables` rules with guaranteed RAII teardown.
@@ -190,7 +189,7 @@ where
     driver::ensure_driver_installed(dir_override, on_progress).await
 }
 
-/// Cleanly stops and unloads the active packet driver/rules without deleting cached driver files.
+/// Cleans up an owned packet driver registration or packet rules without deleting cached files.
 pub fn stop_packet_driver_service() -> Result<()> {
     #[cfg(windows)]
     {
@@ -206,8 +205,9 @@ pub fn stop_packet_driver_service() -> Result<()> {
     }
 }
 
-/// Stops/unloads the packet driver and removes any downloaded driver files or kernel rules.
+/// Removes owned packet driver files and registration, or the platform's packet rules.
 pub fn remove_packet_driver(dir_override: Option<&std::path::Path>) -> Result<()> {
+    #[cfg(target_os = "linux")]
     let _ = stop_packet_driver_service();
     driver::remove_driver_files(dir_override)
 }

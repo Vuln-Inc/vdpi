@@ -20,6 +20,13 @@ use crate::models::{AppUpdateProgressDto, AppUpdateStageDto};
 use crate::{tray, APP_UPDATE_PROGRESS_EVENT};
 
 pub const WINDOWS_DESKTOP_ASSET: &str = "vdpi-desktop-windows-x86_64-portable.zip";
+#[cfg(target_os = "windows")]
+const WINDOWS_SETUP_ASSET: &str = "vdpi-desktop-windows-x86_64-setup.exe";
+#[cfg(target_os = "windows")]
+const WINDOWS_SETUP_UNINSTALL_KEY: &str =
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\vdpi Desktop";
+#[cfg(target_os = "windows")]
+const WINDOWS_SETUP_STAGE_PREFIX: &str = "vdpi-setup-update-";
 pub const MACOS_DESKTOP_ASSET: &str = "vdpi-desktop-macos-universal.dmg";
 pub const LINUX_APPIMAGE_ASSET: &str = "vdpi-desktop-linux-x86_64.AppImage";
 pub const LINUX_DEB_ASSET: &str = "vdpi-desktop-linux-x86_64.deb";
@@ -58,6 +65,10 @@ const LINUX_APPIMAGE_REMOVED_ENV_VARS: &[&str] = &[
 /// Concrete installation layout detected for the running Desktop GUI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesktopInstallKind {
+    #[cfg(target_os = "windows")]
+    WindowsSetup {
+        exe_dir: PathBuf,
+    },
     WindowsPortable {
         exe_path: PathBuf,
         exe_dir: PathBuf,
@@ -93,6 +104,9 @@ pub enum SelfUpdateSupport {
 /// Outcome returned by [`perform_app_self_update`] to the Tauri command layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppUpdateOutcome {
+    /// Verified Windows Setup was started; the application must exit before it can install.
+    #[cfg(target_os = "windows")]
+    WindowsSetupStarted { latest_version: String },
     /// Update was verified, installed, and the replacement process was spawned.
     InstalledAndRelaunched { latest_version: String },
     /// Running version is already equal to or newer than the latest release.
@@ -147,10 +161,13 @@ where
 /// backup binaries/bundles left behind by a prior in-place update.
 pub fn handle_startup_wait_pid_and_cleanup() {
     let current_pid = std::process::id();
-    if let Some(wait_pid) = parse_wait_pid_from_args(std::env::args_os().skip(1), current_pid) {
+    let wait_pid = parse_wait_pid_from_args(std::env::args_os().skip(1), current_pid);
+    if let Some(wait_pid) = wait_pid {
         wait_for_pid_exit(wait_pid, WAIT_PID_TIMEOUT);
     }
-    cleanup_stale_old_app_artifacts();
+    cleanup_stale_old_app_artifacts(wait_pid);
+    #[cfg(target_os = "windows")]
+    cleanup_stale_windows_setup_downloads();
 }
 
 #[cfg(target_os = "windows")]
@@ -219,12 +236,19 @@ fn wait_for_pid_exit(pid: u32, timeout: Duration) {
 fn wait_for_pid_exit(_pid: u32, _timeout: Duration) {}
 
 #[cfg(any(target_os = "windows", test))]
-fn is_stale_windows_desktop_old_file(name: &str) -> bool {
+fn is_stale_windows_desktop_old_file(name: &str, previous_pid: u32) -> bool {
     let lower = name.to_ascii_lowercase();
-    (lower.starts_with("vdpi-desktop.old.") && lower.ends_with(".exe"))
-        || (lower.starts_with("vdpi.old.") && lower.ends_with(".exe"))
-        || (lower.starts_with("wintun.old.") && lower.ends_with(".dll"))
-        || (lower.starts_with("wintun-license.old.") && lower.ends_with(".txt"))
+    let Some(id) = lower
+        .strip_prefix("vdpi-desktop.old.")
+        .and_then(|s| s.strip_suffix(".exe"))
+    else {
+        return false;
+    };
+    let mut parts = id.split('-');
+    parts.next().and_then(|pid| pid.parse::<u32>().ok()) == Some(previous_pid)
+        && parts.next().is_some_and(|n| n.parse::<u128>().is_ok())
+        && parts.next().is_some_and(|n| n.parse::<u32>().is_ok())
+        && parts.next().is_none()
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -239,9 +263,13 @@ fn is_stale_linux_appimage_temp_file(name: &str) -> bool {
 
 /// Best-effort cleanup of stale backup binaries/bundles left by a previous
 /// in-place desktop update.
-pub fn cleanup_stale_old_app_artifacts() {
+fn cleanup_stale_old_app_artifacts(_previous_pid: Option<u32>) {
     #[cfg(target_os = "windows")]
     {
+        // Plain startup must not delete backups left for recovery after a failed swap.
+        let Some(previous_pid) = _previous_pid else {
+            return;
+        };
         let Ok(exe_raw) = std::env::current_exe() else {
             return;
         };
@@ -259,7 +287,7 @@ pub fn cleanup_stale_old_app_artifacts() {
             let Some(name_str) = name.to_str() else {
                 continue;
             };
-            if is_stale_windows_desktop_old_file(name_str) {
+            if is_stale_windows_desktop_old_file(name_str, previous_pid) {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -440,6 +468,55 @@ fn detect_linux_install_kind_with(
     }
 }
 
+#[cfg(target_os = "windows")]
+fn detect_windows_install_kind_with(
+    exe_path: &Path,
+    install_location: Option<&str>,
+) -> SelfUpdateSupport {
+    let Some(exe_dir) = exe_path.parent().map(Path::to_path_buf) else {
+        return SelfUpdateSupport::Unsupported {
+            reason: "Could not determine the vdpi Desktop installation directory.".to_string(),
+        };
+    };
+    let registered_here = install_location.is_some_and(|value| {
+        let dir = Path::new(value.trim_matches('"'));
+        // NSIS stores a quoted path. Compare it against the running directory
+        // without following any paths read from HKCU. The local uninstaller
+        // below also covers installations reached through directory aliases.
+        dir.components().count() == exe_dir.components().count()
+            && dir
+                .components()
+                .zip(exe_dir.components())
+                .all(|(registered, running)| {
+                    registered
+                        .as_os_str()
+                        .eq_ignore_ascii_case(running.as_os_str())
+                })
+    });
+    let has_uninstaller = !matches!(
+        fs::symlink_metadata(exe_dir.join("uninstall.exe")),
+        Err(err) if err.kind() == io::ErrorKind::NotFound
+    );
+    if registered_here {
+        return SelfUpdateSupport::Supported {
+            kind: DesktopInstallKind::WindowsSetup { exe_dir },
+            asset_name: WINDOWS_SETUP_ASSET,
+        };
+    }
+    if has_uninstaller {
+        return SelfUpdateSupport::Unsupported {
+            reason: "Windows Setup registration does not match this copy. Run Windows Setup to repair the installation before updating in the app.".to_string(),
+        };
+    }
+    SelfUpdateSupport::Supported {
+        kind: DesktopInstallKind::WindowsPortable {
+            exe_path: exe_path.to_path_buf(),
+            exe_dir,
+        },
+        asset_name: WINDOWS_DESKTOP_ASSET,
+    }
+}
+
 /// Detects whether the currently running Desktop GUI supports in-place
 /// SHA-256-verified self-updates and resolves its target release asset.
 pub fn detect_self_update_support() -> SelfUpdateSupport {
@@ -461,15 +538,24 @@ pub fn detect_self_update_support() -> SelfUpdateSupport {
         let exe_path = fs::canonicalize(&exe_raw)
             .map(|p| strip_windows_verbatim_prefix(&p))
             .unwrap_or_else(|_| strip_windows_verbatim_prefix(&exe_raw));
-        let Some(exe_dir) = exe_path.parent().map(Path::to_path_buf) else {
+        let install_location = vdpi::platform::windows::query_reg_sz_native(
+            WINDOWS_SETUP_UNINSTALL_KEY,
+            "InstallLocation",
+        );
+        let support = detect_windows_install_kind_with(&exe_path, install_location.as_deref());
+        if matches!(
+            support,
+            SelfUpdateSupport::Supported {
+                kind: DesktopInstallKind::WindowsSetup { .. },
+                ..
+            }
+        ) && vdpi::platform::windows_service::is_elevated()
+        {
             return SelfUpdateSupport::Unsupported {
-                reason: "Could not determine the vdpi Desktop installation directory.".to_string(),
+                reason: "Open vdpi Desktop normally, without administrator privileges, to update this per-user installation.".to_string(),
             };
-        };
-        SelfUpdateSupport::Supported {
-            kind: DesktopInstallKind::WindowsPortable { exe_path, exe_dir },
-            asset_name: WINDOWS_DESKTOP_ASSET,
         }
+        support
     }
 
     #[cfg(target_os = "macos")]
@@ -583,13 +669,18 @@ struct StagingDir {
 impl StagingDir {
     #[cfg_attr(not(unix), allow(unused_variables))]
     fn new_in(base: &Path, unix_mode: u32) -> Result<Self> {
+        Self::new_with_prefix(base, unix_mode, "vdpi-desktop-update-")
+    }
+
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn new_with_prefix(base: &Path, unix_mode: u32, prefix: &str) -> Result<Self> {
         let pid = std::process::id();
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
 
         for attempt in 0u32..32 {
-            let candidate = base.join(format!("vdpi-desktop-update-{pid}-{nanos}-{attempt}"));
+            let candidate = base.join(format!("{prefix}{pid}-{nanos}-{attempt}"));
             #[cfg(unix)]
             let create_res = {
                 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -629,16 +720,28 @@ impl StagingDir {
     fn path(&self) -> &Path {
         &self.path
     }
+
+    #[cfg(target_os = "windows")]
+    fn keep(mut self) {
+        self.path.clear();
+    }
 }
 
 impl Drop for StagingDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        if !self.path.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&self.path);
+        }
     }
 }
 
 fn create_staging_dir_for_kind(kind: &DesktopInstallKind) -> Result<StagingDir> {
     match kind {
+        #[cfg(target_os = "windows")]
+        DesktopInstallKind::WindowsSetup { .. } => {
+            let base = fs::canonicalize(std::env::temp_dir())?;
+            StagingDir::new_with_prefix(&base, 0o700, WINDOWS_SETUP_STAGE_PREFIX)
+        }
         DesktopInstallKind::LinuxDeb { .. } => {
             let base = if Path::new("/tmp").is_dir() {
                 PathBuf::from("/tmp")
@@ -672,6 +775,131 @@ fn create_staging_dir_for_kind(kind: &DesktopInstallKind) -> Result<StagingDir> 
     }
 }
 
+#[cfg(target_os = "windows")]
+fn cleanup_stale_windows_setup_downloads() {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    if vdpi::platform::windows_service::is_elevated() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(suffix) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(WINDOWS_SETUP_STAGE_PREFIX))
+        else {
+            continue;
+        };
+        let mut parts = suffix.split('-');
+        if parts.next().and_then(|s| s.parse::<u32>().ok()).is_none()
+            || parts.next().and_then(|s| s.parse::<u128>().ok()).is_none()
+            || parts.next().and_then(|s| s.parse::<u32>().ok()).is_none()
+            || parts.next().is_some()
+        {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if !meta.is_dir()
+            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || meta
+                .modified()
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_none_or(|age| age < Duration::from_secs(24 * 60 * 60))
+        {
+            continue;
+        }
+        let _ = fs::remove_file(dir.join(WINDOWS_SETUP_ASSET));
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_setup_update_target(dir: &Path) -> Result<String> {
+    use std::path::{Component, Prefix};
+
+    let text = dir
+        .to_str()
+        .ok_or_else(|| anyhow!("Invalid Windows Setup install path."))?;
+    if !dir.is_absolute()
+        || !matches!(dir.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        || dir.components().any(|c| matches!(c, Component::ParentDir))
+        || text.chars().any(|c| c.is_control() || c == '"' || c == '/')
+    {
+        bail!("Invalid Windows Setup install path.");
+    }
+    Ok(format!("/D={text}"))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_setup_update_command(
+    asset: &Path,
+    dir: &Path,
+    pid: u32,
+) -> Result<std::process::Command> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let mut cmd = Command::new(strip_windows_verbatim_prefix(asset));
+    // NSIS requires an unquoted /D value as the final argument, including spaces.
+    cmd.args(["/P", "/UPDATE", "/R"])
+        .arg(format!("/VDPIPARENT={pid}"))
+        .raw_arg(windows_setup_update_target(dir)?)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(cmd)
+}
+
+#[cfg(target_os = "windows")]
+fn launch_windows_setup_update(
+    staging: StagingDir,
+    asset_path: &Path,
+    sums_text: &str,
+    exe_dir: &Path,
+) -> Result<()> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+
+    if vdpi::platform::windows_service::is_elevated() {
+        bail!("Restart vdpi Desktop without administrator privileges to run Windows Setup.");
+    }
+    let stage_path = strip_windows_verbatim_prefix(staging.path());
+    crate::actions::verify_no_symlinks_in_path(&stage_path, false).map_err(anyhow::Error::msg)?;
+    crate::actions::verify_no_symlinks_in_path(exe_dir, false).map_err(anyhow::Error::msg)?;
+    let guarded = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(asset_path)?;
+    let metadata = guarded.metadata()?;
+    if !metadata.is_file()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || metadata.len() == 0
+        || metadata.len() > MAX_DESKTOP_ASSET_BYTES
+    {
+        bail!("Windows Setup download is not a regular installer file.");
+    }
+    // Keep the guard open across the digest check and process creation.
+    vdpi::update::verify_archive_sha256(asset_path, sums_text, WINDOWS_SETUP_ASSET)?;
+    windows_setup_update_command(asset_path, exe_dir, std::process::id())?
+        .spawn()
+        .context("Failed to start verified Windows Setup")?;
+    // Setup still needs its own image. A later startup sweeps this one fixed file.
+    staging.keep();
+    Ok(())
+}
+
 fn emit_progress(
     app: &AppHandle,
     stage: AppUpdateStageDto,
@@ -679,6 +907,18 @@ fn emit_progress(
     total_bytes: Option<u64>,
     message: impl Into<String>,
 ) {
+    if stage != AppUpdateStageDto::Downloading {
+        let level = if stage == AppUpdateStageDto::Failed {
+            "warn"
+        } else {
+            "info"
+        };
+        crate::console::record(
+            level,
+            "updater",
+            format!("phase={stage:?} bytes={downloaded_bytes} total={total_bytes:?}"),
+        );
+    }
     let payload = AppUpdateProgressDto {
         stage,
         downloaded_bytes,
@@ -798,8 +1038,8 @@ fn select_windows_desktop_zip_members(listing: &str) -> Result<WindowsDesktopZip
         }
     }
 
-    let (desktop_entry, desktop_parent) = desktop_exe
-        .ok_or_else(|| anyhow!("release zip does not contain 'vdpi-desktop.exe'"))?;
+    let (desktop_entry, desktop_parent) =
+        desktop_exe.ok_or_else(|| anyhow!("release zip does not contain 'vdpi-desktop.exe'"))?;
 
     let check_companion = |slot: Option<(&str, Vec<&str>)>| -> Result<Option<String>> {
         match slot {
@@ -972,8 +1212,12 @@ fn verify_extracted_windows_regular_file(
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
     let path = extract_dir.join(member);
-    let meta = fs::symlink_metadata(&path)
-        .with_context(|| format!("extracted member '{member}' not found at {}", path.display()))?;
+    let meta = fs::symlink_metadata(&path).with_context(|| {
+        format!(
+            "extracted member '{member}' not found at {}",
+            path.display()
+        )
+    })?;
     if meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
     {
         bail!(
@@ -1010,14 +1254,42 @@ struct SwappedWindowsFile {
 }
 
 #[cfg(target_os = "windows")]
-fn rollback_swapped_windows_files(swapped: &[SwappedWindowsFile]) {
+fn rollback_swapped_windows_files(swapped: &[SwappedWindowsFile]) -> Result<()> {
+    let mut failures = Vec::new();
     for item in swapped.iter().rev() {
-        if let Some(ref backup) = item.backup {
-            let _ = fs::remove_file(&item.target);
-            let _ = rename_windows_with_retry(backup, &item.target);
+        let result = if let Some(ref backup) = item.backup {
+            // Rename replaces a regular file in one operation. If the rename fails,
+            // neither the current copy nor any remaining backup should be deleted.
+            rename_windows_with_retry(backup, &item.target)
         } else {
-            let _ = fs::remove_file(&item.target);
+            fs::remove_file(&item.target).or_else(|err| {
+                if err.kind() == io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(err)
+                }
+            })
+        };
+        if let Err(err) = result {
+            failures.push(match &item.backup {
+                Some(backup) => {
+                    format!("{} from {}: {err}", item.target.display(), backup.display())
+                }
+                None => format!("{}: {err}", item.target.display()),
+            });
         }
+    }
+    if !failures.is_empty() {
+        bail!("rollback incomplete: {}", failures.join("; "));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_swap_error(error: anyhow::Error, swapped: &[SwappedWindowsFile]) -> anyhow::Error {
+    match rollback_swapped_windows_files(swapped) {
+        Ok(()) => error,
+        Err(rollback_err) => anyhow!("{error:#}; {rollback_err}"),
     }
 }
 
@@ -1047,9 +1319,8 @@ fn commit_windows_desktop_swap(
                 for rem in plans_iter {
                     let _ = fs::remove_file(rem.staged_new);
                 }
-                rollback_swapped_windows_files(&swapped);
-                return Err(err)
-                    .with_context(|| format!("failed to inspect {}", plan.target.display()));
+                let error = anyhow!("failed to inspect {}: {err}", plan.target.display());
+                return Err(windows_swap_error(error, &swapped));
             }
         };
 
@@ -1062,8 +1333,7 @@ fn commit_windows_desktop_swap(
                         for rem in plans_iter {
                             let _ = fs::remove_file(rem.staged_new);
                         }
-                        rollback_swapped_windows_files(&swapped);
-                        return Err(err);
+                        return Err(windows_swap_error(err, &swapped));
                     }
                 };
             if let Err(err) = rename_windows_with_retry(&plan.target, &backup_path) {
@@ -1071,14 +1341,12 @@ fn commit_windows_desktop_swap(
                 for rem in plans_iter {
                     let _ = fs::remove_file(rem.staged_new);
                 }
-                rollback_swapped_windows_files(&swapped);
-                return Err(err).with_context(|| {
-                    format!(
-                        "failed to move {} to {}",
-                        plan.target.display(),
-                        backup_path.display()
-                    )
-                });
+                let error = anyhow!(
+                    "failed to move {} to {}: {err}",
+                    plan.target.display(),
+                    backup_path.display()
+                );
+                return Err(windows_swap_error(error, &swapped));
             }
             Some(backup_path)
         } else {
@@ -1086,16 +1354,19 @@ fn commit_windows_desktop_swap(
         };
 
         if let Err(err) = rename_windows_with_retry(&plan.staged_new, &plan.target) {
-            if let Some(ref backup_path) = backup {
-                let _ = rename_windows_with_retry(backup_path, &plan.target);
+            let error = anyhow!("failed to place updated {}: {err}", plan.target.display());
+            if backup.is_some() {
+                swapped.push(SwappedWindowsFile {
+                    target: plan.target,
+                    backup,
+                    is_running_desktop_exe: plan.is_running_desktop_exe,
+                });
             }
             let _ = fs::remove_file(&plan.staged_new);
             for rem in plans_iter {
                 let _ = fs::remove_file(rem.staged_new);
             }
-            rollback_swapped_windows_files(&swapped);
-            return Err(err)
-                .with_context(|| format!("failed to place updated {}", plan.target.display()));
+            return Err(windows_swap_error(error, &swapped));
         }
 
         swapped.push(SwappedWindowsFile {
@@ -1106,6 +1377,13 @@ fn commit_windows_desktop_swap(
     }
 
     Ok(swapped)
+}
+
+#[cfg(target_os = "windows")]
+fn verify_portable_wintun(path: &Path, sums_text: &str) -> Result<()> {
+    // A release may deliberately change the Wintun pin. Verify against the
+    // new release's DLL row; the replacement engine checks its own pin at load.
+    vdpi::update::verify_archive_sha256(path, sums_text, "wintun.dll")
 }
 
 #[cfg(target_os = "windows")]
@@ -1191,9 +1469,13 @@ fn install_windows_portable_update(
         PlatformInstallError::Failed(format!("Failed to verify extraction folder: {err}"))
     })?;
 
-    let extracted_desktop =
-        verify_extracted_windows_regular_file(&extract_dir, &canonical_root, &members.desktop_exe, true)
-            .map_err(|err| PlatformInstallError::Failed(err.to_string()))?;
+    let extracted_desktop = verify_extracted_windows_regular_file(
+        &extract_dir,
+        &canonical_root,
+        &members.desktop_exe,
+        true,
+    )
+    .map_err(|err| PlatformInstallError::Failed(err.to_string()))?;
     let extracted_cli = match members.cli_exe.as_deref() {
         Some(member) => Some(
             verify_extracted_windows_regular_file(&extract_dir, &canonical_root, member, true)
@@ -1206,17 +1488,8 @@ fn install_windows_portable_update(
             let path =
                 verify_extracted_windows_regular_file(&extract_dir, &canonical_root, member, true)
                     .map_err(|err| PlatformInstallError::Failed(err.to_string()))?;
-            if let Some(expected_sha) =
-                vdpi::update::parse_sha256sum_for_asset(sums_text, "wintun.dll")
-            {
-                let actual_sha = vdpi::update::sha256_file(&path)
-                    .map_err(|err| PlatformInstallError::Failed(err.to_string()))?;
-                if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
-                    return Err(PlatformInstallError::Failed(
-                        "Extracted wintun.dll failed SHA-256 verification.".to_string(),
-                    ));
-                }
-            }
+            verify_portable_wintun(&path, sums_text)
+                .map_err(|err| PlatformInstallError::Failed(err.to_string()))?;
             Some(path)
         }
         None => None,
@@ -1286,9 +1559,10 @@ fn install_windows_portable_update(
         for plan in plans {
             let _ = fs::remove_file(plan.staged_new);
         }
-        return Err(PlatformInstallError::Failed(redact_urls_in_text(
-            &format!("Failed to stage updated files in {}: {err}", exe_dir.display()),
-        )));
+        return Err(PlatformInstallError::Failed(redact_urls_in_text(&format!(
+            "Failed to stage updated files in {}: {err}",
+            exe_dir.display()
+        ))));
     }
 
     let swapped = commit_windows_desktop_swap(plans, exe_dir)
@@ -1311,10 +1585,13 @@ fn install_windows_portable_update(
         .stderr(Stdio::null())
         .spawn()
     {
-        rollback_swapped_windows_files(&swapped);
-        return Err(PlatformInstallError::Failed(format!(
-            "Updated binaries were rolled back because relaunching vdpi Desktop failed: {err}"
-        )));
+        let message = match rollback_swapped_windows_files(&swapped) {
+            Ok(()) => format!(
+                "Updated binaries were rolled back because relaunching vdpi Desktop failed: {err}"
+            ),
+            Err(rollback_err) => format!("Relaunching vdpi Desktop failed: {err}; {rollback_err}"),
+        };
+        return Err(PlatformInstallError::Failed(message));
     }
 
     // Best-effort cleanup of non-running companion backups; the running desktop
@@ -1718,8 +1995,9 @@ fn stage_linux_appimage_sibling(src: &Path, dir: &Path) -> Result<PathBuf> {
     })?;
 
     let copy_sync_res = (|| -> Result<()> {
-        io::copy(&mut src_file, &mut dst_file)
-            .with_context(|| format!("failed to write staged AppImage {}", staged_path.display()))?;
+        io::copy(&mut src_file, &mut dst_file).with_context(|| {
+            format!("failed to write staged AppImage {}", staged_path.display())
+        })?;
         dst_file
             .set_permissions(fs::Permissions::from_mode(0o755))
             .with_context(|| format!("failed to chmod 0755 {}", staged_path.display()))?;
@@ -1835,10 +2113,7 @@ fn install_linux_deb_update(
     let run_pkexec = |tool: &str, args: &[&str]| -> std::result::Result<(), PlatformInstallError> {
         let mut cmd = Command::new(pkexec);
         scrub_linux_appimage_env(&mut cmd);
-        cmd.arg(tool)
-            .args(args)
-            .arg(deb_path)
-            .stdin(Stdio::null());
+        cmd.arg(tool).args(args).arg(deb_path).stdin(Stdio::null());
         let output = cmd.output().map_err(|err| {
             PlatformInstallError::Failed(format!("Failed to launch {pkexec} {tool}: {err}"))
         })?;
@@ -2128,12 +2403,45 @@ pub async fn perform_app_self_update(app: &AppHandle) -> AppUpdateOutcome {
     if let Some(state) = app.try_state::<crate::state::DesktopAppState>() {
         if state.temporary_session_active() {
             let app_for_stop = app.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            let stopped = tokio::task::spawn_blocking(move || {
                 let st = app_for_stop.state::<crate::state::DesktopAppState>();
                 crate::actions::stop_temporary_session(&st)
             })
             .await;
+            if !matches!(stopped, Ok(result) if result.ok) {
+                let msg =
+                    "Could not stop the temporary session. Stop it before updating vdpi Desktop.";
+                emit_progress(app, AppUpdateStageDto::Failed, 0, None, msg);
+                return AppUpdateOutcome::Failed(msg.to_string());
+            }
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    if let DesktopInstallKind::WindowsSetup { exe_dir } = install_kind {
+        emit_progress(
+            app,
+            AppUpdateStageDto::Installing,
+            0,
+            None,
+            "Starting verified Windows Setup...",
+        );
+        let detail = match tokio::task::spawn_blocking(move || {
+            launch_windows_setup_update(staging, &asset_path, &sums_text, &exe_dir)
+        })
+        .await
+        {
+            Ok(Ok(())) => {
+                return AppUpdateOutcome::WindowsSetupStarted {
+                    latest_version: check.latest_version,
+                }
+            }
+            Ok(Err(err)) => format!("{err:#}"),
+            Err(err) => err.to_string(),
+        };
+        let message = redact_urls_in_text(&format!("Could not start Windows Setup: {detail}"));
+        emit_progress(app, AppUpdateStageDto::Failed, 0, None, &message);
+        return AppUpdateOutcome::Failed(message);
     }
 
     let app_for_install = app.clone();
@@ -2157,7 +2465,7 @@ pub async fn perform_app_self_update(app: &AppHandle) -> AppUpdateOutcome {
         Ok(Ok(())) => {
             info!(
                 latest_version = %latest_version,
-                "vdpi Desktop self-update installed and relaunched"
+                "vdpi Desktop update installed; restart requested"
             );
             AppUpdateOutcome::InstalledAndRelaunched { latest_version }
         }
@@ -2190,7 +2498,14 @@ fn run_platform_install(
     #[cfg(target_os = "windows")]
     match kind {
         DesktopInstallKind::WindowsPortable { exe_path, exe_dir } => {
-            install_windows_portable_update(asset_path, staging_dir, sums_text, exe_path, exe_dir, app)
+            install_windows_portable_update(
+                asset_path,
+                staging_dir,
+                sums_text,
+                exe_path,
+                exe_dir,
+                app,
+            )
         }
         _ => Err(PlatformInstallError::Failed(
             "Unsupported install target for Windows.".to_string(),
@@ -2251,8 +2566,14 @@ mod tests {
 
     #[test]
     fn parse_wait_pid_handles_separate_and_equals_forms_and_ignores_invalid() {
-        assert_eq!(parse_wait_pid_from_args(["--wait-pid", "4321"], 1000), Some(4321));
-        assert_eq!(parse_wait_pid_from_args(["--wait-pid=9876"], 1000), Some(9876));
+        assert_eq!(
+            parse_wait_pid_from_args(["--wait-pid", "4321"], 1000),
+            Some(4321)
+        );
+        assert_eq!(
+            parse_wait_pid_from_args(["--wait-pid=9876"], 1000),
+            Some(9876)
+        );
         assert_eq!(
             parse_wait_pid_from_args(["--minimized", "--wait-pid", "42"], 1000),
             Some(42)
@@ -2315,21 +2636,49 @@ mod tests {
 
     #[test]
     fn stale_backup_name_matchers_cover_all_platforms_safely() {
-        assert!(is_stale_windows_desktop_old_file("vdpi-desktop.old.1234-0.exe"));
-        assert!(is_stale_windows_desktop_old_file("VDPI-DESKTOP.OLD.99.EXE"));
-        assert!(is_stale_windows_desktop_old_file("vdpi.old.1234.exe"));
-        assert!(is_stale_windows_desktop_old_file("wintun.old.1234.dll"));
-        assert!(is_stale_windows_desktop_old_file("WINTUN-LICENSE.old.1234.txt"));
-        assert!(!is_stale_windows_desktop_old_file("vdpi-desktop.exe"));
-        assert!(!is_stale_windows_desktop_old_file("vdpi.exe"));
-        assert!(!is_stale_windows_desktop_old_file("wintun.dll"));
-        assert!(!is_stale_windows_desktop_old_file("vdpi-desktop.new.1234.exe"));
+        assert!(is_stale_windows_desktop_old_file(
+            "VDPI-DESKTOP.OLD.1234-456-0.EXE",
+            1234
+        ));
+        assert!(!is_stale_windows_desktop_old_file(
+            "vdpi-desktop.old.4321-456-0.exe",
+            1234
+        ));
+        assert!(!is_stale_windows_desktop_old_file(
+            "vdpi-desktop.old.1234-0.exe",
+            1234
+        ));
+        assert!(!is_stale_windows_desktop_old_file(
+            "vdpi.old.1234-456-0.exe",
+            1234
+        ));
+        assert!(!is_stale_windows_desktop_old_file(
+            "wintun.old.1234-456-0.dll",
+            1234
+        ));
+        assert!(!is_stale_windows_desktop_old_file(
+            "WINTUN-LICENSE.old.1234-456-0.txt",
+            1234
+        ));
+        assert!(!is_stale_windows_desktop_old_file("vdpi-desktop.exe", 1234));
+        assert!(!is_stale_windows_desktop_old_file("vdpi.exe", 1234));
+        assert!(!is_stale_windows_desktop_old_file("wintun.dll", 1234));
+        assert!(!is_stale_windows_desktop_old_file(
+            "vdpi-desktop.new.1234.exe",
+            1234
+        ));
 
-        assert!(is_stale_macos_old_bundle_name(".vdpi-desktop-old-1234-999.app"));
+        assert!(is_stale_macos_old_bundle_name(
+            ".vdpi-desktop-old-1234-999.app"
+        ));
         assert!(!is_stale_macos_old_bundle_name("vdpi Desktop.app"));
-        assert!(!is_stale_macos_old_bundle_name(".vdpi-desktop-new-1234.app"));
+        assert!(!is_stale_macos_old_bundle_name(
+            ".vdpi-desktop-new-1234.app"
+        ));
 
-        assert!(is_stale_linux_appimage_temp_file(".vdpi-desktop.update.1234-0.tmp"));
+        assert!(is_stale_linux_appimage_temp_file(
+            ".vdpi-desktop.update.1234-0.tmp"
+        ));
         assert!(!is_stale_linux_appimage_temp_file("vdpi-desktop.AppImage"));
     }
 
@@ -2345,7 +2694,9 @@ mod tests {
             None
         );
         assert_eq!(
-            detect_macos_app_bundle_from_exe(Path::new("/Applications/.app/Contents/MacOS/vdpi-desktop")),
+            detect_macos_app_bundle_from_exe(Path::new(
+                "/Applications/.app/Contents/MacOS/vdpi-desktop"
+            )),
             None
         );
 
@@ -2387,7 +2738,9 @@ mod tests {
         )
         .is_err());
 
-        assert!(is_macos_osascript_cancelled("execution error: User canceled. (-128)"));
+        assert!(is_macos_osascript_cancelled(
+            "execution error: User canceled. (-128)"
+        ));
         assert!(is_macos_osascript_cancelled("User cancelled authorization"));
         assert!(!is_macos_osascript_cancelled("ditto: permission denied"));
     }
@@ -2507,14 +2860,194 @@ mod tests {
             (true, None, Some(WINDOWS_DESKTOP_ASSET.to_string()))
         );
 
-        let (ok, reason, asset) = resolve_self_update_metadata(&supported, true, None, Some("https://example/sums"));
+        let (ok, reason, asset) =
+            resolve_self_update_metadata(&supported, true, None, Some("https://example/sums"));
         assert!(!ok);
-        assert!(reason.as_deref().is_some_and(|r| r.contains(WINDOWS_DESKTOP_ASSET)));
+        assert!(reason
+            .as_deref()
+            .is_some_and(|r| r.contains(WINDOWS_DESKTOP_ASSET)));
         assert_eq!(asset.as_deref(), Some(WINDOWS_DESKTOP_ASSET));
 
-        let (ok2, reason2, _) = resolve_self_update_metadata(&supported, true, Some("https://example/zip"), None);
+        let (ok2, reason2, _) =
+            resolve_self_update_metadata(&supported, true, Some("https://example/zip"), None);
         assert!(!ok2);
-        assert!(reason2.as_deref().is_some_and(|r| r.contains("SHA256SUMS.txt")));
+        assert!(reason2
+            .as_deref()
+            .is_some_and(|r| r.contains("SHA256SUMS.txt")));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_portable_wintun_needs_an_unambiguous_checksum_even_in_a_verified_zip() {
+        use std::process::Command;
+        use vdpi::update::{sha256_file, verify_archive_sha256, windows_system_tar_exe};
+
+        let stage = StagingDir::new_in(&std::env::temp_dir(), 0o700).expect("fixture root");
+        let source = stage.path().join("source");
+        let extract = stage.path().join("extract");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&extract).unwrap();
+        for (name, bytes) in [
+            ("vdpi-desktop.exe", b"desktop".as_slice()),
+            ("vdpi.exe", b"engine"),
+            ("wintun.dll", b"not a real DLL"),
+            ("WINTUN-LICENSE.txt", b"fixture license"),
+        ] {
+            fs::write(source.join(name), bytes).unwrap();
+        }
+        let tar = windows_system_tar_exe().unwrap();
+        let zip = stage.path().join(WINDOWS_DESKTOP_ASSET);
+        assert!(Command::new(&tar)
+            .args(["-caf"])
+            .arg(&zip)
+            .args([
+                "vdpi-desktop.exe",
+                "vdpi.exe",
+                "wintun.dll",
+                "WINTUN-LICENSE.txt"
+            ])
+            .current_dir(&source)
+            .status()
+            .unwrap()
+            .success());
+        let archive_hash = sha256_file(&zip).unwrap();
+        let archive_only = format!("{archive_hash}  {WINDOWS_DESKTOP_ASSET}\n");
+        verify_archive_sha256(&zip, &archive_only, WINDOWS_DESKTOP_ASSET).unwrap();
+
+        let listed = Command::new(&tar).arg("-tf").arg(&zip).output().unwrap();
+        assert!(listed.status.success());
+        let members =
+            select_windows_desktop_zip_members(std::str::from_utf8(&listed.stdout).unwrap())
+                .unwrap();
+        assert_eq!(
+            members.all_members(),
+            [
+                "vdpi-desktop.exe",
+                "vdpi.exe",
+                "wintun.dll",
+                "WINTUN-LICENSE.txt"
+            ]
+        );
+        assert!(Command::new(&tar)
+            .arg("-xf")
+            .arg(&zip)
+            .arg("-C")
+            .arg(&extract)
+            .arg("--")
+            .args(members.all_members())
+            .status()
+            .unwrap()
+            .success());
+        let dll = verify_extracted_windows_regular_file(
+            &extract,
+            &fs::canonicalize(&extract).unwrap(),
+            members.wintun_dll.as_deref().unwrap(),
+            true,
+        )
+        .unwrap();
+        let dll_hash = sha256_file(&source.join("wintun.dll")).unwrap();
+        let correct = format!("{archive_only}{dll_hash}  wintun.dll\n");
+        verify_portable_wintun(&dll, &correct).unwrap();
+        assert!(verify_portable_wintun(&dll, &archive_only).is_err());
+        let conflicting = format!("{correct}{archive_hash}  wintun.dll\n");
+        assert!(verify_portable_wintun(&dll, &conflicting).is_err());
+        fs::write(&dll, b"tampered fixture").unwrap();
+        assert!(verify_portable_wintun(&dll, &correct).is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_setup_install_advertises_only_the_setup_exe() {
+        let staging = StagingDir::new_in(&std::env::temp_dir(), 0o700).expect("fixture root");
+        let managed = staging.path().join("custom install");
+        let portable = staging.path().join("portable");
+        fs::create_dir(&managed).unwrap();
+        fs::create_dir(&portable).unwrap();
+        let managed_exe = managed.join("vdpi-desktop.exe");
+        let portable_exe = portable.join("vdpi-desktop.exe");
+        for exe in [&managed_exe, &portable_exe] {
+            fs::write(exe, b"desktop fixture, not executable").unwrap();
+        }
+        let registered = format!("\"{}\"", managed.display());
+        assert!(matches!(
+            detect_windows_install_kind_with(&managed_exe, Some(&registered)),
+            SelfUpdateSupport::Supported {
+                asset_name: WINDOWS_SETUP_ASSET,
+                ..
+            }
+        ));
+        assert!(matches!(
+            detect_windows_install_kind_with(&portable_exe, Some(&registered)),
+            SelfUpdateSupport::Supported {
+                asset_name: WINDOWS_DESKTOP_ASSET,
+                ..
+            }
+        ));
+
+        // A partially registered install must not fall through to portable swaps.
+        fs::write(managed.join("Uninstall.exe"), b"installer marker fixture").unwrap();
+        assert!(matches!(
+            detect_windows_install_kind_with(&managed_exe, None),
+            SelfUpdateSupport::Unsupported { .. }
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_failed_rollback_preserves_the_replacement_if_the_backup_is_unavailable() {
+        let staging = StagingDir::new_in(&std::env::temp_dir(), 0o700).expect("staging dir");
+        let target = staging.path().join("vdpi.exe");
+        fs::write(&target, b"replacement").expect("write replacement");
+        let swapped = [SwappedWindowsFile {
+            target: target.clone(),
+            backup: Some(staging.path().join("missing.old.exe")),
+            is_running_desktop_exe: false,
+        }];
+
+        let error =
+            rollback_swapped_windows_files(&swapped).expect_err("rollback should report failure");
+        assert!(error.to_string().contains("rollback incomplete"));
+
+        assert_eq!(
+            fs::read(target).expect("replacement must survive failed rollback"),
+            b"replacement"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_partial_swap_restores_old_desktop_and_engine() {
+        let fixture = StagingDir::new_in(&std::env::temp_dir(), 0o700).unwrap();
+        let dir = fixture.path();
+        let desktop = dir.join("vdpi-desktop.exe");
+        let engine = dir.join("vdpi.exe");
+        let new_engine = dir.join("engine.fixture");
+        fs::write(&desktop, b"old desktop").unwrap();
+        fs::write(&engine, b"old engine").unwrap();
+        fs::write(&new_engine, b"new engine").unwrap();
+        let plans = vec![
+            WindowsSwapPlan {
+                staged_new: new_engine,
+                target: engine.clone(),
+                backup_prefix: "vdpi.old",
+                backup_suffix: ".exe",
+                is_running_desktop_exe: false,
+            },
+            WindowsSwapPlan {
+                staged_new: dir.join("missing-desktop.fixture"),
+                target: desktop.clone(),
+                backup_prefix: "vdpi-desktop.old",
+                backup_suffix: ".exe",
+                is_running_desktop_exe: true,
+            },
+        ];
+
+        let error = commit_windows_desktop_swap(plans, dir).err().unwrap();
+        assert!(error.to_string().contains("failed to place updated"));
+        assert!(!error.to_string().contains("rollback incomplete"));
+        assert_eq!(fs::read(desktop).unwrap(), b"old desktop");
+        assert_eq!(fs::read(engine).unwrap(), b"old engine");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
     }
 
     #[cfg(target_os = "windows")]
@@ -2574,14 +3107,23 @@ mod tests {
 
         let swapped = commit_windows_desktop_swap(plans, &exe_dir).expect("commit swap");
         assert_eq!(swapped.len(), 3);
-        assert_eq!(fs::read(&live_desktop).expect("read desktop"), b"desktop-v2");
+        assert_eq!(
+            fs::read(&live_desktop).expect("read desktop"),
+            b"desktop-v2"
+        );
         assert_eq!(fs::read(&live_cli).expect("read cli"), b"cli-v2");
         assert_eq!(fs::read(&live_wintun).expect("read wintun"), b"wintun-v2");
 
         // Rollback restores all three previous binaries.
-        rollback_swapped_windows_files(&swapped);
-        assert_eq!(fs::read(&live_desktop).expect("rollback desktop"), b"desktop-v1");
+        rollback_swapped_windows_files(&swapped).expect("rollback all files");
+        assert_eq!(
+            fs::read(&live_desktop).expect("rollback desktop"),
+            b"desktop-v1"
+        );
         assert_eq!(fs::read(&live_cli).expect("rollback cli"), b"cli-v1");
-        assert_eq!(fs::read(&live_wintun).expect("rollback wintun"), b"wintun-v1");
+        assert_eq!(
+            fs::read(&live_wintun).expect("rollback wintun"),
+            b"wintun-v1"
+        );
     }
 }

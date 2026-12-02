@@ -37,6 +37,15 @@ mod tui_dashboard;
 mod tui_tools;
 
 fn main() -> Result<()> {
+    #[cfg(target_os = "windows")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--internal-windows-setup-cleanup"))
+    {
+        if std::env::args_os().nth(2).is_some() {
+            anyhow::bail!("Windows Setup cleanup does not accept arguments.");
+        }
+        return vdpi::service::cleanup_windows_setup_runtime();
+    }
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(foreground::GUARD_ARG)) {
         return foreground::run_guard();
@@ -63,10 +72,7 @@ fn main() -> Result<()> {
 
     let res = run_main();
     if let Err(ref err) = res {
-        if err
-            .chain()
-            .any(|cause| cause.is::<ApplyFileRestartError>())
-        {
+        if err.chain().any(|cause| cause.is::<ApplyFileRestartError>()) {
             eprintln!("Error: {err:#}");
             std::process::exit(EXIT_CODE_APPLY_RESTART_FAILED);
         }
@@ -255,11 +261,9 @@ fn run_main() -> Result<()> {
                         }
                     }
                     if cfg.engine == EngineMode::Packet {
-                        if let Err(err) = ensure_packet_mode_allowed(
-                            &mut cfg,
-                            ack_packet_disclaimer,
-                            false,
-                        ) {
+                        if let Err(err) =
+                            ensure_packet_mode_allowed(&mut cfg, ack_packet_disclaimer, false)
+                        {
                             notice = Some(sanitize_notice(&format!("{err:#}")));
                             explicit_launcher = true;
                             continue;
@@ -531,10 +535,9 @@ fn run_main() -> Result<()> {
                                     wait_for_live_engine(&cfg, target);
                                 }
                                 let msg = match target {
-                                    EngineMode::Tun => launcher::tr(
-                                        "Switched to TUN mode.",
-                                        "TUN moduna geçildi.",
-                                    ),
+                                    EngineMode::Tun => {
+                                        launcher::tr("Switched to TUN mode.", "TUN moduna geçildi.")
+                                    }
                                     EngineMode::Proxy => launcher::tr(
                                         "Switched to Proxy mode.",
                                         "Proxy moduna geçildi.",
@@ -563,8 +566,8 @@ fn run_main() -> Result<()> {
                         cfg.engine = target;
                         session_engine_override = Some(target);
                         let user_path = user_config_path();
-                        let save_res = load_file_config_or_default(None, false)
-                            .and_then(|(_, mut fc)| {
+                        let save_res =
+                            load_file_config_or_default(None, false).and_then(|(_, mut fc)| {
                                 fc.schema_version = Some(CONFIG_SCHEMA_VERSION);
                                 fc.engine = Some(target);
                                 if target == EngineMode::Packet && cfg.packet_warning_accepted {
@@ -593,7 +596,9 @@ fn run_main() -> Result<()> {
                                     format!("{base_msg} (warning: failed to save config: {err:#})")
                                 }
                                 vdpi::i18n::Lang::Tr => {
-                                    format!("{base_msg} (uyarı: yapılandırma kaydedilemedi: {err:#})")
+                                    format!(
+                                        "{base_msg} (uyarı: yapılandırma kaydedilemedi: {err:#})"
+                                    )
                                 }
                             }),
                         });
@@ -907,10 +912,8 @@ fn run_main() -> Result<()> {
                     vdpi::service::set_service_dns(&validated, &cfg)
                 }
                 None => {
-                    let current = configured_dns_for_display(
-                        explicit_config_path.as_deref(),
-                        &cfg.dns_addr,
-                    );
+                    let current =
+                        configured_dns_for_display(explicit_config_path.as_deref(), &cfg.dns_addr);
                     println!("DNS: {}", launcher::format_dns_label(&current));
                     Ok(())
                 }
@@ -1236,11 +1239,7 @@ fn format_auto_probe_report(report: &vdpi_tun::doctor::AutoProbeReport) -> Strin
     use std::fmt::Write as _;
 
     let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "=== vdpi Auto-Probe ({} ms) ===",
-        report.elapsed_ms
-    );
+    let _ = writeln!(out, "=== vdpi Auto-Probe ({} ms) ===", report.elapsed_ms);
     for host in &report.hosts {
         let tag = if host.reachable { "[PASS]" } else { "[FAIL]" };
         let stage = match (host.winning_stage, host.stage_label.as_deref()) {
@@ -1289,10 +1288,7 @@ async fn handle_probe_command(cfg: &RuntimeConfig, json: bool) -> Result<()> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = (cfg, json);
-        anyhow::bail!(
-            "auto-probe is not supported via CLI on {}",
-            platform_name()
-        )
+        anyhow::bail!("auto-probe is not supported via CLI on {}", platform_name())
     }
 }
 
@@ -1382,10 +1378,7 @@ async fn handle_packet_driver_command(action: PacketDriverCommand, json: bool) -
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = (action, json);
-        anyhow::bail!(
-            "packet-driver is not supported on {}",
-            platform_name()
-        )
+        anyhow::bail!("packet-driver is not supported on {}", platform_name())
     }
 }
 
@@ -1998,7 +1991,10 @@ fn try_auto_elevate_packet_cli(action_description: &str) -> Result<bool> {
     let raw_os_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let cwd = std::env::current_dir().ok();
     let mut args = prepare_elevated_cli_args(&raw_os_args, cwd.as_deref(), false)?;
-    if !args.iter().any(|a| a == "--packet" || a == "--tun" || a == "--proxy") {
+    if !args
+        .iter()
+        .any(|a| a == "--packet" || a == "--tun" || a == "--proxy")
+    {
         args.insert(0, "--packet".to_string());
     }
     if !args.iter().any(|a| a == "--ack-packet-disclaimer") {
@@ -2114,8 +2110,7 @@ fn seed_i18n_language_pref(
     user_file_cfg: Option<&FileConfig>,
     explicit_config: bool,
 ) {
-    if let Some(pref) =
-        resolve_startup_i18n_language_pref(file_cfg, user_file_cfg, explicit_config)
+    if let Some(pref) = resolve_startup_i18n_language_pref(file_cfg, user_file_cfg, explicit_config)
     {
         vdpi::i18n::set_language_pref(pref);
     }
@@ -2775,11 +2770,12 @@ fn load_and_validate_apply_config_file(path: &Path) -> Result<FileConfig> {
         let current_euid = unsafe { libc::geteuid() } as u32;
         let current_ruid = unsafe { libc::getuid() } as u32;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let invoking_uid = resolve_elevated_invoking_user()
-            .map(|u| u.uid)
-            .or_else(|| (current_ruid != 0 && current_ruid != current_euid).then_some(current_ruid));
+        let invoking_uid = resolve_elevated_invoking_user().map(|u| u.uid).or_else(|| {
+            (current_ruid != 0 && current_ruid != current_euid).then_some(current_ruid)
+        });
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let invoking_uid = (current_ruid != 0 && current_ruid != current_euid).then_some(current_ruid);
+        let invoking_uid =
+            (current_ruid != 0 && current_ruid != current_euid).then_some(current_ruid);
         if !is_allowed_apply_file_owner(file_uid, current_euid, invoking_uid) {
             anyhow::bail!(
                 "refusing to apply config file {} owned by unexpected uid {file_uid}",
@@ -2956,8 +2952,9 @@ fn handle_config_apply_file(
         .and_then(|(_, fc)| fc.engine)
         .unwrap_or(EngineMode::Proxy);
     let new_engine = staged_cfg.engine.unwrap_or(EngineMode::Proxy);
-    let engine_changed =
-        service_state != ServiceState::NotInstalled && targets_active_config && new_engine != prev_engine;
+    let engine_changed = service_state != ServiceState::NotInstalled
+        && targets_active_config
+        && new_engine != prev_engine;
 
     #[cfg(target_os = "windows")]
     if new_engine == EngineMode::Tun && targets_active_config {
@@ -3120,8 +3117,7 @@ fn handle_config_command(
             Ok(())
         }
         ConfigCommand::Get { key } => {
-            let (_, file_cfg) =
-                load_file_config(explicit_path.as_deref(), effective_service_mode)?;
+            let (_, file_cfg) = load_file_config(explicit_path.as_deref(), effective_service_mode)?;
             if let Some(val) = resolve_effective_config_key(cli, &file_cfg, raw_args, &key)? {
                 println!("{val}");
             }
@@ -3522,10 +3518,7 @@ fn load_effective_split_tunnel(
     .map(|(cfg, _)| cfg)
 }
 
-fn save_split_tunnel_target(
-    config_path: Option<&Path>,
-    cfg: &SplitTunnelConfig,
-) -> Result<String> {
+fn save_split_tunnel_target(config_path: Option<&Path>, cfg: &SplitTunnelConfig) -> Result<String> {
     if let Some(path) = config_path {
         let validated_apps = vdpi::config_file::validate_split_tunnel_apps(&cfg.apps)?;
         let normalized = SplitTunnelConfig {
@@ -4026,7 +4019,9 @@ async fn run_daemon(
             .await
             .unwrap_or(false);
         if cleaned {
-            info!("cleaned up orphaned Windows Wintun adapter before starting foreground Proxy mode");
+            info!(
+                "cleaned up orphaned Windows Wintun adapter before starting foreground Proxy mode"
+            );
         }
     }
 
@@ -4056,7 +4051,11 @@ async fn run_daemon(
         let socks_addr = bound.socks_addr;
         // Spawn the HTTP/PAC/SOCKS server BEFORE activating OS system proxy so
         // `/vdpi.pac` is already accepting requests when WinINET refreshes.
-        let task = tokio::spawn(serve_until_shutdown(bound, ctx.clone(), shutdown_rx.clone()));
+        let task = tokio::spawn(serve_until_shutdown(
+            bound,
+            ctx.clone(),
+            shutdown_rx.clone(),
+        ));
         (primary_addr, socks_addr, task)
     };
 
@@ -4695,9 +4694,7 @@ mod desktop_tun {
                 };
                 let (Some(register_proc), Some(unregister_proc)) = (register_proc, unregister_proc)
                 else {
-                    warn!(
-                        "powrprof.dll missing PowerRegisterSuspendResumeNotification exports"
-                    );
+                    warn!("powrprof.dll missing PowerRegisterSuspendResumeNotification exports");
                     unsafe {
                         let _ = FreeLibrary(hmod);
                     }
@@ -5535,10 +5532,9 @@ mod desktop_tun {
         if !slot.is_running() {
             // Clean up any orphaned vdpi0 adapter left behind by a prior crash so it cannot
             // blackhole traffic while TUN is held in VPN-yielded or offline preflight standby.
-            let _ = tokio::task::spawn_blocking(
-                super::cleanup_orphan_wintun_if_service_not_running,
-            )
-            .await;
+            let _ =
+                tokio::task::spawn_blocking(super::cleanup_orphan_wintun_if_service_not_running)
+                    .await;
         }
 
         #[cfg(target_os = "linux")]
@@ -5546,19 +5542,15 @@ mod desktop_tun {
             // Clean up any orphaned Linux TUN routes/rules/DNS state left behind by a prior
             // crash so it cannot blackhole traffic while TUN is held in VPN-yielded or offline
             // standby.
-            let _ = tokio::task::spawn_blocking(
-                vdpi::platform::linux_tun::cleanup_linux_tun_state,
-            )
-            .await;
+            let _ = tokio::task::spawn_blocking(vdpi::platform::linux_tun::cleanup_linux_tun_state)
+                .await;
         }
 
         #[cfg(target_os = "windows")]
         {
             // Clear any leftover WinINET/WinHTTP/user-env proxy settings once when running in TUN mode.
-            let _ = tokio::task::spawn_blocking(
-                vdpi::platform::windows::clear_all_windows_proxies,
-            )
-            .await;
+            let _ = tokio::task::spawn_blocking(vdpi::platform::windows::clear_all_windows_proxies)
+                .await;
         }
 
         if slot.is_running() {
@@ -5655,12 +5647,8 @@ mod desktop_tun {
             (None, None, None)
         };
         let (lan_dns_addr, lan_dns_task) = if cfg.lan_share {
-            match super::lan_share::start_local_dns_server(
-                ctx.clone(),
-                true,
-                shutdown_rx.clone(),
-            )
-            .await
+            match super::lan_share::start_local_dns_server(ctx.clone(), true, shutdown_rx.clone())
+                .await
             {
                 Ok((addr, task)) => (Some(addr), Some(task)),
                 Err(err) => {
@@ -5926,10 +5914,8 @@ mod desktop_tun {
                 }
 
                 #[cfg(target_os = "windows")]
-                let (is_power_resume, was_running_before_wake) = (
-                    matches!(event, LoopEvent::PowerResume),
-                    slot.is_running(),
-                );
+                let (is_power_resume, was_running_before_wake) =
+                    (matches!(event, LoopEvent::PowerResume), slot.is_running());
 
                 match event {
                     LoopEvent::None => continue,
@@ -6272,28 +6258,30 @@ mod desktop_tun {
         let _ = shutdown_tx.send(true);
         clear_runtime_state(std::process::id());
 
-        let supervisor_result =
-            match tokio::time::timeout(Duration::from_secs(12), &mut supervisor_task).await {
-                Ok(Ok(res)) => res,
-                Ok(Err(join_err)) => {
-                    Err(anyhow::anyhow!("TUN supervisor task panicked: {join_err}"))
+        let supervisor_result = match tokio::time::timeout(
+            Duration::from_secs(12),
+            &mut supervisor_task,
+        )
+        .await
+        {
+            Ok(Ok(res)) => res,
+            Ok(Err(join_err)) => Err(anyhow::anyhow!("TUN supervisor task panicked: {join_err}")),
+            Err(_) => {
+                warn!("timed out after 12s waiting for TUN supervisor cleanup; aborting and running synchronous platform TUN cleanup");
+                supervisor_task.abort();
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(500), &mut supervisor_task).await;
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = super::cleanup_orphan_wintun_if_service_not_running();
                 }
-                Err(_) => {
-                    warn!("timed out after 12s waiting for TUN supervisor cleanup; aborting and running synchronous platform TUN cleanup");
-                    supervisor_task.abort();
-                    let _ = tokio::time::timeout(Duration::from_millis(500), &mut supervisor_task)
-                        .await;
-                    #[cfg(target_os = "windows")]
-                    {
-                        let _ = super::cleanup_orphan_wintun_if_service_not_running();
-                    }
-                    #[cfg(target_os = "linux")]
-                    {
-                        let _ = vdpi::platform::linux_tun::cleanup_linux_tun_state();
-                    }
-                    Ok(())
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = vdpi::platform::linux_tun::cleanup_linux_tun_state();
                 }
-            };
+                Ok(())
+            }
+        };
         let _ = tokio::time::timeout(Duration::from_secs(2), health_task).await;
         if let Some(task) = lan_proxy_task {
             let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
@@ -6419,7 +6407,10 @@ mod lan_share {
             println!("  LAN Share SOCKS5    : {lan_ip}:{}", s.port());
         }
         if let Some(d) = dns_addr {
-            println!("  LAN Share DNS       : {lan_ip}:{} (UDP -> encrypted DoH)", d.port());
+            println!(
+                "  LAN Share DNS       : {lan_ip}:{} (UDP -> encrypted DoH)",
+                d.port()
+            );
         }
     }
 
@@ -6477,14 +6468,19 @@ mod lan_share {
                     let bound = listener.local_addr()?;
                     return Ok((listener, bound));
                 }
-                Err(e) if matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied) => {
+                Err(e)
+                    if matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied) =>
+                {
                     last_err = Some(e);
                 }
                 Err(e) => return Err(e),
             }
         }
         Err(last_err.unwrap_or_else(|| {
-            std::io::Error::new(ErrorKind::AddrInUse, "all LAN proxy candidate ports unavailable")
+            std::io::Error::new(
+                ErrorKind::AddrInUse,
+                "all LAN proxy candidate ports unavailable",
+            )
         }))
     }
 
@@ -6494,18 +6490,14 @@ mod lan_share {
         } else {
             ctx.config.addr
         };
-        let (primary_listener, primary_addr) = bind_tcp_with_rotation(
-            bind_ip,
-            ctx.config.port,
-            LAN_PRIMARY_FALLBACK_PORTS,
-            None,
-        )
-        .with_context(|| {
-            format!(
-                "failed to bind LAN Share proxy listener on {bind_ip}:{}",
-                ctx.config.port
-            )
-        })?;
+        let (primary_listener, primary_addr) =
+            bind_tcp_with_rotation(bind_ip, ctx.config.port, LAN_PRIMARY_FALLBACK_PORTS, None)
+                .with_context(|| {
+                    format!(
+                        "failed to bind LAN Share proxy listener on {bind_ip}:{}",
+                        ctx.config.port
+                    )
+                })?;
 
         let (socks_listener, socks_addr) = if let Some(sp) = ctx.config.socks_port {
             match bind_tcp_with_rotation(
@@ -6655,7 +6647,10 @@ mod lan_share {
                     break;
                 }
                 Err(err)
-                    if matches!(err.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied) =>
+                    if matches!(
+                        err.kind(),
+                        ErrorKind::AddrInUse | ErrorKind::PermissionDenied
+                    ) =>
                 {
                     last_err = Some(err);
                 }
@@ -6735,7 +6730,9 @@ mod lan_share {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop_packet {
-    use super::{lan_share, stop_packet_driver_best_effort, wait_for_shutdown_signal, DashboardTracing};
+    use super::{
+        lan_share, stop_packet_driver_best_effort, wait_for_shutdown_signal, DashboardTracing,
+    };
     use crate::tui_dashboard::{self, DashboardEngine, DashboardInfo};
     use anyhow::Result;
     use std::net::SocketAddr;
@@ -6803,16 +6800,19 @@ mod desktop_packet {
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-        let (dns_addr, dns_task) =
-            match lan_share::start_local_dns_server(ctx.clone(), cfg.lan_share, shutdown_rx.clone())
-                .await
-            {
-                Ok((addr, task)) => (Some(addr), Some(task)),
-                Err(err) => {
-                    warn!(error = %err, "encrypted local DNS listener unavailable in Packet mode");
-                    (None, None)
-                }
-            };
+        let (dns_addr, dns_task) = match lan_share::start_local_dns_server(
+            ctx.clone(),
+            cfg.lan_share,
+            shutdown_rx.clone(),
+        )
+        .await
+        {
+            Ok((addr, task)) => (Some(addr), Some(task)),
+            Err(err) => {
+                warn!(error = %err, "encrypted local DNS listener unavailable in Packet mode");
+                (None, None)
+            }
+        };
 
         let (lan_proxy_addr, lan_socks_addr, lan_proxy_task) = if cfg.lan_share {
             match lan_share::bind_lan_proxy_listeners(&ctx) {
@@ -6967,10 +6967,13 @@ mod desktop_packet {
         let _ = shutdown_tx.send(true);
         clear_runtime_state(std::process::id());
 
-        let engine_result = match tokio::time::timeout(Duration::from_secs(5), &mut packet_task).await
+        let engine_result = match tokio::time::timeout(Duration::from_secs(5), &mut packet_task)
+            .await
         {
             Ok(Ok(res)) => res,
-            Ok(Err(join_err)) => Err(anyhow::anyhow!("Packet Mode engine task panicked: {join_err}")),
+            Ok(Err(join_err)) => Err(anyhow::anyhow!(
+                "Packet Mode engine task panicked: {join_err}"
+            )),
             Err(_) => {
                 warn!("timed out after 5s waiting for Packet Mode engine shutdown; aborting");
                 packet_task.abort();
@@ -7835,11 +7838,8 @@ mod tests {
 
     #[test]
     fn dns_banner_uses_effective_enable_doh_and_redacts_custom_url() {
-        let doh_line = format_dns_resolution_line(
-            "https://dns.nextdns.io/secret-token/my-profile",
-            53,
-            false,
-        );
+        let doh_line =
+            format_dns_resolution_line("https://dns.nextdns.io/secret-token/my-profile", 53, false);
         assert!(doh_line.starts_with("RFC 8484 DoH ("));
         assert!(!doh_line.contains("UDP (https://"));
         assert!(!doh_line.contains(":53)"));
@@ -7937,10 +7937,8 @@ mod tests {
 
     #[test]
     fn split_command_respects_explicit_config_path_and_cli_overrides() {
-        let dir = std::env::temp_dir().join(format!(
-            "vdpi-main-split-cfg-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("vdpi-main-split-cfg-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let cfg_path = dir.join("config.toml");
 
@@ -8010,10 +8008,11 @@ mod tests {
         assert!(remove_split_tunnel_apps(&existing, &[]).is_err());
         assert!(remove_split_tunnel_apps(&existing, &[String::new()]).is_err());
         assert!(remove_split_tunnel_apps(&existing, &["   ".to_string()]).is_err());
-        assert!(
-            remove_split_tunnel_apps(&existing, &["discord.exe".to_string(), "  ".to_string()])
-                .is_err()
-        );
+        assert!(remove_split_tunnel_apps(
+            &existing,
+            &["discord.exe".to_string(), "  ".to_string()]
+        )
+        .is_err());
         assert!(remove_split_tunnel_apps(&existing, &["discord\n".to_string()]).is_err());
         assert!(remove_split_tunnel_apps(&existing, &["discord\x00.exe".to_string()]).is_err());
         assert!(remove_split_tunnel_apps(&existing, &["..".to_string()]).is_err());
@@ -8120,83 +8119,35 @@ mod tests {
 
         // PKEXEC_UID resolves invoking user when SUDO_* is absent.
         assert_eq!(
-            resolve_elevated_invoking_user_with(
-                None,
-                None,
-                Some("1000"),
-                None,
-                0,
-                by_uid,
-                by_name,
-            ),
+            resolve_elevated_invoking_user_with(None, None, Some("1000"), None, 0, by_uid, by_name,),
             Some(alice.clone())
         );
 
         // Unknown PKEXEC_UID and SUDO_UID return None instead of trusting $HOME.
         assert_eq!(
-            resolve_elevated_invoking_user_with(
-                None,
-                None,
-                Some("2000"),
-                None,
-                0,
-                by_uid,
-                by_name,
-            ),
+            resolve_elevated_invoking_user_with(None, None, Some("2000"), None, 0, by_uid, by_name,),
             None
         );
         assert_eq!(
-            resolve_elevated_invoking_user_with(
-                Some("2000"),
-                None,
-                None,
-                None,
-                0,
-                by_uid,
-                by_name,
-            ),
+            resolve_elevated_invoking_user_with(Some("2000"), None, None, None, 0, by_uid, by_name,),
             None
         );
 
         // DOAS_USER resolves invoking user via name lookup.
         assert_eq!(
-            resolve_elevated_invoking_user_with(
-                None,
-                None,
-                None,
-                Some("bob"),
-                0,
-                by_uid,
-                by_name,
-            ),
+            resolve_elevated_invoking_user_with(None, None, None, Some("bob"), 0, by_uid, by_name,),
             Some(bob.clone())
         );
 
         // Non-zero real_uid resolves via passwd lookup (macOS osascript / setuid path).
         assert_eq!(
-            resolve_elevated_invoking_user_with(
-                None,
-                None,
-                None,
-                None,
-                1000,
-                by_uid,
-                by_name,
-            ),
+            resolve_elevated_invoking_user_with(None, None, None, None, 1000, by_uid, by_name,),
             Some(alice.clone())
         );
 
         // Unknown real_uid returns None when passwd lookup misses.
         assert_eq!(
-            resolve_elevated_invoking_user_with(
-                None,
-                None,
-                None,
-                None,
-                2000,
-                by_uid,
-                by_name,
-            ),
+            resolve_elevated_invoking_user_with(None, None, None, None, 2000, by_uid, by_name,),
             None
         );
 
@@ -8243,10 +8194,8 @@ mod tests {
 
     #[test]
     fn verify_no_symlink_under_home_rejects_traversal_and_symlinks() {
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-main-symlink-check-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("vdpi-main-symlink-check-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         let outside = base.join("outside");
@@ -8262,7 +8211,11 @@ mod tests {
         );
 
         // Parent traversal `..` under user home is rejected.
-        let traversal = home.join(".config").join("..").join("outside").join("config.toml");
+        let traversal = home
+            .join(".config")
+            .join("..")
+            .join("outside")
+            .join("config.toml");
         assert!(verify_no_symlink_under_home(&traversal, &home).is_err());
 
         // Path outside home is unaffected.
@@ -8308,7 +8261,10 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080)
         );
         assert_eq!(spec.bypass_domains, vec!["local.example".to_string()]);
-        assert_eq!(spec.include_domains, vec!["^example\\.org\\.tr$".to_string()]);
+        assert_eq!(
+            spec.include_domains,
+            vec!["^example\\.org\\.tr$".to_string()]
+        );
         assert_eq!(spec.vpn_coexistence, VpnCoexistence::Warn);
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -8407,10 +8363,8 @@ mod tests {
 
     #[test]
     fn chown_targets_strictly_restricted_to_user_home_dir() {
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-main-chown-allowlist-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("vdpi-main-chown-allowlist-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         let outside = base.join("outside");
@@ -8671,12 +8625,20 @@ split_tunnel_apps = ["discord.exe"]
 
         // Invalid DNS URL is rejected.
         let bad_dns_path = dir.join("bad_dns.toml");
-        std::fs::write(&bad_dns_path, "dns_addr = \"http://insecure.example/dns\"\n").unwrap();
+        std::fs::write(
+            &bad_dns_path,
+            "dns_addr = \"http://insecure.example/dns\"\n",
+        )
+        .unwrap();
         assert!(load_and_validate_apply_config_file(&bad_dns_path).is_err());
 
         // Invalid split_tunnel_apps entry (control character) is rejected.
         let bad_apps_path = dir.join("bad_apps.toml");
-        std::fs::write(&bad_apps_path, "split_tunnel_apps = [\"bad\\u0007app.exe\"]\n").unwrap();
+        std::fs::write(
+            &bad_apps_path,
+            "split_tunnel_apps = [\"bad\\u0007app.exe\"]\n",
+        )
+        .unwrap();
         assert!(load_and_validate_apply_config_file(&bad_apps_path).is_err());
 
         // Invalid BypassPolicy regex is rejected.
@@ -8964,7 +8926,10 @@ split_tunnel_apps = ["discord.exe"]
             language: Some("auto".to_string()),
             ..FileConfig::default()
         };
-        assert_eq!(resolve_i18n_language_pref(&file_cfg_auto, false), Some(None));
+        assert_eq!(
+            resolve_i18n_language_pref(&file_cfg_auto, false),
+            Some(None)
+        );
         assert_eq!(resolve_i18n_language_pref(&file_cfg_none, false), None);
         assert_eq!(resolve_i18n_language_pref(&file_cfg_none, true), Some(None));
     }
@@ -9134,10 +9099,7 @@ split_tunnel_apps = ["discord.exe"]
         let elevated_tun = prepare_elevated_cli_args(&raw_tun, Some(&cwd), true).unwrap();
         assert_eq!(elevated_tun[0], "--tun");
         assert_eq!(elevated_tun[1], "--config");
-        assert_eq!(
-            PathBuf::from(&elevated_tun[2]),
-            cwd.join("my.toml")
-        );
+        assert_eq!(PathBuf::from(&elevated_tun[2]), cwd.join("my.toml"));
         assert_eq!(elevated_tun[3], "start");
 
         // Does not duplicate `--tun` if already present, and absolutizes `--config=<rel>`.
@@ -9164,10 +9126,7 @@ split_tunnel_apps = ["discord.exe"]
         assert_eq!(elevated_apply[0], "config");
         assert_eq!(elevated_apply[1], "apply-file");
         assert_eq!(elevated_apply[2], "--restart");
-        assert_eq!(
-            PathBuf::from(&elevated_apply[3]),
-            cwd.join("staged.toml")
-        );
+        assert_eq!(PathBuf::from(&elevated_apply[3]), cwd.join("staged.toml"));
     }
 
     #[test]
@@ -9198,8 +9157,8 @@ split_tunnel_apps = ["discord.exe"]
 
         let mut full_argv = vec!["vdpi".to_string()];
         full_argv.extend(args);
-        let parsed = CliArgs::parse_from_iter(&full_argv)
-            .expect("elevated TUN run args must parse cleanly");
+        let parsed =
+            CliArgs::parse_from_iter(&full_argv).expect("elevated TUN run args must parse cleanly");
         assert!(parsed.tun);
         assert!(parsed.tun_ipv6);
         assert!(parsed.quiet);
@@ -9214,7 +9173,9 @@ split_tunnel_apps = ["discord.exe"]
         assert!(PACKET_MODE_DISCLAIMER.contains("EAC"));
         assert!(PACKET_MODE_DISCLAIMER.contains("BattlEye"));
         assert!(PACKET_MODE_DISCLAIMER.contains("PUA"));
-        assert!(PACKET_MODE_DISCLAIMER.to_ascii_lowercase().contains("last-resort"));
+        assert!(PACKET_MODE_DISCLAIMER
+            .to_ascii_lowercase()
+            .contains("last-resort"));
         assert!(!PACKET_MODE_DISCLAIMER.contains('\u{2014}'));
 
         // Non-packet engines are always allowed.

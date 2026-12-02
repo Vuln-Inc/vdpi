@@ -17,6 +17,7 @@ const TAB_BY_DIGIT: Record<string, NavTab> = {
   "4": "diagnostics",
   "5": "settings",
   "6": "installation",
+  "7": "console",
 };
 
 const TAB_BY_CODE: Record<string, NavTab> = {
@@ -26,6 +27,7 @@ const TAB_BY_CODE: Record<string, NavTab> = {
   Digit4: "diagnostics",
   Digit5: "settings",
   Digit6: "installation",
+  Digit7: "console",
   Comma: "settings",
 };
 

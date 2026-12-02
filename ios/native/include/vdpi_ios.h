@@ -142,6 +142,9 @@ void vdpi_ios_clear_cache(void);
  */
 char *vdpi_ios_snapshot_json(void);
 
+/** Bounded support log. Free with `vdpi_ios_string_free`. */
+char *vdpi_ios_console_text(void);
+
 /**
  * Runs live DoH and rustls TLS 1.3/1.2 connectivity diagnostics using `config_json`.
  * Returns a newly allocated UTF-8 JSON `DoctorReport`. Must be freed with `vdpi_ios_string_free`.

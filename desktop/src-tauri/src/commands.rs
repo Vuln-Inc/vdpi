@@ -34,6 +34,7 @@ struct ServiceOperationGuard {
 
 impl ServiceOperationGuard {
     async fn acquire(app: &AppHandle, op: ServiceOperationDto) -> Self {
+        crate::console::record("info", "operation", format!("{op:?} started"));
         let app_clone = app.clone();
         let emitted_snapshot = tokio::task::spawn_blocking(move || {
             let state = app_clone.try_state::<DesktopAppState>()?;
@@ -72,6 +73,7 @@ impl ServiceOperationGuard {
     }
 
     fn disarm(&mut self) {
+        crate::console::record("debug", "operation", "status refresh completed");
         self.armed = false;
     }
 }
@@ -81,6 +83,11 @@ impl Drop for ServiceOperationGuard {
         if !self.armed {
             return;
         }
+        crate::console::record(
+            "warn",
+            "operation",
+            "operation interrupted before final status refresh",
+        );
         if let Some(state) = self.app.try_state::<DesktopAppState>() {
             let cleared_snapshot = {
                 let _snapshot_guard = state
@@ -99,11 +106,10 @@ impl Drop for ServiceOperationGuard {
             };
             if let Some(cleared_arc) = cleared_snapshot {
                 if crate::is_main_window_actively_visible(&self.app) {
-                    if let Err(err) = self.app.emit_to(
-                        tray::MAIN_WINDOW_LABEL,
-                        STATUS_EVENT_NAME,
-                        &*cleared_arc,
-                    ) {
+                    if let Err(err) =
+                        self.app
+                            .emit_to(tray::MAIN_WINDOW_LABEL, STATUS_EVENT_NAME, &*cleared_arc)
+                    {
                         debug!(
                             error = %err,
                             "failed to emit cleared pending vdpi://status event on abnormal drop"
@@ -161,6 +167,9 @@ pub(crate) fn busy_result_for_operation(active_op: Option<ServiceOperationDto>) 
         }
         Some(ServiceOperationDto::UpdatingApp) => {
             "Desktop application update is already in progress.".to_string()
+        }
+        Some(ServiceOperationDto::ProvisioningWintun) => {
+            "Wintun setup is already in progress.".to_string()
         }
         Some(ServiceOperationDto::InstallingPacketDriver) => {
             "Packet driver installation is already in progress.".to_string()
@@ -361,9 +370,7 @@ async fn refresh_and_broadcast_status_with_readiness(
 
     tray::update_tray_visuals(app, &final_snapshot);
     if crate::is_main_window_actively_visible(app) {
-        if let Err(err) =
-            app.emit_to(tray::MAIN_WINDOW_LABEL, STATUS_EVENT_NAME, &final_snapshot)
-        {
+        if let Err(err) = app.emit_to(tray::MAIN_WINDOW_LABEL, STATUS_EVENT_NAME, &final_snapshot) {
             debug!(error = %err, "failed to emit vdpi://status event");
         }
     }
@@ -456,8 +463,8 @@ pub async fn handle_tray_toggle_protection(
     }
 
     let app_for_target = app.clone();
-    let target = tokio::task::spawn_blocking(move || resolve_toggle_target(&app_for_target, None))
-        .await;
+    let target =
+        tokio::task::spawn_blocking(move || resolve_toggle_target(&app_for_target, None)).await;
 
     let mut action_result = match target {
         Ok(Ok(should_connect)) => {
@@ -675,9 +682,10 @@ pub async fn toggle_protection(
     let busy_guard = TrayToggleBusyGuard::acquire(&app);
 
     let app_for_target = app.clone();
-    let target = tokio::task::spawn_blocking(move || resolve_toggle_target(&app_for_target, connect))
-        .await
-        .map_err(|err| format!("Failed to resolve protection state: {err}"))?;
+    let target =
+        tokio::task::spawn_blocking(move || resolve_toggle_target(&app_for_target, connect))
+            .await
+            .map_err(|err| format!("Failed to resolve protection state: {err}"))?;
 
     let should_connect = match target {
         Ok(should_connect) => should_connect,
@@ -777,7 +785,9 @@ pub async fn save_dns_rules(
         .await
         .map_err(|err| format!("Failed to save DNS and routing rules: {err}"))?;
 
-    let wait = if result.ok && result.needs_restart != Some(true) && result.message.contains("restarted")
+    let wait = if result.ok
+        && result.needs_restart != Some(true)
+        && result.message.contains("restarted")
     {
         ReadinessWait::Live
     } else {
@@ -817,7 +827,9 @@ pub async fn save_split_tunnel(
         .await
         .map_err(|err| format!("Failed to save split-tunnel configuration: {err}"))?;
 
-    let wait = if result.ok && result.needs_restart != Some(true) && result.message.contains("restarted")
+    let wait = if result.ok
+        && result.needs_restart != Some(true)
+        && result.message.contains("restarted")
     {
         ReadinessWait::Live
     } else {
@@ -1123,49 +1135,51 @@ pub async fn install_app_update(app: AppHandle) -> Result<ActionResultDto, Strin
     let mut op_guard = ServiceOperationGuard::acquire(&app, ServiceOperationDto::UpdatingApp).await;
     let outcome = crate::app_update::perform_app_self_update(&app).await;
 
-    match outcome {
-        crate::app_update::AppUpdateOutcome::InstalledAndRelaunched { latest_version } => {
-            op_guard.disarm();
-            state.set_quitting(true);
-            crate::wake_status_poller(&app);
-
-            let app_for_exit = app.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                sidecar::sweep_stale_temp_files();
-                tray::remove_tray_cleanly(&app_for_exit);
-                app_for_exit.exit(0);
-            });
-
-            Ok(ActionResultDto {
-                ok: true,
-                message: format!("Updated vdpi Desktop to {latest_version}. Restarting..."),
-                needs_restart: Some(true),
-                cancelled: None,
-                code: None,
-                snapshot: None,
-            })
-        }
+    let (message, code) = match outcome {
+        #[cfg(target_os = "windows")]
+        crate::app_update::AppUpdateOutcome::WindowsSetupStarted { latest_version } => (
+            format!("Starting Windows Setup for vdpi Desktop {latest_version}."),
+            Some(ActionErrorCodeDto::WindowsSetupStarted),
+        ),
+        crate::app_update::AppUpdateOutcome::InstalledAndRelaunched { latest_version } => (
+            format!("Updated vdpi Desktop to {latest_version}. Restarting..."),
+            None,
+        ),
         crate::app_update::AppUpdateOutcome::AlreadyUpToDate { current_version } => {
-            drop(op_guard);
-            Ok(ActionResultDto {
+            return Ok(ActionResultDto {
                 ok: true,
                 message: format!("vdpi Desktop is already up to date (v{current_version})."),
                 needs_restart: Some(false),
                 cancelled: None,
                 code: Some(ActionErrorCodeDto::AlreadyUpToDate),
                 snapshot: None,
-            })
+            });
         }
         crate::app_update::AppUpdateOutcome::Cancelled(message) => {
-            drop(op_guard);
-            Ok(ActionResultDto::cancelled(message))
+            return Ok(ActionResultDto::cancelled(message));
         }
         crate::app_update::AppUpdateOutcome::Failed(message) => {
-            drop(op_guard);
-            Ok(ActionResultDto::error(message))
+            return Ok(ActionResultDto::error(message));
         }
-    }
+    };
+    op_guard.disarm();
+    state.set_quitting(true);
+    crate::wake_status_poller(&app);
+    let app_for_exit = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        sidecar::sweep_stale_temp_files();
+        tray::remove_tray_cleanly(&app_for_exit);
+        app_for_exit.exit(0);
+    });
+    Ok(ActionResultDto {
+        ok: true,
+        message,
+        needs_restart: Some(true),
+        cancelled: None,
+        code,
+        snapshot: None,
+    })
 }
 
 #[tauri::command]
@@ -1406,6 +1420,31 @@ pub async fn install_packet_driver(app: AppHandle) -> Result<ActionResultDto, St
 }
 
 #[tauri::command]
+pub async fn provision_wintun(app: AppHandle) -> Result<ActionResultDto, String> {
+    let state = app.state::<DesktopAppState>();
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+    let Ok(_guard) = state.action_lock.try_lock() else {
+        return Ok(busy_result_for_operation(state.active_operation()));
+    };
+    if state.is_quitting() {
+        return Ok(shutting_down_result());
+    }
+
+    let op_guard =
+        ServiceOperationGuard::acquire(&app, ServiceOperationDto::ProvisioningWintun).await;
+    let mut result = tokio::task::spawn_blocking(actions::provision_wintun)
+        .await
+        .map_err(|err| format!("Failed to prepare Wintun: {err}"))?;
+    result.snapshot =
+        refresh_and_broadcast_status_with_readiness(&app, Some(op_guard), ReadinessWait::None)
+            .await
+            .ok();
+    Ok(result)
+}
+
+#[tauri::command]
 pub async fn remove_packet_driver(app: AppHandle) -> Result<ActionResultDto, String> {
     let state = app.state::<DesktopAppState>();
     if state.is_quitting() {
@@ -1483,7 +1522,9 @@ pub async fn save_lan_share(
         .await
         .map_err(|err| format!("Failed to save LAN Share settings: {err}"))?;
 
-    let wait = if result.ok && result.needs_restart != Some(true) && result.message.contains("restarted")
+    let wait = if result.ok
+        && result.needs_restart != Some(true)
+        && result.message.contains("restarted")
     {
         ReadinessWait::Live
     } else {
@@ -1928,6 +1969,7 @@ mod tests {
             Some(ServiceOperationDto::SwitchingEngine),
             Some(ServiceOperationDto::SavingConfig),
             Some(ServiceOperationDto::UpdatingApp),
+            Some(ServiceOperationDto::ProvisioningWintun),
             Some(ServiceOperationDto::InstallingPacketDriver),
             Some(ServiceOperationDto::RemovingPacketDriver),
             Some(ServiceOperationDto::ProbingNetwork),

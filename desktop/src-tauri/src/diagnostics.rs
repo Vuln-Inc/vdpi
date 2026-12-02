@@ -9,13 +9,13 @@ use vdpi_core::dns::{
     DnsResolver,
 };
 
-#[cfg(any(target_os = "windows", test))]
-use crate::models::{LiveTelemetryDto, WintunStatusDto};
 use crate::models::{
     AutoProbeHostResultDto, AutoProbeReportDto, CliVersionRelationDto, DesktopStatusSnapshotDto,
     DiagStatusDto, DiagnosticCheckItemDto, DiagnosticsReportDto, EngineModeDto, ServiceStateDto,
     SplitTunnelModeDto,
 };
+#[cfg(any(target_os = "windows", test))]
+use crate::models::{LiveTelemetryDto, WintunStatusDto};
 
 const DIAG_TIMEOUT: Duration = Duration::from_secs(5);
 const HTTP_PROBE_REQWEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -50,9 +50,7 @@ impl HttpProbePath {
                 "Direct (Proxy engine bound to non-loopback address - anti-DPI bypass not tested)"
                     .to_string()
             }
-            Self::Direct => {
-                "Direct (vdpi not running - anti-DPI bypass not tested)".to_string()
-            }
+            Self::Direct => "Direct (vdpi not running - anti-DPI bypass not tested)".to_string(),
         }
     }
 
@@ -525,7 +523,10 @@ fn evaluate_wintun_check(
     });
 
     let detail = cleaned_msg.or_else(|| {
-        Some("Extract all files from the release archive (keep wintun.dll beside vdpi.exe).".to_string())
+        Some(
+            "Extract all files from the release archive (keep wintun.dll beside vdpi.exe)."
+                .to_string(),
+        )
     });
 
     if tun_needed {
@@ -676,19 +677,19 @@ async fn run_dns_check(cfg: &RuntimeConfig) -> DiagnosticCheckItemDto {
     let (dns_addr, dns_display, transport, effective_doh) = doh_check_target(cfg);
     let started = Instant::now();
 
-    let resolver =
-        match DnsResolver::new(&dns_addr, cfg.dns_port, effective_doh, cfg.dns_ipv4_only) {
-            Ok(r) => r,
-            Err(err) => {
-                return format_dns_init_error(
-                    check_name,
-                    &dns_addr,
-                    &dns_display,
-                    &format!("{err:#}"),
-                    elapsed_ms(started),
-                );
-            }
-        };
+    let resolver = match DnsResolver::new(&dns_addr, cfg.dns_port, effective_doh, cfg.dns_ipv4_only)
+    {
+        Ok(r) => r,
+        Err(err) => {
+            return format_dns_init_error(
+                check_name,
+                &dns_addr,
+                &dns_display,
+                &format!("{err:#}"),
+                elapsed_ms(started),
+            );
+        }
+    };
 
     let outcome = tokio::time::timeout(DIAG_TIMEOUT, resolver.resolve(DNS_PROBE_HOST))
         .await
@@ -773,17 +774,15 @@ fn evaluate_http_probe_outcome(
                 }
             }
         }
-        HttpProbeOutcome::Response(code) if (300..400).contains(&code) => {
-            DiagnosticCheckItemDto {
-                id: id.to_string(),
-                name: name.to_string(),
-                target: display_target.to_string(),
-                status: DiagStatusDto::Warn,
-                latency_ms,
-                summary: format!("Unexpected redirect (HTTP {code}, possible captive portal)"),
-                detail: Some(path_desc),
-            }
-        }
+        HttpProbeOutcome::Response(code) if (300..400).contains(&code) => DiagnosticCheckItemDto {
+            id: id.to_string(),
+            name: name.to_string(),
+            target: display_target.to_string(),
+            status: DiagStatusDto::Warn,
+            latency_ms,
+            summary: format!("Unexpected redirect (HTTP {code}, possible captive portal)"),
+            detail: Some(path_desc),
+        },
         HttpProbeOutcome::Response(code) => DiagnosticCheckItemDto {
             id: id.to_string(),
             name: name.to_string(),
@@ -1222,7 +1221,9 @@ fn match_home_prefix(s: &str) -> Option<(usize, char)> {
     }
 
     // macOS: `/Users/`
-    if s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("/Users/")) {
+    if s.get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("/Users/"))
+    {
         return Some((7, '/'));
     }
 
@@ -1665,11 +1666,7 @@ fn format_redacted_report(
     // LAN/Tailscale IP leaks.
     lines
         .into_iter()
-        .flat_map(|line| {
-            line.split('\n')
-                .map(redact_report_line)
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|line| line.split('\n').map(redact_report_line).collect::<Vec<_>>())
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1713,14 +1710,20 @@ fn extract_json_object(raw: &str) -> Option<&str> {
     (end >= start).then_some(&raw[start..=end])
 }
 
-fn json_str_field<'a>(obj: &'a serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<&'a str> {
+fn json_str_field<'a>(
+    obj: &'a serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) -> Option<&'a str> {
     keys.iter()
         .find_map(|k| obj.get(*k).and_then(serde_json::Value::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
 
-fn json_bool_field(obj: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<bool> {
+fn json_bool_field(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) -> Option<bool> {
     keys.iter()
         .find_map(|k| obj.get(*k).and_then(serde_json::Value::as_bool))
 }
@@ -1755,6 +1758,7 @@ fn parse_auto_probe_json(
         .and_then(serde_json::Value::as_array);
 
     let mut hosts = Vec::new();
+    let mut inferred_dpi = false;
     if let Some(items) = hosts_arr {
         for item in items {
             let Some(hobj) = item.as_object() else {
@@ -1766,11 +1770,16 @@ fn parse_auto_probe_json(
             if host.is_empty() {
                 continue;
             }
+            // The CLI report records reachability and blocking separately. A failed
+            // TCP/DNS check alone does not establish DPI interference.
+            let reachable = json_bool_field(hobj, &["reachable"]);
+            let direct_blocked = json_bool_field(hobj, &["direct_blocked"]).unwrap_or(false);
+            let stage_number = json_u64_field(hobj, &["winning_stage"]);
             let direct_ok = json_bool_field(
                 hobj,
                 &["directOk", "direct_ok", "directPassed", "direct_passed"],
             )
-            .unwrap_or(false);
+            .unwrap_or(reachable == Some(true) && !direct_blocked && stage_number.is_none());
             let desync_ok = json_bool_field(
                 hobj,
                 &[
@@ -1781,7 +1790,15 @@ fn parse_auto_probe_json(
                     "passed",
                 ],
             )
-            .unwrap_or(direct_ok);
+            .unwrap_or_else(|| match reachable {
+                Some(ok) => ok && (stage_number.is_some() || direct_blocked),
+                None => direct_ok,
+            });
+            inferred_dpi |= if reachable.is_some() {
+                direct_blocked
+            } else {
+                !direct_ok && desync_ok
+            };
             let best_stage = json_str_field(
                 hobj,
                 &[
@@ -1792,7 +1809,9 @@ fn parse_auto_probe_json(
                     "stage",
                 ],
             )
-            .map(|s| sanitize_single_line(&redact_urls_in_text(s)));
+            .or_else(|| json_str_field(hobj, &["stage_label"]))
+            .map(|s| sanitize_single_line(&redact_urls_in_text(s)))
+            .or_else(|| stage_number.map(|stage| format!("Stage {stage}")));
             let latency_ms = json_u64_field(hobj, &["latencyMs", "latency_ms"]);
             let detail = json_str_field(hobj, &["detail", "message", "error"])
                 .map(|s| sanitize_single_line(&redact_urls_in_text(s)))
@@ -1816,15 +1835,14 @@ fn parse_auto_probe_json(
         }
     }
 
-    let dpi_detected = json_bool_field(obj, &["dpiDetected", "dpi_detected"])
-        .unwrap_or_else(|| hosts.iter().any(|h| !h.direct_ok));
+    let dpi_detected =
+        json_bool_field(obj, &["dpiDetected", "dpi_detected"]).unwrap_or(inferred_dpi);
     let dns_poisoned = json_bool_field(obj, &["dnsPoisoned", "dns_poisoned"]).unwrap_or(false);
-    let recommended_engine = json_str_field(
-        obj,
-        &["recommendedEngine", "recommended_engine", "engine"],
-    )
-    .and_then(parse_engine_mode_tag)
-    .unwrap_or(EngineModeDto::Tun);
+    let recommended_engine =
+        json_str_field(obj, &["recommendedEngine", "recommended_engine", "engine"])
+            .and_then(parse_engine_mode_tag)
+            .or_else(|| json_str_field(obj, &["recommended_mode"]).and_then(parse_engine_mode_tag))
+            .unwrap_or(EngineModeDto::Tun);
     let recommended_mode = json_str_field(
         obj,
         &[
@@ -1837,8 +1855,7 @@ fn parse_auto_probe_json(
         ],
     )
     .map(|s| sanitize_single_line(&redact_urls_in_text(s)));
-    let ran_at_ms =
-        json_u64_field(obj, &["ranAtMs", "ran_at_ms"]).unwrap_or(fallback_ran_at_ms);
+    let ran_at_ms = json_u64_field(obj, &["ranAtMs", "ran_at_ms"]).unwrap_or(fallback_ran_at_ms);
     let elapsed_ms = json_u64_field(
         obj,
         &["elapsedMs", "elapsed_ms", "durationMs", "duration_ms"],
@@ -1916,52 +1933,52 @@ async fn run_auto_probe_fallback(
         )
     };
 
-    let (dns_ok, hosts) = match tokio::time::timeout(AUTO_PROBE_FALLBACK_TIMEOUT, probe_future).await
-    {
-        Ok((dns_check, discord_check, roblox_check)) => {
-            let dns_ok = dns_check.status == DiagStatusDto::Pass;
-            let to_host = |check: DiagnosticCheckItemDto| {
-                let reachable = check.status == DiagStatusDto::Pass
-                    || (probe_path.is_direct()
-                        && check.status == DiagStatusDto::Warn
-                        && check.summary.contains("Reachable"));
-                AutoProbeHostResultDto {
-                    host: check.target,
-                    direct_ok: probe_path.is_direct() && reachable,
-                    desync_ok: reachable,
-                    best_stage: if !probe_path.is_direct() && reachable {
-                        Some("combo".to_string())
-                    } else {
-                        None
+    let (dns_ok, hosts) =
+        match tokio::time::timeout(AUTO_PROBE_FALLBACK_TIMEOUT, probe_future).await {
+            Ok((dns_check, discord_check, roblox_check)) => {
+                let dns_ok = dns_check.status == DiagStatusDto::Pass;
+                let to_host = |check: DiagnosticCheckItemDto| {
+                    let reachable = check.status == DiagStatusDto::Pass
+                        || (probe_path.is_direct()
+                            && check.status == DiagStatusDto::Warn
+                            && check.summary.contains("Reachable"));
+                    AutoProbeHostResultDto {
+                        host: check.target,
+                        direct_ok: probe_path.is_direct() && reachable,
+                        desync_ok: reachable,
+                        best_stage: if !probe_path.is_direct() && reachable {
+                            Some("combo".to_string())
+                        } else {
+                            None
+                        },
+                        latency_ms: check.latency_ms,
+                        detail: sanitize_single_line(&redact_urls_in_text(&check.summary)),
+                    }
+                };
+                (dns_ok, vec![to_host(discord_check), to_host(roblox_check)])
+            }
+            Err(_) => (
+                false,
+                vec![
+                    AutoProbeHostResultDto {
+                        host: "discord.com".to_string(),
+                        direct_ok: false,
+                        desync_ok: false,
+                        best_stage: None,
+                        latency_ms: Some(AUTO_PROBE_FALLBACK_TIMEOUT.as_millis() as u64),
+                        detail: "Auto-probe timed out after 5s".to_string(),
                     },
-                    latency_ms: check.latency_ms,
-                    detail: sanitize_single_line(&redact_urls_in_text(&check.summary)),
-                }
-            };
-            (dns_ok, vec![to_host(discord_check), to_host(roblox_check)])
-        }
-        Err(_) => (
-            false,
-            vec![
-                AutoProbeHostResultDto {
-                    host: "discord.com".to_string(),
-                    direct_ok: false,
-                    desync_ok: false,
-                    best_stage: None,
-                    latency_ms: Some(AUTO_PROBE_FALLBACK_TIMEOUT.as_millis() as u64),
-                    detail: "Auto-probe timed out after 5s".to_string(),
-                },
-                AutoProbeHostResultDto {
-                    host: "clientsettings.roblox.com".to_string(),
-                    direct_ok: false,
-                    desync_ok: false,
-                    best_stage: None,
-                    latency_ms: Some(AUTO_PROBE_FALLBACK_TIMEOUT.as_millis() as u64),
-                    detail: "Auto-probe timed out after 5s".to_string(),
-                },
-            ],
-        ),
-    };
+                    AutoProbeHostResultDto {
+                        host: "clientsettings.roblox.com".to_string(),
+                        direct_ok: false,
+                        desync_ok: false,
+                        best_stage: None,
+                        latency_ms: Some(AUTO_PROBE_FALLBACK_TIMEOUT.as_millis() as u64),
+                        detail: "Auto-probe timed out after 5s".to_string(),
+                    },
+                ],
+            ),
+        };
 
     let any_failed = hosts.iter().any(|h| !h.desync_ok);
     let dpi_detected = any_failed || hosts.iter().any(|h| !h.direct_ok);
@@ -2046,7 +2063,10 @@ mod tests {
         }
     }
 
-    fn sample_status(engine: EngineModeDto, live: Option<LiveTelemetryDto>) -> DesktopStatusSnapshotDto {
+    fn sample_status(
+        engine: EngineModeDto,
+        live: Option<LiveTelemetryDto>,
+    ) -> DesktopStatusSnapshotDto {
         DesktopStatusSnapshotDto {
             snapshot_seq: 1,
             app_version: "0.6.0".to_string(),
@@ -2141,7 +2161,10 @@ mod tests {
             9,
         );
         assert_eq!(init_err.status, DiagStatusDto::Fail);
-        assert_eq!(init_err.summary, "Resolver init failed (https://dns.nextdns.io)");
+        assert_eq!(
+            init_err.summary,
+            "Resolver init failed (https://dns.nextdns.io)"
+        );
         let init_detail = init_err.detail.as_deref().unwrap_or("");
         assert!(init_detail.contains("https://dns.nextdns.io"));
         assert!(!init_detail.contains("a1b2c3secret"));
@@ -2257,7 +2280,10 @@ mod tests {
             assert_eq!(resolved, HttpProbePath::DirectNonLoopbackProxy);
             assert!(resolved.is_direct());
             let desc = resolved.description();
-            assert!(!desc.contains("vdpi not running"), "unexpected desc: {desc}");
+            assert!(
+                !desc.contains("vdpi not running"),
+                "unexpected desc: {desc}"
+            );
             assert!(desc.contains("non-loopback"), "unexpected desc: {desc}");
         }
 
@@ -2387,12 +2413,8 @@ mod tests {
         assert_eq!(full_vpn_off.status, DiagStatusDto::Warn);
         assert!(full_vpn_off.summary.contains("ProtonVPN"));
 
-        let no_vpn_off = evaluate_vpn_scope(
-            &VpnScope::None,
-            VpnCoexistence::Off,
-            "All apps",
-            Some(1),
-        );
+        let no_vpn_off =
+            evaluate_vpn_scope(&VpnScope::None, VpnCoexistence::Off, "All apps", Some(1));
         assert_eq!(no_vpn_off.status, DiagStatusDto::Pass);
 
         let overlay = evaluate_vpn_scope(
@@ -2418,7 +2440,9 @@ mod tests {
             None,
         );
         assert_eq!(ready_stopped_wintun.status, DiagStatusDto::Pass);
-        assert!(ready_stopped_wintun.summary.contains("SHA-256 verified on disk"));
+        assert!(ready_stopped_wintun
+            .summary
+            .contains("SHA-256 verified on disk"));
         assert!(ready_stopped_wintun
             .detail
             .as_deref()
@@ -2448,7 +2472,9 @@ mod tests {
             None,
         );
         assert_eq!(missing_wintun_tun.status, DiagStatusDto::Fail);
-        assert!(missing_wintun_tun.summary.contains("corrupted or mismatched"));
+        assert!(missing_wintun_tun
+            .summary
+            .contains("corrupted or mismatched"));
 
         let missing_wintun_proxy = evaluate_wintun_check(
             &WintunStatusDto {
@@ -2548,8 +2574,7 @@ mod tests {
         // must also surface paused/yielded VPN conflict guidance (matching line 850).
         let mut inactive_live = sample_live_telemetry(EngineModeDto::Tun);
         inactive_live.running = false;
-        let mut vpn_yielded_inactive_live =
-            sample_status(EngineModeDto::Tun, Some(inactive_live));
+        let mut vpn_yielded_inactive_live = sample_status(EngineModeDto::Tun, Some(inactive_live));
         vpn_yielded_inactive_live.service_state = ServiceStateDto::Running;
         vpn_yielded_inactive_live.vpn_conflict = Some("WireGuard".to_string());
         let vpn_yielded_inactive = evaluate_service_hygiene_check(&vpn_yielded_inactive_live);
@@ -2575,7 +2600,9 @@ mod tests {
         missing_bundle.cli_version_relation = CliVersionRelationDto::BundledMissing;
         let missing_bundle_check = evaluate_service_hygiene_check(&missing_bundle);
         assert_eq!(missing_bundle_check.status, DiagStatusDto::Fail);
-        assert!(missing_bundle_check.summary.contains("Bundled vdpi CLI missing"));
+        assert!(missing_bundle_check
+            .summary
+            .contains("Bundled vdpi CLI missing"));
 
         // Running service with live telemetry but RepairNeeded (unreadable/missing disk binary)
         // must WARN instead of falsely reporting Pass.
@@ -2739,10 +2766,7 @@ mod tests {
     #[test]
     fn utc_iso8601_conversion_handles_epoch_leap_days_and_recent_dates() {
         assert_eq!(format_utc_iso8601(0), "1970-01-01T00:00:00Z");
-        assert_eq!(
-            format_utc_iso8601(951_827_696_000),
-            "2000-02-29T12:34:56Z"
-        );
+        assert_eq!(format_utc_iso8601(951_827_696_000), "2000-02-29T12:34:56Z");
         assert_eq!(
             format_utc_iso8601(1_709_164_800_000),
             "2024-02-29T00:00:00Z"
@@ -2856,7 +2880,13 @@ mod tests {
         }];
 
         let text = format_redacted_report(&status, 42, &raw_checks);
-        for secret in ["rawTokenA", "rawTokenB", "rawTokenC", "rawTokenD", "q=secret"] {
+        for secret in [
+            "rawTokenA",
+            "rawTokenB",
+            "rawTokenC",
+            "rawTokenD",
+            "q=secret",
+        ] {
             assert!(
                 !text.contains(secret),
                 "format_redacted_report leaked {secret:?}:\n{text}"
@@ -2950,7 +2980,9 @@ mod tests {
             "peer:2606:4700:4700::1111 2606:4700:fe80::99"
         );
         assert_eq!(
-            redact_private_ipv6_addresses("mapped: ::ffff:c0a8:0105, ::ffff:6440:0001, ::ffff:192.168.1.5"),
+            redact_private_ipv6_addresses(
+                "mapped: ::ffff:c0a8:0105, ::ffff:6440:0001, ::ffff:192.168.1.5"
+            ),
             "mapped: [LAN_IPV6], [LAN_IPV6], [LAN_IPV6]"
         );
         assert_eq!(
@@ -2964,8 +2996,8 @@ mod tests {
     }
 
     #[test]
-    fn format_redacted_report_redacts_cgnat_ipv4_and_private_ipv6_while_preserving_public_resolvers()
-    {
+    fn format_redacted_report_redacts_cgnat_ipv4_and_private_ipv6_while_preserving_public_resolvers(
+    ) {
         let mut status = sample_status(EngineModeDto::Tun, None);
         status.config_warning = Some(
             r"Could not read C:\Users\John Doe\AppData\Roaming\vdpi\config.toml via 100.100.100.100 or fd7a:115c:a1e0::1"
@@ -3059,6 +3091,50 @@ mod tests {
     }
 
     #[test]
+    fn auto_probe_counts_tls_replies_from_the_cli_report() {
+        let report = serde_json::json!({
+            "ok": true,
+            "recommended_mode": "proxy",
+            "elapsed_ms": 329,
+            "winning_stage": 1,
+            "stage_label": "ComboMultiRecord",
+            "detail": "TLS replies received",
+            "hosts": [
+                {"host": "discord.com", "reachable": true, "winning_stage": 1,
+                 "stage_label": "ComboMultiRecord", "latency_ms": 109, "direct_blocked": false,
+                 "detail": "direct ok; TLS ServerHello via Stage 1 (ComboMultiRecord)"},
+                {"host": "gateway.discord.gg", "reachable": true, "winning_stage": null,
+                 "stage_label": null, "latency_ms": 112, "direct_blocked": false,
+                 "detail": "direct TLS ServerHello ok (desync probe failed: timed out)"},
+                {"host": "www.roblox.com", "reachable": false, "winning_stage": null,
+                 "stage_label": null, "latency_ms": 140, "direct_blocked": false,
+                 "detail": "TCP connect timed out"}
+            ]
+        });
+        let parsed = parse_auto_probe_json(&report.to_string(), 0, 0).unwrap();
+        assert_eq!(
+            parsed
+                .hosts
+                .iter()
+                .filter(|h| h.direct_ok || h.desync_ok)
+                .count(),
+            2
+        );
+        assert!(parsed.hosts[0].desync_ok);
+        assert_eq!(
+            parsed.hosts[0].best_stage.as_deref(),
+            Some("ComboMultiRecord")
+        );
+        assert!(parsed.hosts[1].direct_ok);
+        assert!(!parsed.hosts[1].desync_ok);
+        assert!(
+            !parsed.dpi_detected,
+            "ordinary TCP failure is not proof of DPI"
+        );
+        assert_eq!(parsed.recommended_engine, EngineModeDto::Proxy);
+    }
+
+    #[test]
     fn auto_probe_json_parser_handles_camel_and_snake_case_and_packet_engine() {
         let camel_json = r#"{"ranAtMs":1700000000,"elapsedMs":1840,"dpiDetected":true,"dnsPoisoned":false,"recommendedEngine":"packet","recommendedMode":"combo","summary":"Strict DPI detected","hosts":[{"host":"discord.com","directOk":false,"desyncOk":true,"bestStage":"Stage 5","latencyMs":92,"detail":"Succeeded via desync"}]}"#;
         let parsed = parse_auto_probe_json(camel_json, 1, 2).expect("parse camelCase JSON");
@@ -3093,7 +3169,10 @@ mod tests {
             EngineModeDto::Packet,
             Some(sample_live_telemetry(EngineModeDto::Packet)),
         );
-        assert_eq!(resolve_http_probe_path(&packet_status), HttpProbePath::Packet);
+        assert_eq!(
+            resolve_http_probe_path(&packet_status),
+            HttpProbePath::Packet
+        );
         assert_eq!(engine_label(EngineModeDto::Packet), "Packet");
     }
 }

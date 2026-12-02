@@ -84,6 +84,7 @@ const en = {
   btnDownloadPacketDriver: "Download & Verify Driver",
   btnDownloadingPacketDriver: "Downloading driver...",
   btnRemovePacketDriver: "Remove Driver",
+  packetDriverRemovalBlocked: "Switch to TUN or Proxy and wait for WinDivert to unload before removing the driver files.",
   btnRemovingPacketDriver: "Removing driver...",
   packetDriverProgressDownloading: "Downloading official WinDivert archive...",
   packetDriverProgressVerifying: "Verifying SHA-256 checksums...",
@@ -117,6 +118,8 @@ const en = {
   wintunMissingTitle: "wintun.dll is required for TUN Mode",
   wintunMissingDesc:
     "Place wintun.dll next to vdpi.exe in the application folder, or select Proxy Mode instead.",
+  wintunProvisionDesc:
+    "Download verified Wintun for TUN Mode. Windows may ask for administrator permission. Proxy Mode works without Wintun.",
   wintunInvalidTitle: "wintun.dll failed SHA-256 verification",
   wintunInvalidDesc:
     "The wintun.dll file in the application folder does not match the expected SHA-256 hash and may be corrupted or outdated. Replace it with the official copy from the vdpi release archive, or use Proxy Mode instead.",
@@ -423,6 +426,7 @@ const tr: InstallationDict = {
   btnDownloadPacketDriver: "Sürücüyü İndir ve Doğrula",
   btnDownloadingPacketDriver: "Sürücü indiriliyor...",
   btnRemovePacketDriver: "Sürücüyü Kaldır",
+  packetDriverRemovalBlocked: "Sürücü dosyalarını kaldırmadan önce TUN veya Proxy moduna geçin ve WinDivert’in devre dışı kalmasını bekleyin.",
   btnRemovingPacketDriver: "Sürücü kaldırılıyor...",
   packetDriverProgressDownloading: "Resmi WinDivert arşivi indiriliyor...",
   packetDriverProgressVerifying: "SHA-256 doğrulama toplamları denetleniyor...",
@@ -456,6 +460,8 @@ const tr: InstallationDict = {
   wintunMissingTitle: "TUN Modu için wintun.dll gerekli",
   wintunMissingDesc:
     "wintun.dll dosyasını uygulama klasöründe vdpi.exe yanına yerleştirin veya bunun yerine Proxy Modunu seçin.",
+  wintunProvisionDesc:
+    "TUN Modu için doğrulanmış Wintun'u indirin. Windows yönetici onayı isteyebilir. Proxy Modu Wintun olmadan çalışır.",
   wintunInvalidTitle: "wintun.dll SHA-256 doğrulamasından geçemedi",
   wintunInvalidDesc:
     "Uygulama klasöründeki wintun.dll dosyası beklenen SHA-256 karmasıyla eşleşmiyor; bozuk veya eski olabilir. Resmi vdpi sürüm arşivindeki kopyayla değiştirin veya bunun yerine Proxy Modunu kullanın.",

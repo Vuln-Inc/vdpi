@@ -70,6 +70,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.7.1" date="2026-12-02" type="stable">
+      <url type="details">https://github.com/Vuln-Inc/vdpi/releases/tag/v0.7.1</url>
+      <description>
+        <p>Added a local Console for client events and corrected the Auto-Probe results in Diagnostics.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-02" type="stable">
       <url type="details">https://github.com/Vuln-Inc/vdpi/releases/tag/v0.7.0</url>
       <description>

@@ -22,7 +22,6 @@ pub const WINDIVERT_X86_SYS_SHA256: &str =
     "2f43f4251be4d72dd56c91bf6cce475d379eb9ba6c4dda2be3022ea633d5e807";
 
 const SHA256_READ_CHUNK_BYTES: usize = 64 * 1024;
-const DRIVER_REMOVAL_FILENAMES: &[&str] = &["WinDivert.dll", "WinDivert64.sys", "WinDivert32.sys"];
 
 #[cfg(windows)]
 const MAX_WINDIVERT_ZIP_BYTES: u64 = 10 * 1024 * 1024;
@@ -86,16 +85,8 @@ fn current_windows_arch_spec() -> Option<DriverArchSpec<'static>> {
 pub fn default_packet_driver_dir() -> PathBuf {
     #[cfg(windows)]
     {
-        if let Ok(program_data) = std::env::var("ProgramData") {
-            let trimmed = program_data.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed)
-                    .join("vdpi")
-                    .join("runtime")
-                    .join("packet");
-            }
-        }
-        PathBuf::from(r"C:\ProgramData\vdpi\runtime\packet")
+        win_impl::owned_driver_dir()
+            .unwrap_or_else(|_| PathBuf::from(r"C:\ProgramData\vdpi\runtime\packet"))
     }
     #[cfg(not(windows))]
     {
@@ -134,8 +125,12 @@ pub fn sha256_bytes(data: &[u8]) -> String {
 /// Computes the lowercase 64-character SHA-256 hex digest of a regular file on disk.
 /// Refuses symlinks and non-regular files to fail closed against path substitution.
 pub fn sha256_file(path: &Path) -> Result<String> {
-    let meta = fs::symlink_metadata(path)
-        .with_context(|| format!("failed to inspect {} before SHA-256 hashing", path.display()))?;
+    let meta = fs::symlink_metadata(path).with_context(|| {
+        format!(
+            "failed to inspect {} before SHA-256 hashing",
+            path.display()
+        )
+    })?;
     if !meta.file_type().is_file() {
         bail!(
             "refusing to hash non-regular file or symlink at {}",
@@ -143,8 +138,12 @@ pub fn sha256_file(path: &Path) -> Result<String> {
         );
     }
 
-    let mut file = fs::File::open(path)
+    let file = fs::File::open(path)
         .with_context(|| format!("failed to open {} for SHA-256 hashing", path.display()))?;
+    sha256_reader(file).with_context(|| format!("failed reading {} during SHA-256", path.display()))
+}
+
+fn sha256_reader(mut file: impl Read) -> io::Result<String> {
     let mut ctx = Sha256Context::new(&SHA256);
     let mut buf = [0u8; SHA256_READ_CHUNK_BYTES];
 
@@ -153,10 +152,7 @@ pub fn sha256_file(path: &Path) -> Result<String> {
             Ok(0) => break,
             Ok(n) => ctx.update(&buf[..n]),
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) => {
-                return Err(err)
-                    .with_context(|| format!("failed reading {} during SHA-256", path.display()));
-            }
+            Err(err) => return Err(err),
         }
     }
 
@@ -391,7 +387,10 @@ fn select_windivert_archive_members(
         }
 
         validate_archive_entry(entry)?;
-        if segments.iter().any(|s| s.is_empty() || *s == "." || *s == "..") {
+        if segments
+            .iter()
+            .any(|s| s.is_empty() || *s == "." || *s == "..")
+        {
             bail!("archive entry has invalid path segment: {entry}");
         }
 
@@ -541,27 +540,71 @@ fn install_staged_driver_files(
         return Err(err);
     }
 
-    verify_file_sha256(&dest_dll, spec.dll_sha256)
-        .with_context(|| format!("post-install SHA-256 check failed for {}", dest_dll.display()))?;
-    verify_file_sha256(&dest_sys, spec.sys_sha256)
-        .with_context(|| format!("post-install SHA-256 check failed for {}", dest_sys.display()))?;
+    verify_file_sha256(&dest_dll, spec.dll_sha256).with_context(|| {
+        format!(
+            "post-install SHA-256 check failed for {}",
+            dest_dll.display()
+        )
+    })?;
+    verify_file_sha256(&dest_sys, spec.sys_sha256).with_context(|| {
+        format!(
+            "post-install SHA-256 check failed for {}",
+            dest_sys.display()
+        )
+    })?;
 
     Ok(())
 }
 
-fn remove_driver_files_in_dir(dir: &Path) -> Result<()> {
-    for filename in DRIVER_REMOVAL_FILENAMES {
-        let path = dir.join(filename);
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => {
-                return Err(err)
-                    .with_context(|| format!("failed to remove driver file {}", path.display()));
-            }
-        }
+// Retain only explicit local-drive paths. Do not expand environment variables,
+// resolve relative paths, or follow an SCM path to check its contents.
+#[cfg(any(windows, test))]
+fn local_driver_path(raw: &str) -> Option<&str> {
+    let raw = raw
+        .strip_prefix('"')
+        .map_or(Some(raw), |p| p.strip_suffix('"'))?;
+    let path = raw
+        .strip_prefix(r"\??\")
+        .or_else(|| raw.strip_prefix(r"\\?\"))
+        .unwrap_or(raw);
+    let [drive, b':', b'\\', ..] = path.as_bytes() else {
+        return None;
+    };
+    (drive.is_ascii_alphabetic()
+        && path[3..].split('\\').all(|part| {
+            !part.is_empty()
+                && !part.ends_with(['.', ' '])
+                && !part.contains(['/', ':', '"', '%', '~', '*', '?', '<', '>', '|'])
+                && !part.chars().any(char::is_control)
+        }))
+    .then_some(path)
+}
+
+#[cfg(any(windows, test))]
+fn should_delete_service(owned: &str, configured: &str, stopped: bool) -> Result<bool> {
+    let configured = local_driver_path(configured)
+        .context("cannot identify the WinDivert service binary path safely")?;
+    if !configured.eq_ignore_ascii_case(owned) {
+        return Ok(false);
     }
-    Ok(())
+    if configured != owned {
+        bail!(
+            "WinDivert path differs from the vdpi cache in case; file identity is not established"
+        );
+    }
+    if !stopped {
+        bail!("WinDivert is active; the configured path does not establish which driver is loaded or which apps use it. Retry after restarting Windows");
+    }
+    Ok(true)
+}
+
+#[cfg(any(windows, test))]
+fn remove_after_service_cleanup(
+    cleanup_service: impl FnOnce() -> Result<()>,
+    remove_files: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    cleanup_service()?;
+    remove_files()
 }
 
 #[cfg(target_os = "linux")]
@@ -700,29 +743,30 @@ where
     }
 }
 
-/// Removes downloaded WinDivert driver binaries cleanly, stopping the Windows driver service first.
+/// Removes only pinned WinDivert binaries from the vdpi cache, after safe SCM cleanup.
 pub fn remove_driver_files(dir_override: Option<&Path>) -> Result<()> {
     #[cfg(windows)]
     {
-        if let Err(err) = stop_and_delete_windivert_service() {
-            tracing::warn!(
-                error = %err,
-                "failed to stop and delete WinDivert service before removing driver files"
-            );
-        }
-        let dir = dir_override
-            .map(Path::to_path_buf)
-            .unwrap_or_else(default_packet_driver_dir);
-        remove_driver_files_in_dir(&dir)
+        win_impl::cleanup_owned_windivert(dir_override, true)
     }
 
     #[cfg(not(windows))]
     {
         if let Some(dir) = dir_override {
-            remove_driver_files_in_dir(dir)
-        } else {
-            Ok(())
+            for filename in ["WinDivert.dll", "WinDivert64.sys", "WinDivert32.sys"] {
+                let path = dir.join(filename);
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(err).with_context(|| {
+                            format!("failed to remove driver file {}", path.display())
+                        })
+                    }
+                }
+            }
         }
+        Ok(())
     }
 }
 
@@ -732,28 +776,46 @@ mod win_impl {
     use std::ffi::OsString;
     use std::io::Write;
     use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     use std::ptr;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     use windows_sys::Win32::Foundation::{
-        GetLastError, ERROR_SERVICE_CANNOT_ACCEPT_CTRL, ERROR_SERVICE_DOES_NOT_EXIST,
-        ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE,
+        ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE,
     };
     use windows_sys::Win32::System::Services::{
-        CloseServiceHandle, ControlService, DeleteService, OpenSCManagerW, OpenServiceW,
-        QueryServiceStatus, SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_CONTROL_STOP,
-        SERVICE_QUERY_STATUS, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED,
+        CloseServiceHandle, DeleteService, OpenSCManagerW, OpenServiceW, QueryServiceConfigW,
+        QueryServiceStatus, QUERY_SERVICE_CONFIGW, SC_HANDLE, SC_MANAGER_CONNECT,
+        SERVICE_DEMAND_START, SERVICE_KERNEL_DRIVER, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS,
+        SERVICE_STATUS, SERVICE_STOPPED,
     };
 
-    const WINDIVERT_SERVICE_NAMES: &[&str] = &["WinDivert", "WinDivert1.4"];
+    const WINDIVERT_V2_SERVICE: &str = "WinDivert";
+    const WINDIVERT_SERVICE_NAMES: &[&str] = &["WinDivert1.4", WINDIVERT_V2_SERVICE];
     const WIN32_DELETE: u32 = 0x0001_0000;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(3);
-    const SERVICE_STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
+    const SERVICE_REMOVAL_TIMEOUT: Duration = Duration::from_secs(2);
+    const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(50);
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_LIST_DIRECTORY: u32 = 1;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const GENERIC_READ: u32 = 0x8000_0000;
     const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
     const DOWNLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(120);
+    const CACHE_FILES: &[(&str, &[&str])] = &[
+        (
+            X64_ARCH_SPEC.dll_filename,
+            &[X64_ARCH_SPEC.dll_sha256, X86_ARCH_SPEC.dll_sha256],
+        ),
+        (X64_ARCH_SPEC.sys_filename, &[X64_ARCH_SPEC.sys_sha256]),
+        (X86_ARCH_SPEC.sys_filename, &[X86_ARCH_SPEC.sys_sha256]),
+    ];
 
     static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -851,96 +913,380 @@ mod win_impl {
         false
     }
 
-    pub(super) fn stop_and_delete_windivert_service_impl() -> Result<()> {
-        // SAFETY: Passing null machine/database opens the local active SCM database.
-        let scm_raw = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
-        let Some(scm) = ScHandleGuard::new(scm_raw) else {
-            // SAFETY: `GetLastError` reads thread-local Win32 error state.
-            let err = unsafe { GetLastError() };
-            bail!("OpenSCManagerW failed with Win32 error {err}");
+    pub(super) fn owned_driver_dir() -> Result<PathBuf> {
+        #[link(name = "shell32")]
+        extern "system" {
+            fn SHGetKnownFolderPath(
+                id: *const windows_sys::core::GUID,
+                flags: u32,
+                token: *mut std::ffi::c_void,
+                path: *mut *mut u16,
+            ) -> i32;
+        }
+        #[link(name = "ole32")]
+        extern "system" {
+            fn CoTaskMemFree(value: *mut std::ffi::c_void);
+        }
+        let id = windows_sys::core::GUID::from_u128(0x62ab5d82_fdc1_4dc3_a9dd_070d1d495d97);
+        let mut path = ptr::null_mut();
+        // SAFETY: `id` is the ProgramData GUID and `path` is a writable output pointer.
+        let hr = unsafe { SHGetKnownFolderPath(&id, 0, ptr::null_mut(), &mut path) };
+        let result = if hr >= 0 && !path.is_null() {
+            // SAFETY: The API returns a NUL-terminated string in task-allocated memory.
+            let len = (0..).take_while(|&i| unsafe { *path.add(i) } != 0).count();
+            let wide = unsafe { std::slice::from_raw_parts(path, len) };
+            Ok(PathBuf::from(OsString::from_wide(wide)).join(r"vdpi\runtime\packet"))
+        } else {
+            Err(anyhow::anyhow!(
+                "could not resolve the Windows ProgramData folder ({hr:#x})"
+            ))
         };
+        // SAFETY: The API requires CoTaskMemFree even on failure; null is legal.
+        unsafe { CoTaskMemFree(path.cast()) };
+        result
+    }
 
-        for service_name in WINDIVERT_SERVICE_NAMES {
-            let wide_name = to_wide_null(service_name);
-            let access = SERVICE_STOP | SERVICE_QUERY_STATUS | WIN32_DELETE;
-            // SAFETY: `scm` is valid and `wide_name` is a NUL-terminated UTF-16 string.
-            let svc_raw = unsafe { OpenServiceW(scm.raw(), wide_name.as_ptr(), access) };
-            let Some(svc) = ScHandleGuard::new(svc_raw) else {
-                // SAFETY: `GetLastError` reads thread-local Win32 error state.
-                let err = unsafe { GetLastError() };
-                if err == ERROR_SERVICE_DOES_NOT_EXIST {
-                    continue;
+    // Hold the local cache path open without sharing delete access. Reject reparse points
+    // before descending. Verification and removal of each file use the same handle.
+    pub(super) fn lock_cache_path(dir: &Path) -> Result<Vec<fs::File>> {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        let text = dir
+            .to_str()
+            .context("WinDivert cache path is not Unicode")?;
+        let local = local_driver_path(text)
+            .filter(|p| *p == text)
+            .context("WinDivert cache is not a plain local drive path")?;
+        let root = to_wide_null(&local[..3]);
+        // SAFETY: `root` is a NUL-terminated drive root.
+        if unsafe { GetDriveTypeW(root.as_ptr()) } != 3
+        /* DRIVE_FIXED */
+        {
+            bail!("WinDivert cache is not on a fixed drive");
+        }
+        let ancestors: Vec<_> = dir.ancestors().collect();
+        let mut guards = Vec::new();
+        for path in ancestors.into_iter().rev() {
+            let file = match fs::OpenOptions::new()
+                .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+            {
+                Ok(file) => file,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("failed to inspect {}", path.display()))
                 }
-                bail!("OpenServiceW('{service_name}') failed with Win32 error {err}");
             };
-
-            let mut status = SERVICE_STATUS::default();
-            let mut stopped = false;
-
-            // SAFETY: `svc` is valid and `status` is a writable `SERVICE_STATUS`.
-            let ctrl_ok =
-                unsafe { ControlService(svc.raw(), SERVICE_CONTROL_STOP, &mut status) };
-            if ctrl_ok != 0 {
-                if status.dwCurrentState == SERVICE_STOPPED {
-                    stopped = true;
-                }
-            } else {
-                // SAFETY: `GetLastError` reads thread-local Win32 error state.
-                let err = unsafe { GetLastError() };
-                if err == ERROR_SERVICE_NOT_ACTIVE || err == ERROR_SERVICE_DOES_NOT_EXIST {
-                    stopped = true;
-                } else if err != ERROR_SERVICE_CANNOT_ACCEPT_CTRL {
-                    bail!(
-                        "ControlService(SERVICE_CONTROL_STOP, '{service_name}') failed with Win32 error {err}"
-                    );
-                }
-            }
-
-            if !stopped {
-                let deadline = Instant::now() + SERVICE_STOP_TIMEOUT;
-                loop {
-                    let mut current = SERVICE_STATUS::default();
-                    // SAFETY: `svc` is valid and `current` is a writable `SERVICE_STATUS`.
-                    let q_ok = unsafe { QueryServiceStatus(svc.raw(), &mut current) };
-                    if q_ok != 0 {
-                        status = current;
-                        if current.dwCurrentState == SERVICE_STOPPED {
-                            stopped = true;
-                            break;
-                        }
-                    }
-                    if Instant::now() >= deadline {
-                        break;
-                    }
-                    std::thread::sleep(SERVICE_STOP_POLL_INTERVAL);
-                }
-            }
-
-            // SAFETY: `svc` is valid and opened with `DELETE` access right.
-            let del_ok = unsafe { DeleteService(svc.raw()) };
-            if del_ok == 0 {
-                // SAFETY: `GetLastError` reads thread-local Win32 error state.
-                let err = unsafe { GetLastError() };
-                if err != ERROR_SERVICE_MARKED_FOR_DELETE && err != ERROR_SERVICE_DOES_NOT_EXIST {
-                    bail!("DeleteService('{service_name}') failed with Win32 error {err}");
-                }
-            }
-
-            if !stopped {
+            let meta = file.metadata()?;
+            if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
                 bail!(
-                    "WinDivert service '{service_name}' was marked for deletion but did not reach SERVICE_STOPPED within {}s (last state: {})",
-                    SERVICE_STOP_TIMEOUT.as_secs(),
-                    status.dwCurrentState
+                    "refusing WinDivert cleanup through non-directory or reparse point {}",
+                    path.display()
                 );
             }
+            guards.push(file);
+        }
+        Ok(guards)
+    }
 
-            tracing::info!(
-                service = service_name,
-                "stopped and deleted WinDivert SCM service"
+    pub(super) fn open_pinned_file(
+        path: &Path,
+        hashes: &[&str],
+        delete: bool,
+    ) -> Result<Option<fs::File>> {
+        let file = match fs::OpenOptions::new()
+            .access_mode(GENERIC_READ | if delete { WIN32_DELETE } else { 0 })
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("failed to open {} for cleanup", path.display()))
+            }
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            bail!(
+                "refusing to clean up non-regular WinDivert file {}",
+                path.display()
             );
         }
+        let hash = sha256_reader(&file)?;
+        if !hashes.contains(&hash.as_str()) {
+            bail!(
+                "refusing to clean up unverified WinDivert file {}",
+                path.display()
+            );
+        }
+        Ok(Some(file))
+    }
 
-        Ok(())
+    pub(super) fn delete_pinned_file(file: fs::File, path: &Path) -> Result<()> {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetFileInformationByHandle(
+                file: *mut std::ffi::c_void,
+                class: i32,
+                info: *const std::ffi::c_void,
+                size: u32,
+            ) -> i32;
+        }
+        // SAFETY: FILE_DISPOSITION_INFO contains a single BOOL. The handle points
+        // to the verified file and was granted DELETE access.
+        let delete: i32 = 1;
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                4, /* FileDispositionInfo */
+                ptr::from_ref(&delete).cast(),
+                size_of::<i32>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error())
+                .with_context(|| format!("failed to remove {}", path.display()));
+        }
+        drop(file);
+        match fs::symlink_metadata(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => {
+                Err(err).with_context(|| format!("cannot confirm removal of {}", path.display()))
+            }
+            Ok(_) => bail!(
+                "WinDivert file removal is pending or the file was recreated: {}",
+                path.display()
+            ),
+        }
+    }
+
+    #[derive(PartialEq, Eq)]
+    struct ServiceConfig {
+        service_type: u32,
+        start_type: u32,
+        path: String,
+    }
+
+    fn query_service_config(svc: &ScHandleGuard) -> Result<ServiceConfig> {
+        // QueryServiceConfigW supports up to 8 KiB, including the header and strings.
+        let mut buffer = [0usize; 8192 / size_of::<usize>()];
+        let bytes = size_of_val(&buffer);
+        let data = buffer.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+        let mut needed = 0;
+        // SAFETY: `buffer` supplies aligned, writable storage for the header and strings.
+        if unsafe { QueryServiceConfigW(svc.raw(), data, bytes as u32, &mut needed) } == 0 {
+            return Err(io::Error::last_os_error()).context("QueryServiceConfigW");
+        }
+        let config = unsafe { *data };
+        let path_offset = config
+            .lpBinaryPathName
+            .addr()
+            .checked_sub(data.addr())
+            .filter(|offset| {
+                *offset >= size_of::<QUERY_SERVICE_CONFIGW>() && *offset < bytes && *offset % 2 == 0
+            })
+            .context("SCM returned an invalid WinDivert binary path pointer")?;
+        // SAFETY: Offset and alignment checked above; derive the pointer from the buffer.
+        let wide = unsafe {
+            std::slice::from_raw_parts(
+                data.cast::<u8>().add(path_offset).cast::<u16>(),
+                (bytes - path_offset) / 2,
+            )
+        };
+        let end = wide
+            .iter()
+            .position(|&ch| ch == 0)
+            .context("unterminated SCM binary path")?;
+        Ok(ServiceConfig {
+            service_type: config.dwServiceType,
+            start_type: config.dwStartType,
+            path: String::from_utf16(&wide[..end]).context("invalid SCM binary path")?,
+        })
+    }
+
+    fn query_stopped(svc: &ScHandleGuard) -> Result<bool> {
+        let mut status = SERVICE_STATUS::default();
+        // SAFETY: `svc` is valid and `status` is a writable output buffer.
+        if unsafe { QueryServiceStatus(svc.raw(), &mut status) } == 0 {
+            return Err(io::Error::last_os_error()).context("QueryServiceStatus");
+        }
+        Ok(status.dwCurrentState == SERVICE_STOPPED)
+    }
+
+    fn open_service(scm: &ScHandleGuard, name: &str, access: u32) -> io::Result<ScHandleGuard> {
+        let wide = to_wide_null(name);
+        // SAFETY: `scm` is valid and `wide` is NUL-terminated.
+        ScHandleGuard::new(unsafe { OpenServiceW(scm.raw(), wide.as_ptr(), access) })
+            .ok_or_else(io::Error::last_os_error)
+    }
+
+    pub(super) fn confirm_service_removed(
+        mut probe: impl FnMut() -> io::Result<()>,
+        mut retry: impl FnMut() -> bool,
+    ) -> Result<()> {
+        loop {
+            match probe() {
+                Err(err) if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => {
+                    return Ok(())
+                }
+                Err(err) if err.raw_os_error() == Some(ERROR_SERVICE_MARKED_FOR_DELETE as i32) => {}
+                Err(err) => return Err(err).context("cannot confirm WinDivert service removal"),
+                Ok(()) => {}
+            }
+            if !retry() {
+                bail!("WinDivert service removal is pending or the service was recreated; cached files were retained. Retry after restarting Windows");
+            }
+        }
+    }
+
+    fn wait_for_service_removal(scm: &ScHandleGuard, name: &str) -> Result<()> {
+        let deadline = Instant::now() + SERVICE_REMOVAL_TIMEOUT;
+        confirm_service_removed(
+            || open_service(scm, name, SERVICE_QUERY_STATUS).map(drop),
+            || {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(SERVICE_POLL_INTERVAL);
+                true
+            },
+        )
+    }
+
+    fn cleanup_service(
+        scm: &ScHandleGuard,
+        name: &str,
+        dir: &Path,
+        remove_files: bool,
+    ) -> Result<()> {
+        let query = SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS;
+        let service = match open_service(scm, name, query) {
+            Err(err) if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => {
+                return Ok(())
+            }
+            Err(err) if err.raw_os_error() == Some(ERROR_SERVICE_MARKED_FOR_DELETE as i32) => {
+                // WinDivert 2.2.2 normally marks its shared SCM service for deletion
+                // right after startup. This is not proof that the driver is unloaded.
+                return wait_for_service_removal(scm, name);
+            }
+            result => result.context("OpenServiceW for WinDivert configuration")?,
+        };
+        let config = query_service_config(&service)?;
+        let stopped = query_stopped(&service)?;
+        let mut owned = None;
+        for spec in [X64_ARCH_SPEC, X86_ARCH_SPEC] {
+            let path = dir.join(spec.sys_filename);
+            let expected = path
+                .to_str()
+                .context("WinDivert cache path is not Unicode")?;
+            if should_delete_service(expected, &config.path, stopped)? {
+                owned = Some((path, spec.sys_sha256));
+                break;
+            }
+        }
+        let Some((path, sha256)) = owned else {
+            if remove_files {
+                // Another registration might reach these files through a junction or
+                // alias; an active registration can also differ from current config.
+                bail!("WinDivert is configured outside the vdpi cache; cannot rule out use of cached files, so they were retained");
+            }
+            return Ok(());
+        };
+        if name != WINDIVERT_V2_SERVICE
+            || config.service_type != SERVICE_KERNEL_DRIVER
+            || config.start_type != SERVICE_DEMAND_START
+        {
+            bail!("cannot prove ownership of the configured WinDivert service");
+        }
+        let _pinned_sys = open_pinned_file(&path, &[sha256], false)?.context(
+            "cannot prove WinDivert service ownership: the configured vdpi file is missing",
+        )?;
+        let delete_handle = match open_service(scm, name, query | WIN32_DELETE) {
+            Err(err) if err.raw_os_error() == Some(ERROR_SERVICE_MARKED_FOR_DELETE as i32) => {
+                drop(service);
+                return wait_for_service_removal(scm, name);
+            }
+            result => result.context("OpenServiceW for WinDivert deletion")?,
+        };
+        if query_service_config(&delete_handle)? != config || !query_stopped(&delete_handle)? {
+            bail!("WinDivert configuration or state changed during cleanup; refusing deletion");
+        }
+        // SAFETY: We kept the original SCM handle open to pin the registration, and
+        // rechecked the configuration and stopped state via the DELETE-capable handle.
+        if unsafe { DeleteService(delete_handle.raw()) } == 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(ERROR_SERVICE_MARKED_FOR_DELETE as i32) {
+                return Err(err).context("DeleteService for WinDivert");
+            }
+        }
+        drop(delete_handle);
+        drop(service);
+        wait_for_service_removal(scm, name)
+    }
+
+    pub(super) fn cleanup_owned_windivert(
+        dir_override: Option<&Path>,
+        remove_files: bool,
+    ) -> Result<()> {
+        let dir = owned_driver_dir()?;
+        if dir_override.is_some_and(|path| path != dir) {
+            bail!("refusing to clean up WinDivert outside vdpi's ProgramData cache");
+        }
+        let guards = lock_cache_path(&dir)?;
+        if guards.is_empty() {
+            return Ok(());
+        }
+        let mut cache_exists = false;
+        for (name, _) in CACHE_FILES {
+            let path = dir.join(name);
+            match fs::symlink_metadata(&path) {
+                Ok(_) => cache_exists = true,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("failed to inspect {}", path.display()))
+                }
+            }
+        }
+        if !cache_exists {
+            return Ok(());
+        }
+        remove_after_service_cleanup(
+            || {
+                // SAFETY: Null machine/database opens the local active SCM database.
+                let raw = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
+                let scm = ScHandleGuard::new(raw)
+                    .ok_or_else(io::Error::last_os_error)
+                    .context("OpenSCManagerW")?;
+                for name in WINDIVERT_SERVICE_NAMES {
+                    cleanup_service(&scm, name, &dir, remove_files)
+                        .with_context(|| format!("cleaning up SCM service '{name}'"))?;
+                }
+                Ok(())
+            },
+            || {
+                if remove_files {
+                    let mut pinned = Vec::new();
+                    for (name, hashes) in CACHE_FILES {
+                        let path = dir.join(name);
+                        if let Some(file) = open_pinned_file(&path, hashes, true)? {
+                            pinned.push((file, path));
+                        }
+                    }
+                    for (file, path) in pinned {
+                        delete_pinned_file(file, &path)?;
+                    }
+                }
+                Ok(())
+            },
+        )
     }
 
     fn windows_system_directory() -> Result<PathBuf> {
@@ -1202,19 +1548,8 @@ mod win_impl {
             stage: "installing".to_string(),
             downloaded_bytes,
             total_bytes: Some(downloaded_bytes),
-            message: format!(
-                "Installing verified WinDivert v{WINDIVERT_VERSION} driver files..."
-            ),
+            message: format!("Installing verified WinDivert v{WINDIVERT_VERSION} driver files..."),
         });
-
-        if is_windivert_service_active() {
-            if let Err(err) = stop_and_delete_windivert_service_impl() {
-                tracing::warn!(
-                    error = %err,
-                    "failed to stop active WinDivert service before replacing driver files"
-                );
-            }
-        }
 
         install_staged_driver_files(&extracted_dll, &extracted_sys, &dir, &spec)?;
         drop(staging);
@@ -1241,16 +1576,12 @@ mod win_impl {
 }
 
 #[cfg(windows)]
-use win_impl::{
-    ensure_windivert_installed_windows, is_windivert_service_active,
-    stop_and_delete_windivert_service_impl,
-};
+use win_impl::{ensure_windivert_installed_windows, is_windivert_service_active};
 
-/// Stops and deletes any active `WinDivert` or `WinDivert1.4` kernel driver SCM service.
-/// Treats an already-absent service (`ERROR_SERVICE_DOES_NOT_EXIST`) as `Ok(())`.
+/// Removes a stopped, verified vdpi WinDivert registration. Never force-stops the shared driver.
 #[cfg(windows)]
 pub fn stop_and_delete_windivert_service() -> Result<()> {
-    stop_and_delete_windivert_service_impl()
+    win_impl::cleanup_owned_windivert(None, false)
 }
 
 #[cfg(test)]
@@ -1260,6 +1591,72 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn windivert_service_path_is_not_proof_of_active_ownership() {
+        let owned = r"C:\ProgramData\vdpi\runtime\packet\WinDivert64.sys";
+        let external = r"C:\OtherApp\WinDivert64.sys";
+        assert!(should_delete_service(owned, external, true).is_ok_and(|delete| !delete));
+        assert!(should_delete_service(owned, owned, false).is_err());
+        assert!(should_delete_service(owned, owned, true).is_ok_and(|delete| delete));
+        let quoted_nt = format!(r#""\??\{owned}""#);
+        assert!(should_delete_service(owned, &quoted_nt, true).is_ok_and(|delete| delete));
+        for ambiguous in [
+            r"%ProgramData%\vdpi\runtime\packet\WinDivert64.sys",
+            r"C:\ProgramData\vdpi\runtime\packet\..\packet\WinDivert64.sys",
+            r"\\server\vdpi\runtime\packet\WinDivert64.sys",
+            r"C:\ProgramData\vdpi\runtime\packet\WinDivert64.sys:other",
+            r#""C:\ProgramData\vdpi\runtime\packet\WinDivert64.sys" extra"#,
+        ] {
+            assert!(
+                should_delete_service(owned, ambiguous, true).is_err(),
+                "{ambiguous}"
+            );
+        }
+    }
+
+    #[test]
+    fn windivert_scm_failure_preserves_files_and_file_failure_reaches_the_caller() {
+        let err = remove_after_service_cleanup(
+            || bail!("pending removal"),
+            || panic!("must not remove driver files while SCM removal is pending"),
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "pending removal");
+        let err =
+            remove_after_service_cleanup(|| Ok(()), || bail!("locked driver file")).unwrap_err();
+        assert_eq!(err.to_string(), "locked driver file");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windivert_removal_requires_scm_to_confirm_absence() {
+        use windows_sys::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE,
+        };
+        let winerr = |code| Err(io::Error::from_raw_os_error(code as i32));
+        let mut responses = [
+            winerr(ERROR_SERVICE_MARKED_FOR_DELETE),
+            Ok(()),
+            winerr(ERROR_SERVICE_DOES_NOT_EXIST),
+        ]
+        .into_iter();
+        win_impl::confirm_service_removed(|| responses.next().unwrap(), || true).unwrap();
+        assert!(responses.next().is_none());
+        let pending =
+            win_impl::confirm_service_removed(|| winerr(ERROR_SERVICE_MARKED_FOR_DELETE), || false)
+                .unwrap_err();
+        assert!(pending.to_string().contains("pending"));
+        let denied = win_impl::confirm_service_removed(
+            || winerr(ERROR_ACCESS_DENIED),
+            || panic!("SCM access errors must not be retried as pending removal"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            denied.downcast_ref::<io::Error>().unwrap().raw_os_error(),
+            Some(ERROR_ACCESS_DENIED as i32)
+        );
+    }
 
     struct TestTempDir {
         path: PathBuf,
@@ -1538,23 +1935,38 @@ WinDivert-2.2.2-A/x86/WinDivert32.sys
         assert!(select_windivert_archive_members(missing_sys, &X64_ARCH_SPEC).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
-    fn remove_driver_files_deletes_present_files_and_ignores_absent() {
+    fn windivert_file_removal_requires_a_matching_digest() {
         let tmp = TestTempDir::new("remove");
-        for name in DRIVER_REMOVAL_FILENAMES {
-            fs::write(tmp.path().join(name), b"dummy").expect("write dummy driver file");
-        }
-        let unrelated = tmp.path().join("keep.txt");
-        fs::write(&unrelated, b"preserve").expect("write unrelated file");
+        let path = tmp.path().join("WinDivert64.sys");
+        let hash = sha256_bytes(b"test fixture");
+        assert!(win_impl::open_pinned_file(&path, &[&hash], true)
+            .unwrap()
+            .is_none());
+        fs::write(&path, b"unknown driver").unwrap();
+        assert!(win_impl::open_pinned_file(&path, &[&hash], true).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"unknown driver");
+        fs::write(&path, b"test fixture").unwrap();
+        let file = win_impl::open_pinned_file(&path, &[&hash], true)
+            .unwrap()
+            .unwrap();
+        win_impl::delete_pinned_file(file, &path).unwrap();
+        assert!(!path.exists());
+    }
 
-        remove_driver_files_in_dir(tmp.path()).expect("remove present driver files");
-        for name in DRIVER_REMOVAL_FILENAMES {
-            assert!(!tmp.path().join(name).exists());
-        }
-        assert!(unrelated.is_file());
-
-        // Second pass when files are already absent must also succeed cleanly.
-        remove_driver_files_in_dir(tmp.path()).expect("idempotent remove when absent");
+    #[cfg(windows)]
+    #[test]
+    fn windivert_cache_directory_cannot_be_renamed_while_locked() {
+        let tmp = TestTempDir::new("lock-cache");
+        let cache = tmp.path().join("packet");
+        let renamed = tmp.path().join("moved");
+        fs::create_dir(&cache).unwrap();
+        let guards = win_impl::lock_cache_path(&cache).unwrap();
+        assert!(!guards.is_empty());
+        assert!(fs::rename(&cache, &renamed).is_err());
+        drop(guards);
+        fs::rename(cache, renamed).unwrap();
     }
 
     #[test]

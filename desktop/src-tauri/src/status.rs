@@ -2234,6 +2234,7 @@ where
         temporary_session,
     });
 
+    crate::console::observe(&snapshot);
     state.set_last_snapshot(Arc::clone(&snapshot));
     snapshot
 }

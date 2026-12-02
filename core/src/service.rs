@@ -174,8 +174,7 @@ mod win_fs_hardening {
     const PROGRAMDATA_DIR_DACL_ONLY_SDDL: &str =
         "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)";
     /// Owner + Protected DACL for pre-existing/written `%ProgramData%\vdpi\state.json` files.
-    pub(super) const PROGRAMDATA_FILE_SDDL: &str =
-        "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)";
+    pub(super) const PROGRAMDATA_FILE_SDDL: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)";
 
     static RUNTIME_STATE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -205,10 +204,7 @@ mod win_fs_hardening {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetFileAttributesW(lp_file_name: *const u16) -> u32;
-        fn CreateDirectoryW(
-            lp_path_name: *const u16,
-            lp_security_attributes: *mut c_void,
-        ) -> i32;
+        fn CreateDirectoryW(lp_path_name: *const u16, lp_security_attributes: *mut c_void) -> i32;
         fn CreateFileW(
             lp_file_name: *const u16,
             dw_desired_access: u32,
@@ -314,9 +310,8 @@ mod win_fs_hardening {
             let mut owner_defaulted: i32 = 0;
             let mut owner: *mut c_void = std::ptr::null_mut();
             // SAFETY: `guard.0` is a valid security descriptor allocated above.
-            let owner_ok = unsafe {
-                GetSecurityDescriptorOwner(guard.0, &mut owner, &mut owner_defaulted)
-            };
+            let owner_ok =
+                unsafe { GetSecurityDescriptorOwner(guard.0, &mut owner, &mut owner_defaulted) };
             if owner_ok == 0 || (sddl.starts_with("O:") && owner.is_null()) {
                 let err = std::io::Error::last_os_error();
                 return Err(err).context("GetSecurityDescriptorOwner failed to extract owner SID");
@@ -536,16 +531,11 @@ mod win_fs_hardening {
             {
                 return Ok(None);
             }
-            return Err(fallback_err).with_context(|| {
-                format!("failed to open {} for DACL hardening", path.display())
-            });
+            return Err(fallback_err)
+                .with_context(|| format!("failed to open {} for DACL hardening", path.display()));
         }
-        Err(err).with_context(|| {
-            format!(
-                "failed to open {} for owner/DACL hardening",
-                path.display()
-            )
-        })
+        Err(err)
+            .with_context(|| format!("failed to open {} for owner/DACL hardening", path.display()))
     }
 
     fn apply_hardened_security_to_handle(
@@ -726,13 +716,12 @@ mod win_fs_hardening {
                 )
             })?;
             let child = entry.path();
-            match path_attributes_no_follow(&child).with_context(|| {
-                format!("failed to inspect attributes for {}", child.display())
-            })? {
+            match path_attributes_no_follow(&child)
+                .with_context(|| format!("failed to inspect attributes for {}", child.display()))?
+            {
                 None => continue,
                 Some(attrs)
-                    if is_reparse_point_attrs(attrs)
-                        || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 =>
+                    if is_reparse_point_attrs(attrs) || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 =>
                 {
                     continue;
                 }
@@ -839,7 +828,10 @@ mod win_fs_hardening {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .ok_or_else(|| {
-                anyhow::anyhow!("state file path has no parent directory: {}", path.display())
+                anyhow::anyhow!(
+                    "state file path has no parent directory: {}",
+                    path.display()
+                )
             })?;
         ensure_safe_state_dir(parent, harden_parent_dacl)?;
         reject_reparse_point_or_dir(path)?;
@@ -994,7 +986,13 @@ mod win_fs_hardening {
         let path_w = encode_wide_nul(path);
         // SAFETY: `path_w` is valid NUL-terminated UTF-16; a NULL destination with
         // `MOVEFILE_DELAY_UNTIL_REBOOT` registers `path` for deletion on next reboot.
-        unsafe { MoveFileExW(path_w.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) != 0 }
+        unsafe {
+            MoveFileExW(
+                path_w.as_ptr(),
+                std::ptr::null(),
+                MOVEFILE_DELAY_UNTIL_REBOOT,
+            ) != 0
+        }
     }
 
     fn fold_ascii_wide(u: u16) -> u16 {
@@ -1082,14 +1080,17 @@ fn write_unix_runtime_state_atomically(path: &Path, payload: &[u8]) -> Result<()
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| {
-            anyhow::anyhow!("state file path has no parent directory: {}", path.display())
+            anyhow::anyhow!(
+                "state file path has no parent directory: {}",
+                path.display()
+            )
         })?;
     fs::create_dir_all(parent)
         .with_context(|| format!("failed to create state directory {}", parent.display()))?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if is_unix_root() {
-        let under_sudo_home = resolve_sudo_invoking_user()
-            .is_some_and(|u| parent.starts_with(&u.home_dir));
+        let under_sudo_home =
+            resolve_sudo_invoking_user().is_some_and(|u| parent.starts_with(&u.home_dir));
         if !under_sudo_home {
             let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o755));
         }
@@ -1252,7 +1253,9 @@ pub fn clear_runtime_state(expected_pid: u32) {
         return;
     };
     #[cfg(target_os = "windows")]
-    if path.parent().is_some_and(win_fs_hardening::is_reparse_point)
+    if path
+        .parent()
+        .is_some_and(win_fs_hardening::is_reparse_point)
         || win_fs_hardening::is_reparse_point(&path)
     {
         return;
@@ -1654,10 +1657,7 @@ fn chown_to_sudo_user(path: &Path) {
 fn ensure_no_symlink_under_base(base_dir: &Path, path: &Path) -> Result<()> {
     use std::path::Component;
 
-    if path
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
         bail!(
             "refusing to access path containing parent directory traversal ('..'): {}",
             path.display()
@@ -1881,8 +1881,7 @@ fn resolved_user_config_path() -> PathBuf {
                     !p.components().any(|c| matches!(c, Component::ParentDir))
                         && p.starts_with(&sudo_user.home_dir)
                         && p.strip_prefix(&sudo_user.home_dir).is_ok_and(|rel| {
-                            !rel.components()
-                                .any(|c| matches!(c, Component::ParentDir))
+                            !rel.components().any(|c| matches!(c, Component::ParentDir))
                         })
                 })
             {
@@ -2130,7 +2129,9 @@ fn load_configured_engine(fallback: EngineMode) -> EngineMode {
     if crate::platform::windows_service::query_windows_service_status().installed {
         let sys_path = config_file::system_config_path();
         let user_path = resolved_user_config_path();
-        return resolve_configured_engine_from_paths(true, fallback, &sys_path, &user_path, fallback);
+        return resolve_configured_engine_from_paths(
+            true, fallback, &sys_path, &user_path, fallback,
+        );
     }
 
     let user_path = resolved_user_config_path();
@@ -3673,8 +3674,9 @@ fn copy_binary_atomically(current_exe: &Path, target_bin: &Path) -> Result<()> {
     })?;
 
     let copy_res = (|| -> Result<()> {
-        let mut src = File::open(current_exe)
-            .with_context(|| format!("failed to open source executable {}", current_exe.display()))?;
+        let mut src = File::open(current_exe).with_context(|| {
+            format!("failed to open source executable {}", current_exe.display())
+        })?;
         std::io::copy(&mut src, &mut dst)
             .with_context(|| format!("failed to copy {:?} to {:?}", current_exe, tmp_bin))?;
         dst.set_permissions(fs::Permissions::from_mode(0o755))
@@ -3710,7 +3712,10 @@ fn copy_binary_atomically(current_exe: &Path, target_bin: &Path) -> Result<()> {
                 Err(err) => {
                     let _ = fs::remove_file(&tmp_bin);
                     return Err(err).with_context(|| {
-                        format!("failed to execute /usr/bin/codesign for {}", tmp_bin.display())
+                        format!(
+                            "failed to execute /usr/bin/codesign for {}",
+                            tmp_bin.display()
+                        )
                     });
                 }
             };
@@ -3948,13 +3953,14 @@ fn preflight_windows_tun_wintun_with_exe(
                 Err(err) => {
                     if let Some(exe) = current_exe {
                         let canonical = fs::canonicalize(exe).ok();
-                        if let Some(sibling) = resolve_wintun_dll_candidates(exe, canonical.as_deref())
-                            .into_iter()
-                            .find(|cand| {
-                                !win_fs_hardening::is_reparse_point(cand)
-                                    && cand.is_file()
-                                    && verify_wintun_dll_sha256(cand, expected_sha256).is_ok()
-                            })
+                        if let Some(sibling) =
+                            resolve_wintun_dll_candidates(exe, canonical.as_deref())
+                                .into_iter()
+                                .find(|cand| {
+                                    !win_fs_hardening::is_reparse_point(cand)
+                                        && cand.is_file()
+                                        && verify_wintun_dll_sha256(cand, expected_sha256).is_ok()
+                                })
                         {
                             return Ok(sibling);
                         }
@@ -4109,7 +4115,10 @@ fn copy_verified_wintun_to_bin_dir_with_expected_sha256(
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
                 Err(err) => {
                     return Err(err).with_context(|| {
-                        format!("failed to create staged wintun file {}", candidate.display())
+                        format!(
+                            "failed to create staged wintun file {}",
+                            candidate.display()
+                        )
                     });
                 }
             }
@@ -4543,12 +4552,12 @@ fn install_service_with_options_impl(
             cleanup_legacy_windows_startup();
             stop_windows_foreground_daemons();
             let _ = crate::platform::windows_tun::cleanup_orphan_wintun_adapter();
-        if effective_cfg.engine != EngineMode::Packet {
-            let _ = vdpi_packet::stop_packet_driver_service();
-        }
-        if matches!(effective_cfg.engine, EngineMode::Tun | EngineMode::Packet) {
-            clear_all_system_proxies()?;
-        }
+            if effective_cfg.engine != EngineMode::Packet {
+                let _ = vdpi_packet::stop_packet_driver_service();
+            }
+            if matches!(effective_cfg.engine, EngineMode::Tun | EngineMode::Packet) {
+                clear_all_system_proxies()?;
+            }
 
             if upgrade {
                 if !config_path.is_file() {
@@ -4589,47 +4598,44 @@ fn install_service_with_options_impl(
             fs::create_dir_all(&bin_dir).with_context(|| {
                 format!("failed to create service directory {}", bin_dir.display())
             })?;
-            fs::create_dir_all(&log_dir).with_context(|| {
-                format!("failed to create log directory {}", log_dir.display())
-            })?;
+            fs::create_dir_all(&log_dir)
+                .with_context(|| format!("failed to create log directory {}", log_dir.display()))?;
 
             let current_exe =
                 std::env::current_exe().context("failed to determine current executable")?;
             let target_bin = installed_binary_path()?;
             bin_backup = copy_binary_atomically_with_backup(&current_exe, &target_bin, upgrade)?;
 
-            let (wintun_copied, next_wintun_backup) =
-                match copy_verified_sibling_wintun_with_backup(&bin_dir, upgrade) {
-                    Ok((false, None)) => {
-                        if let Some(src_wintun) = verified_tun_wintun.as_deref() {
-                            copy_verified_wintun_to_bin_dir_with_backup(
-                                src_wintun, &bin_dir, upgrade,
-                            )?
-                        } else {
-                            (false, None)
-                        }
-                    }
-                    Ok(res) => res,
-                    Err(err) if effective_cfg.engine != EngineMode::Tun => {
-                        tracing::warn!(
-                            error = %err,
-                            "skipping sibling wintun.dll copy during non-TUN Windows service install"
-                        );
-                        if verbose {
-                            eprintln!(
-                                "Warning: could not copy sibling wintun.dll ({err}); continuing service install."
-                            );
-                        }
+            let (wintun_copied, next_wintun_backup) = match copy_verified_sibling_wintun_with_backup(
+                &bin_dir, upgrade,
+            ) {
+                Ok((false, None)) => {
+                    if let Some(src_wintun) = verified_tun_wintun.as_deref() {
+                        copy_verified_wintun_to_bin_dir_with_backup(src_wintun, &bin_dir, upgrade)?
+                    } else {
                         (false, None)
                     }
-                    Err(err) => return Err(err),
-                };
+                }
+                Ok(res) => res,
+                Err(err) if effective_cfg.engine != EngineMode::Tun => {
+                    tracing::warn!(
+                        error = %err,
+                        "skipping sibling wintun.dll copy during non-TUN Windows service install"
+                    );
+                    if verbose {
+                        eprintln!(
+                                "Warning: could not copy sibling wintun.dll ({err}); continuing service install."
+                            );
+                    }
+                    (false, None)
+                }
+                Err(err) => return Err(err),
+            };
             wintun_backup = next_wintun_backup;
 
             if effective_cfg.engine == EngineMode::Tun {
                 let target_wintun = bin_dir.join("wintun.dll");
-                let expected_sha256 =
-                    crate::platform::windows_tun::expected_wintun_dll_sha256()?;
+                let expected_sha256 = crate::platform::windows_tun::expected_wintun_dll_sha256()?;
                 win_fs_hardening::reject_reparse_point(&target_wintun)
                     .context("cannot install the vdpi Windows service in TUN mode")?;
                 if !target_wintun.is_file() {
@@ -4891,9 +4897,7 @@ fn install_service_with_options_impl(
         #[cfg(target_os = "linux")]
         install_linux_systemd_service(&target_bin, &effective_cfg, verbose)?;
 
-        if has_system_daemon
-            && is_unix_root()
-            && fs::symlink_metadata(UNIX_SYSTEM_BIN_PATH).is_ok()
+        if has_system_daemon && is_unix_root() && fs::symlink_metadata(UNIX_SYSTEM_BIN_PATH).is_ok()
         {
             let _ = fs::remove_file(UNIX_SYSTEM_BIN_PATH);
         }
@@ -5517,8 +5521,7 @@ fn write_linux_system_unit_atomically(unit_path: &Path, contents: &str) -> Resul
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .context("failed to determine parent directory for systemd system unit")?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("failed to create {}", parent.display()))?;
+    fs::create_dir_all(parent).with_context(|| format!("failed to create {}", parent.display()))?;
     if let Ok(meta) = fs::symlink_metadata(unit_path) {
         if meta.file_type().is_symlink() {
             bail!(
@@ -5553,7 +5556,10 @@ fn write_linux_system_unit_atomically(unit_path: &Path, contents: &str) -> Resul
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => {
                 return Err(err).with_context(|| {
-                    format!("failed to create temporary unit file {}", candidate.display())
+                    format!(
+                        "failed to create temporary unit file {}",
+                        candidate.display()
+                    )
                 });
             }
         }
@@ -5567,8 +5573,9 @@ fn write_linux_system_unit_atomically(unit_path: &Path, contents: &str) -> Resul
     })?;
 
     let write_res = (|| -> Result<()> {
-        file.write_all(contents.as_bytes())
-            .with_context(|| format!("failed to write temporary unit file {}", tmp_path.display()))?;
+        file.write_all(contents.as_bytes()).with_context(|| {
+            format!("failed to write temporary unit file {}", tmp_path.display())
+        })?;
         file.set_permissions(fs::Permissions::from_mode(0o644))
             .with_context(|| {
                 format!(
@@ -5576,8 +5583,9 @@ fn write_linux_system_unit_atomically(unit_path: &Path, contents: &str) -> Resul
                     tmp_path.display()
                 )
             })?;
-        file.sync_all()
-            .with_context(|| format!("failed to sync temporary unit file {}", tmp_path.display()))?;
+        file.sync_all().with_context(|| {
+            format!("failed to sync temporary unit file {}", tmp_path.display())
+        })?;
         Ok(())
     })();
     drop(file);
@@ -6027,8 +6035,7 @@ fn terminate_windows_vdpi_pid(pid: u32) -> TerminatePidOutcome {
     let image_path = loop {
         let mut len = buf.len() as u32;
         // SAFETY: `buf` is writable with capacity `len` UTF-16 code units.
-        let ok =
-            unsafe { QueryFullProcessImageNameW(query_handle, 0, buf.as_mut_ptr(), &mut len) };
+        let ok = unsafe { QueryFullProcessImageNameW(query_handle, 0, buf.as_mut_ptr(), &mut len) };
         if ok != 0 && len > 0 {
             break PathBuf::from(OsString::from_wide(&buf[..len as usize]));
         }
@@ -6104,11 +6111,13 @@ fn stop_windows_foreground_daemons() {
 fn is_allowed_delayed_windows_cleanup_dir(candidate: &Path, program_files_vdpi: &Path) -> bool {
     use std::path::Component;
 
-    if candidate.components().any(|c| matches!(c, Component::ParentDir)) {
+    if candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
         return false;
     }
-    let (Some(cand_raw), Some(root_raw)) = (candidate.to_str(), program_files_vdpi.to_str())
-    else {
+    let (Some(cand_raw), Some(root_raw)) = (candidate.to_str(), program_files_vdpi.to_str()) else {
         return false;
     };
     if cand_raw.is_empty()
@@ -6192,6 +6201,27 @@ fn schedule_delayed_windows_dir_cleanup(vdpi_root: &Path) {
 }
 
 #[cfg(target_os = "windows")]
+fn cleanup_windows_children_except(dir: &Path, preserve: &str) {
+    if win_fs_hardening::is_reparse_point(dir) {
+        return;
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_name().eq_ignore_ascii_case(preserve) {
+                continue;
+            }
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let _ = win_fs_hardening::safe_remove_dir_all(&path);
+            } else {
+                let _ = win_fs_hardening::safe_remove_file(&path);
+            }
+        }
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn cleanup_windows_install_files(purge: bool) {
     use crate::platform::windows::{
         known_program_data_dir, remove_dir_from_windows_path, WINDOWS_PROXY_STATE_FILENAME,
@@ -6232,9 +6262,8 @@ fn cleanup_windows_install_files(purge: bool) {
                 let _ = win_fs_hardening::safe_remove_file(&legacy.join("state.json"));
                 let _ = win_fs_hardening::safe_remove_file(&legacy.join("proxy-lease.lock"));
                 let _ = win_fs_hardening::safe_remove_file(&legacy.join("run-directly"));
-                let _ = win_fs_hardening::safe_remove_file(
-                    &legacy.join(WINDOWS_PROXY_STATE_FILENAME),
-                );
+                let _ =
+                    win_fs_hardening::safe_remove_file(&legacy.join(WINDOWS_PROXY_STATE_FILENAME));
                 let legacy_bin_dir = legacy.join("bin");
                 if legacy_bin_dir.exists() && !win_fs_hardening::is_reparse_point(&legacy_bin_dir) {
                     let _ = win_fs_hardening::safe_remove_dir_all(&legacy_bin_dir);
@@ -6245,9 +6274,10 @@ fn cleanup_windows_install_files(purge: bool) {
 
     let pd_dir = known_program_data_dir().join("vdpi");
     if pd_dir.exists() && !win_fs_hardening::is_reparse_point(&pd_dir) {
-        let _ = win_fs_hardening::safe_remove_dir_all(&pd_dir.join("runtime"));
+        // Only packet cleanup may remove WinDivert files, even under --purge.
+        cleanup_windows_children_except(&pd_dir.join("runtime"), "packet");
         if purge {
-            let _ = win_fs_hardening::safe_remove_dir_all(&pd_dir);
+            cleanup_windows_children_except(&pd_dir, "runtime");
         } else {
             let _ = win_fs_hardening::safe_remove_file(&pd_dir.join("state.json"));
             let _ = win_fs_hardening::safe_remove_file(&pd_dir.join(WINDOWS_PROXY_STATE_FILENAME));
@@ -6349,11 +6379,14 @@ fn switch_service_engine_impl(
         };
 
         let svc = query_windows_service_status();
-        let preflight_bin_dir = svc.installed.then(|| {
-            installed_binary_path()
-                .ok()
-                .and_then(|p| p.parent().map(Path::to_path_buf))
-        }).flatten();
+        let preflight_bin_dir = svc
+            .installed
+            .then(|| {
+                installed_binary_path()
+                    .ok()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+            })
+            .flatten();
         let preflight_wintun = if target == EngineMode::Tun {
             Some(preflight_windows_tun_wintun(
                 preflight_bin_dir.as_deref(),
@@ -6394,7 +6427,7 @@ fn switch_service_engine_impl(
             config_file::user_config_path()
         };
 
-            let mut file_cfg = config_file::load_file_config(Some(&config_path), svc.installed)
+        let mut file_cfg = config_file::load_file_config(Some(&config_path), svc.installed)
             .ok()
             .and_then(|(found, fc)| found.map(|_| fc))
             .unwrap_or_else(|| {
@@ -6457,9 +6490,7 @@ fn switch_service_engine_impl(
                 if !copied && target_needs_replace {
                     if let Some(ref src_wintun) = verified_wintun {
                         let _ = copy_verified_wintun_to_bin_dir_with_backup(
-                            src_wintun,
-                            &bin_dir,
-                            false,
+                            src_wintun, &bin_dir, false,
                         )?;
                     }
                 }
@@ -6481,17 +6512,17 @@ fn switch_service_engine_impl(
                 clear_all_system_proxies()?;
             }
 
-            let prior_config_bytes = if config_path.is_file()
-                && !win_fs_hardening::is_reparse_point(&config_path)
-            {
-                fs::read(&config_path).ok()
-            } else {
-                None
-            };
+            let prior_config_bytes =
+                if config_path.is_file() && !win_fs_hardening::is_reparse_point(&config_path) {
+                    fs::read(&config_path).ok()
+                } else {
+                    None
+                };
             config_file::save_file_config_atomic(&config_path, &file_cfg)?;
             let target_cfg = apply_file_config_to_runtime(&RuntimeConfig::default(), &file_cfg);
             let bin_path_cmd = build_windows_service_bin_path(&target_bin, &target_cfg);
-            if let Err(err) = install_or_update_windows_service_with_start(&bin_path_cmd, was_running)
+            if let Err(err) =
+                install_or_update_windows_service_with_start(&bin_path_cmd, was_running)
             {
                 match prior_config_bytes {
                     Some(ref bytes) => {
@@ -6694,11 +6725,10 @@ fn switch_service_engine_impl(
         } else {
             resolved_user_config_path()
         };
-        let mut file_cfg =
-            config_file::load_file_config(Some(&config_path), target_is_system)
-                .ok()
-                .and_then(|(found, fc)| found.map(|_| fc))
-                .unwrap_or_else(|| file_config_from_runtime(cfg));
+        let mut file_cfg = config_file::load_file_config(Some(&config_path), target_is_system)
+            .ok()
+            .and_then(|(found, fc)| found.map(|_| fc))
+            .unwrap_or_else(|| file_config_from_runtime(cfg));
         file_cfg.schema_version = Some(CONFIG_SCHEMA_VERSION);
         file_cfg.engine = Some(target);
         if target == EngineMode::Packet {
@@ -7370,11 +7400,9 @@ fn resolve_split_tunnel_apps_input(raw_apps: &[String]) -> Result<Vec<String>> {
                 let current_euid = unsafe { libc::geteuid() };
                 let current_ruid = unsafe { libc::getuid() };
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
-                let invoking_uid = resolve_sudo_invoking_user()
-                    .map(|u| u.uid)
-                    .or_else(|| {
-                        (current_ruid != 0 && current_ruid != current_euid).then_some(current_ruid)
-                    });
+                let invoking_uid = resolve_sudo_invoking_user().map(|u| u.uid).or_else(|| {
+                    (current_ruid != 0 && current_ruid != current_euid).then_some(current_ruid)
+                });
                 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 let invoking_uid =
                     (current_ruid != 0 && current_ruid != current_euid).then_some(current_ruid);
@@ -7919,6 +7947,33 @@ pub fn uninstall_service_quiet() -> Result<()> {
 /// Stops the background service (both system TUN and user Proxy units if present), removes
 /// startup registration, cleans installed files, restores system proxy state, and removes
 /// `config.toml` when `purge` is `true`.
+/// Windows Setup uninstalls the app separately. Clean only the managed service and
+/// vdpi's verified Packet Mode cache here, leaving configuration and Wintun in place.
+#[cfg(target_os = "windows")]
+pub fn cleanup_windows_setup_runtime() -> Result<()> {
+    use crate::platform::windows_service::{
+        is_elevated, relaunch_elevated_and_require_success, setup_managed_service,
+    };
+
+    if !is_elevated() {
+        let has_service = setup_managed_service(false)?;
+        let packet_cache = vdpi_packet::driver::default_packet_driver_dir();
+        let has_packet_cache = match fs::symlink_metadata(packet_cache) {
+            Ok(_) => true,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(err) => return Err(err).context("Could not inspect vdpi's WinDivert cache"),
+        };
+        if !has_service && !has_packet_cache {
+            return Ok(());
+        }
+        return relaunch_elevated_and_require_success(&["--internal-windows-setup-cleanup".into()]);
+    }
+
+    setup_managed_service(true)?;
+    vdpi_packet::remove_packet_driver(None)
+        .context("Could not safely remove vdpi's WinDivert cache or service")
+}
+
 pub fn uninstall_service_with_options(purge: bool) -> Result<()> {
     uninstall_service_with_options_impl(purge, true)
 }
@@ -8202,6 +8257,20 @@ pub fn stop_all_vdpi_daemons_for_reset(elevated: bool) -> (bool, bool, Vec<Strin
     }
 }
 
+#[cfg(windows)]
+fn finish_windows_uninstall_cleanup(
+    packet_cleanup: Result<()>,
+    restore_proxies: impl FnOnce() -> Result<()>,
+    remove_install_files: impl FnOnce(),
+) -> Result<()> {
+    // Restore network settings even if the shared packet driver cannot be removed.
+    let proxy_cleanup = restore_proxies();
+    packet_cleanup.context("uninstall could not safely complete WinDivert cleanup")?;
+    proxy_cleanup?;
+    remove_install_files();
+    Ok(())
+}
+
 fn uninstall_service_with_options_impl(purge: bool, verbose: bool) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -8438,9 +8507,11 @@ fn uninstall_service_with_options_impl(purge: bool, verbose: bool) -> Result<()>
             if purge {
                 args.push("--purge".to_string());
             }
-            relaunch_elevated_and_wait(&args)?;
-            clear_all_system_proxies()?;
+            let uninstall = relaunch_elevated_and_wait(&args);
+            let proxy_cleanup = clear_all_system_proxies();
             refresh_windows_network_caches_unconditionally();
+            uninstall?;
+            proxy_cleanup?;
             if verbose {
                 println!(
                     "Removed Windows service '{WINDOWS_SERVICE_NAME}' and restored {} system proxy settings.",
@@ -8454,11 +8525,15 @@ fn uninstall_service_with_options_impl(purge: bool, verbose: bool) -> Result<()>
         cleanup_legacy_windows_startup();
         stop_windows_foreground_daemons();
         let _ = crate::platform::windows_tun::cleanup_orphan_wintun_adapter();
-        if purge {
-            let _ = vdpi_packet::remove_packet_driver(None);
-        } else {
-            let _ = vdpi_packet::stop_packet_driver_service();
-        }
+        finish_windows_uninstall_cleanup(
+            vdpi_packet::remove_packet_driver(None),
+            || {
+                let result = clear_all_system_proxies();
+                refresh_windows_network_caches_unconditionally();
+                result
+            },
+            || cleanup_windows_install_files(purge),
+        )?;
         if verbose {
             if removed {
                 println!("Stopped and removed Windows service: {WINDOWS_SERVICE_NAME}");
@@ -8471,14 +8546,8 @@ fn uninstall_service_with_options_impl(purge: bool, verbose: bool) -> Result<()>
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     let _ = purge;
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     clear_all_system_proxies()?;
-
-    #[cfg(target_os = "windows")]
-    {
-        refresh_windows_network_caches_unconditionally();
-        cleanup_windows_install_files(purge);
-    }
 
     if verbose {
         println!("Restored {} system proxy settings.", platform_name());
@@ -8824,8 +8893,8 @@ fn load_resume_file_config(path: &Path, service_mode: bool) -> Result<Option<Fil
     if !path.is_file() {
         return Ok(None);
     }
-    let (loaded, file_cfg) = config_file::load_file_config(Some(path), service_mode)
-        .with_context(|| {
+    let (loaded, file_cfg) =
+        config_file::load_file_config(Some(path), service_mode).with_context(|| {
             format!(
                 "cannot resume vdpi service: failed to parse config file {}",
                 path.display()
@@ -8904,9 +8973,7 @@ fn resume_service_impl(verbose: bool) -> Result<()> {
                 .as_deref()
                 .map(|bin| build_windows_service_bin_path(bin, &desired_cfg));
             let current_cmd = svc.binary_path.as_deref().map(str::trim).unwrap_or("");
-            let needs_cmd_update = desired_cmd
-                .as_deref()
-                .is_some_and(|cmd| current_cmd != cmd);
+            let needs_cmd_update = desired_cmd.as_deref().is_some_and(|cmd| current_cmd != cmd);
 
             if desired_cfg.engine == EngineMode::Tun {
                 let src_wintun = preflight_windows_tun_wintun(
@@ -9104,8 +9171,7 @@ fn resume_service_impl(verbose: bool) -> Result<()> {
                 desired_cfg.engine = EngineMode::Tun;
                 let desired_unit =
                     generate_systemd_system_unit(Path::new(UNIX_SYSTEM_BIN_PATH), &desired_cfg);
-                if fs::read_to_string(&system_unit).ok().as_deref() != Some(desired_unit.as_str())
-                {
+                if fs::read_to_string(&system_unit).ok().as_deref() != Some(desired_unit.as_str()) {
                     write_linux_system_unit_atomically(&system_unit, &desired_unit)?;
                     unit_changed = true;
                 }
@@ -9791,10 +9857,7 @@ fn format_expected_pac_url(addr: IpAddr, port: u16) -> String {
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
 fn is_loopback_host_str(host: &str) -> bool {
-    let trimmed = host
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']');
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
     trimmed.eq_ignore_ascii_case("localhost")
         || trimmed
             .parse::<IpAddr>()
@@ -9855,11 +9918,7 @@ fn is_loopback_proxy_env_val(raw: &str) -> bool {
     if authority.is_empty() {
         return false;
     }
-    let first_token = authority
-        .split([' ', '\t'])
-        .next()
-        .unwrap_or("")
-        .trim();
+    let first_token = authority.split([' ', '\t']).next().unwrap_or("").trim();
     is_loopback_authority_str(first_token) || is_loopback_host_str(first_token)
 }
 
@@ -10377,7 +10436,11 @@ fn evaluate_linux_proxy_drift(
     }
 
     if snapshot.kde_available {
-        let proxy_type = snapshot.kde_proxy_type.as_deref().map(str::trim).unwrap_or("");
+        let proxy_type = snapshot
+            .kde_proxy_type
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("");
         let pac = snapshot.kde_pac_url.as_deref().map(str::trim).unwrap_or("");
         match proxy_type {
             "2" => {
@@ -10472,7 +10535,11 @@ fn evaluate_linux_stale_proxy_when_stopped(snapshot: &LinuxProxySnapshot) -> Opt
     }
 
     if snapshot.kde_available {
-        let proxy_type = snapshot.kde_proxy_type.as_deref().map(str::trim).unwrap_or("");
+        let proxy_type = snapshot
+            .kde_proxy_type
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("");
         let pac = snapshot.kde_pac_url.as_deref().map(str::trim).unwrap_or("");
         if proxy_type == "2" && is_vdpi_pac_url_generic(pac) {
             return Some(format!(
@@ -10521,7 +10588,10 @@ fn should_check_kde_proxy_drift(xdg_current_desktop: Option<&str>, has_kioslaver
 
 #[cfg(target_os = "linux")]
 fn linux_user_tool_command(candidates: &[&str]) -> Option<Command> {
-    let bin = candidates.iter().copied().find(|p| Path::new(p).is_file())?;
+    let bin = candidates
+        .iter()
+        .copied()
+        .find(|p| Path::new(p).is_file())?;
     let mut cmd = Command::new(bin);
     if let Some(sudo_user) = resolve_sudo_invoking_user() {
         configure_linux_user_command(&mut cmd, &sudo_user, true);
@@ -10770,7 +10840,9 @@ fn detect_orphan_tun_adapter() -> Option<&'static str> {
     }
     #[cfg(target_os = "linux")]
     {
-        Path::new("/sys/class/net/vdpi0").exists().then_some("vdpi0")
+        Path::new("/sys/class/net/vdpi0")
+            .exists()
+            .then_some("vdpi0")
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
@@ -11486,6 +11558,46 @@ mod tests {
     use super::*;
     use crate::config::CliArgs;
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_uninstall_surfaces_packet_cleanup_failure_after_proxy_recovery() {
+        let recovered = std::cell::Cell::new(false);
+        let result = finish_windows_uninstall_cleanup(
+            Err(anyhow::anyhow!("WinDivert removal pending")),
+            || {
+                recovered.set(true);
+                Ok(())
+            },
+            || panic!("must retain install files when packet cleanup is incomplete"),
+        );
+        assert!(recovered.get());
+        assert!(format!("{:#}", result.unwrap_err()).contains("WinDivert removal pending"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_uninstall_generic_cleanup_preserves_packet_cache_even_on_purge() {
+        let base =
+            std::env::temp_dir().join(format!("vdpi-packet-purge-test-{}", std::process::id()));
+        let runtime = base.join("runtime");
+        let packet = runtime.join("Packet");
+        fs::create_dir(&base).unwrap();
+        fs::create_dir_all(&packet).unwrap();
+        fs::write(packet.join("WinDivert64.sys"), b"unknown contents").unwrap();
+        fs::write(runtime.join("other-cache.bin"), b"remove").unwrap();
+        fs::write(base.join("other-state.bin"), b"remove").unwrap();
+
+        cleanup_windows_children_except(&runtime, "packet");
+        cleanup_windows_children_except(&base, "runtime");
+
+        let kept = fs::read(packet.join("WinDivert64.sys"));
+        let removed =
+            !runtime.join("other-cache.bin").exists() && !base.join("other-state.bin").exists();
+        fs::remove_dir_all(&base).unwrap();
+        assert_eq!(kept.unwrap(), b"unknown contents");
+        assert!(removed);
+    }
+
     #[test]
     fn generates_valid_service_manifests_for_all_platforms() {
         let cli = CliArgs::parse_from_iter(["vdpi", "--chunk-size", "10"]).unwrap();
@@ -11508,10 +11620,7 @@ mod tests {
 
         let win_bin =
             build_windows_service_bin_path(Path::new(r"C:\Program Files\vdpi\bin\vdpi.exe"), &cfg);
-        assert_eq!(
-            win_bin,
-            r#""C:\Program Files\vdpi\bin\vdpi.exe" --service"#
-        );
+        assert_eq!(win_bin, r#""C:\Program Files\vdpi\bin\vdpi.exe" --service"#);
         assert!(!win_bin.contains("--proxy"));
         assert!(!win_bin.contains("--tun"));
         assert!(!win_bin.contains("--bind"));
@@ -11549,10 +11658,7 @@ mod tests {
         let mut cfg = cli.into_runtime_config();
         let win_bin =
             build_windows_service_bin_path(Path::new(r"C:\Program Files\vdpi\bin\vdpi.exe"), &cfg);
-        assert_eq!(
-            win_bin,
-            r#""C:\Program Files\vdpi\bin\vdpi.exe" --service"#
-        );
+        assert_eq!(win_bin, r#""C:\Program Files\vdpi\bin\vdpi.exe" --service"#);
         assert!(!win_bin.contains("--tun"));
         assert!(!win_bin.contains("--proxy"));
         assert!(!win_bin.contains("--mode"));
@@ -12589,10 +12695,7 @@ mod tests {
                 Path::new(r"C:\Program Files\vdpi\bin\vdpi.exe"),
                 &cfg,
             );
-            assert_eq!(
-                win_bin,
-                r#""C:\Program Files\vdpi\bin\vdpi.exe" --service"#
-            );
+            assert_eq!(win_bin, r#""C:\Program Files\vdpi\bin\vdpi.exe" --service"#);
             assert!(
                 !win_bin.contains("--dns") && !win_bin.contains(dns),
                 "Windows binPath must not embed custom DNS '{dns}': {win_bin}"
@@ -12835,15 +12938,13 @@ mod tests {
         );
 
         // Missing or empty AutoConfigURL when system proxy is enabled must be flagged as drift.
-        let missing_pac =
-            evaluate_windows_proxy_drift(lo4, 8080, false, "", None, None, None)
-                .expect("missing AutoConfigURL must be flagged as drift");
+        let missing_pac = evaluate_windows_proxy_drift(lo4, 8080, false, "", None, None, None)
+            .expect("missing AutoConfigURL must be flagged as drift");
         assert!(missing_pac.contains("AutoConfigURL"));
         assert!(missing_pac.contains("http://127.0.0.1:8080/vdpi.pac"));
 
-        let empty_pac =
-            evaluate_windows_proxy_drift(lo4, 8080, false, "", Some("   "), None, None)
-                .expect("empty AutoConfigURL must be flagged as drift");
+        let empty_pac = evaluate_windows_proxy_drift(lo4, 8080, false, "", Some("   "), None, None)
+            .expect("empty AutoConfigURL must be flagged as drift");
         assert!(empty_pac.contains("AutoConfigURL"));
         assert!(empty_pac.contains("http://127.0.0.1:8080/vdpi.pac"));
     }
@@ -12871,7 +12972,10 @@ mod tests {
             !args.iter().any(|a| a == "--no-doh"),
             "must never emit --no-doh alongside https:// DoH URL: {args:?}"
         );
-        let dns_pos = args.iter().position(|a| a == "--dns").expect("--dns missing");
+        let dns_pos = args
+            .iter()
+            .position(|a| a == "--dns")
+            .expect("--dns missing");
         assert_eq!(
             args.get(dns_pos + 1).map(String::as_str),
             Some("https://dns.nextdns.io/abc123")
@@ -13018,11 +13122,21 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            evaluate_macos_proxy_drift_snapshot(lo4, 8080, std::slice::from_ref(&aligned_wifi), &[]),
+            evaluate_macos_proxy_drift_snapshot(
+                lo4,
+                8080,
+                std::slice::from_ref(&aligned_wifi),
+                &[]
+            ),
             None
         );
         assert_eq!(
-            evaluate_macos_proxy_drift_snapshot(any4, 8080, std::slice::from_ref(&aligned_wifi), &[]),
+            evaluate_macos_proxy_drift_snapshot(
+                any4,
+                8080,
+                std::slice::from_ref(&aligned_wifi),
+                &[]
+            ),
             None
         );
 
@@ -13125,8 +13239,7 @@ mod tests {
             .contains("GNOME proxy mode"));
 
         let mut gnome_drifted = healthy_v4.clone();
-        gnome_drifted.gnome_autoconfig_url =
-            Some("'http://127.0.0.1:18080/vdpi.pac'".to_string());
+        gnome_drifted.gnome_autoconfig_url = Some("'http://127.0.0.1:18080/vdpi.pac'".to_string());
         assert!(evaluate_linux_proxy_drift(any4, 8080, &gnome_drifted)
             .expect("GNOME drifted PAC must fail")
             .contains("autoconfig-url"));
@@ -13146,13 +13259,19 @@ mod tests {
 
         // systemd lowercase https_proxy drift and stale all_proxy must fail.
         let mut env_drift = healthy_v4.clone();
-        env_drift.systemd_env = vec![("https_proxy".to_string(), "http://localhost:9999".to_string())];
+        env_drift.systemd_env = vec![(
+            "https_proxy".to_string(),
+            "http://localhost:9999".to_string(),
+        )];
         assert!(evaluate_linux_proxy_drift(any4, 8080, &env_drift)
             .expect("lowercase https_proxy drift must fail")
             .contains("https_proxy"));
 
         let mut env_all = healthy_v4.clone();
-        env_all.systemd_env = vec![("all_proxy".to_string(), "socks5://127.0.0.1:1080".to_string())];
+        env_all.systemd_env = vec![(
+            "all_proxy".to_string(),
+            "socks5://127.0.0.1:1080".to_string(),
+        )];
         assert!(evaluate_linux_proxy_drift(any4, 8080, &env_all)
             .expect("stale all_proxy must fail")
             .contains("all_proxy"));
@@ -13296,7 +13415,8 @@ mod tests {
         let plain_line = format_status_dns_line("1.1.1.1", None);
         assert!(plain_line.contains("1.1.1.1"));
 
-        let raw_health = format!(r#"{{"status":"ok","service":"vdpi","dns_addr":"{active_secret}"}}"#);
+        let raw_health =
+            format!(r#"{{"status":"ok","service":"vdpi","dns_addr":"{active_secret}"}}"#);
         let redacted_health = redact_health_body_for_display(&raw_health);
         assert!(!redacted_health.contains("privtoken42"));
         assert!(redacted_health.contains(&expected_active));
@@ -13370,7 +13490,9 @@ mod tests {
             Some(&live),
         );
         assert_eq!(json["live"]["doh"].as_bool(), Some(true));
-        assert!(!serde_json::to_string(&json).unwrap().contains("privtoken99"));
+        assert!(!serde_json::to_string(&json)
+            .unwrap()
+            .contains("privtoken99"));
     }
 
     #[test]
@@ -13405,10 +13527,8 @@ mod tests {
 
     #[test]
     fn load_configured_dns_and_engine_do_not_fall_through_to_stale_user_config() {
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-r3-non-fallthrough-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("vdpi-r3-non-fallthrough-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).expect("create temp test dir");
 
@@ -13640,25 +13760,21 @@ mod tests {
         assert!(win_fs_hardening::PROGRAMDATA_DIR_SDDL.starts_with("O:BAD:P"));
         assert!(win_fs_hardening::PROGRAMDATA_FILE_SDDL.starts_with("O:BAD:P"));
 
-        let dir_sd = win_fs_hardening::ParsedHardenedSd::from_sddl(
-            win_fs_hardening::PROGRAMDATA_DIR_SDDL,
-        )
-        .expect("parse hardened dir SDDL with O:BA");
+        let dir_sd =
+            win_fs_hardening::ParsedHardenedSd::from_sddl(win_fs_hardening::PROGRAMDATA_DIR_SDDL)
+                .expect("parse hardened dir SDDL with O:BA");
         assert!(!dir_sd.as_owner_ptr().is_null());
         assert!(!dir_sd.as_dacl_ptr().is_null());
 
-        let file_sd = win_fs_hardening::ParsedHardenedSd::from_sddl(
-            win_fs_hardening::PROGRAMDATA_FILE_SDDL,
-        )
-        .expect("parse hardened file SDDL with O:BA");
+        let file_sd =
+            win_fs_hardening::ParsedHardenedSd::from_sddl(win_fs_hardening::PROGRAMDATA_FILE_SDDL)
+                .expect("parse hardened file SDDL with O:BA");
         assert!(!file_sd.as_owner_ptr().is_null());
         assert!(!file_sd.as_dacl_ptr().is_null());
 
         // Corrupted installed wintun.dll must recover when a verified sibling exists next to current_exe.
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-r4-wintun-preflight-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("vdpi-r4-wintun-preflight-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let installed_bin = base.join("installed");
         let fresh_bundle = base.join("fresh");
@@ -13668,8 +13784,7 @@ mod tests {
         fs::create_dir_all(&missing_bundle).expect("create missing bundle dir");
 
         // SHA-256("abc") per FIPS 180-4.
-        const ABC_SHA256: &str =
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         fs::write(installed_bin.join("wintun.dll"), b"corrupted-bytes")
             .expect("write corrupted installed wintun");
         let fresh_exe = fresh_bundle.join("vdpi.exe");
@@ -13721,10 +13836,7 @@ mod tests {
         }
         assert!(!LINUX_TUN_ARTIFACT_PATHS.contains(&"/var/lib/vdpi/tun-state.json"));
 
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-r4-polish-test-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("vdpi-r4-polish-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).expect("create temp test dir");
 
@@ -13783,8 +13895,7 @@ mod tests {
             .expect("missing config returns Ok(None)")
             .is_none());
         let good_cfg = base.join("good-config.toml");
-        fs::write(&good_cfg, "schema_version = 1\nengine = \"tun\"\n")
-            .expect("write valid config");
+        fs::write(&good_cfg, "schema_version = 1\nengine = \"tun\"\n").expect("write valid config");
         assert_eq!(
             load_resume_file_config(&good_cfg, true)
                 .expect("valid config loads")
@@ -13822,10 +13933,8 @@ mod tests {
     fn round4_unix_symlink_deletion_guard_and_atomic_0600_runtime_state() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-r4-unix-hardening-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("vdpi-r4-unix-hardening-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let fake_home = base.join("home");
         let outside = base.join("outside");
@@ -13893,18 +14002,17 @@ mod tests {
 
     #[test]
     fn round5_ensure_no_symlink_rejects_parent_dir_traversal() {
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-r5-parent-dir-test-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("vdpi-r5-parent-dir-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join(".vdpi")).expect("create temp base dir");
 
         // Any `..` (Component::ParentDir) must be rejected before starts_with / symlink_metadata.
-        assert!(
-            ensure_no_symlink_under_base(Path::new("/home/user"), Path::new("/home/user/../../etc"))
-                .is_err()
-        );
+        assert!(ensure_no_symlink_under_base(
+            Path::new("/home/user"),
+            Path::new("/home/user/../../etc")
+        )
+        .is_err());
         assert!(ensure_no_symlink_under_base(
             Path::new("/home/user"),
             Path::new("/home/user/.vdpi/../.ssh/authorized_keys"),
@@ -13918,7 +14026,9 @@ mod tests {
         assert!(ensure_no_symlink_under_base(&base, &base.join("..").join("outside")).is_err());
 
         // Clean paths under base_dir without `..` or symlinks succeed.
-        assert!(ensure_no_symlink_under_base(&base, &base.join(".vdpi").join("config.toml")).is_ok());
+        assert!(
+            ensure_no_symlink_under_base(&base, &base.join(".vdpi").join("config.toml")).is_ok()
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -13997,10 +14107,8 @@ mod tests {
             pd
         ));
 
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-r5-win-dacl-children-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("vdpi-r5-win-dacl-children-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("sub")).expect("create test dir and subdir");
         fs::write(base.join("state.json"), b"{}").expect("write state.json");
@@ -14087,15 +14195,7 @@ mod tests {
 
         // DOAS_USER resolves via username lookup; root/invalid names rejected.
         assert_eq!(
-            resolve_sudo_invoking_user_with(
-                None,
-                None,
-                None,
-                Some("bob"),
-                0,
-                by_uid,
-                by_name,
-            ),
+            resolve_sudo_invoking_user_with(None, None, None, Some("bob"), 0, by_uid, by_name,),
             Some(bob.clone())
         );
         assert_eq!(
@@ -14111,15 +14211,7 @@ mod tests {
             None
         );
         assert_eq!(
-            resolve_sudo_invoking_user_with(
-                None,
-                Some("../alice"),
-                None,
-                None,
-                0,
-                by_uid,
-                by_name,
-            ),
+            resolve_sudo_invoking_user_with(None, Some("../alice"), None, None, 0, by_uid, by_name,),
             None
         );
     }
@@ -14133,24 +14225,17 @@ mod tests {
             port: Some(9090),
             ..FileConfig::default()
         };
-        let upgraded_proxy =
-            resolve_unix_upgrade_runtime_config(false, Some(&partial_user), None);
+        let upgraded_proxy = resolve_unix_upgrade_runtime_config(false, Some(&partial_user), None);
         assert_eq!(upgraded_proxy.engine, EngineMode::Proxy);
         assert_eq!(upgraded_proxy.port, 9090);
         assert_eq!(upgraded_proxy.dns_addr, RuntimeConfig::default().dns_addr);
 
-        let upgraded_override_tun = resolve_unix_upgrade_runtime_config(
-            false,
-            Some(&partial_user),
-            Some(EngineMode::Tun),
-        );
+        let upgraded_override_tun =
+            resolve_unix_upgrade_runtime_config(false, Some(&partial_user), Some(EngineMode::Tun));
         assert_eq!(upgraded_override_tun.engine, EngineMode::Tun);
 
-        let upgraded_override_proxy = resolve_unix_upgrade_runtime_config(
-            true,
-            Some(&partial_user),
-            Some(EngineMode::Proxy),
-        );
+        let upgraded_override_proxy =
+            resolve_unix_upgrade_runtime_config(true, Some(&partial_user), Some(EngineMode::Proxy));
         assert_eq!(upgraded_override_proxy.engine, EngineMode::Proxy);
 
         let upgraded_sys_default = resolve_unix_upgrade_runtime_config(true, None, None);
@@ -14158,12 +14243,18 @@ mod tests {
 
         // /usr/local/bin/vdpi downgrade guard refuses older version, allows same/newer/unknown.
         let sys_bin = Path::new(UNIX_SYSTEM_BIN_PATH);
-        assert!(check_unix_system_bin_no_downgrade_with_version(Some("0.7.0"), "0.6.1", sys_bin)
-            .is_err());
-        assert!(check_unix_system_bin_no_downgrade_with_version(Some("0.6.1"), "0.6.1", sys_bin)
-            .is_ok());
-        assert!(check_unix_system_bin_no_downgrade_with_version(Some("0.6.0"), "0.6.1", sys_bin)
-            .is_ok());
+        assert!(
+            check_unix_system_bin_no_downgrade_with_version(Some("0.7.0"), "0.6.1", sys_bin)
+                .is_err()
+        );
+        assert!(
+            check_unix_system_bin_no_downgrade_with_version(Some("0.6.1"), "0.6.1", sys_bin)
+                .is_ok()
+        );
+        assert!(
+            check_unix_system_bin_no_downgrade_with_version(Some("0.6.0"), "0.6.1", sys_bin)
+                .is_ok()
+        );
         assert!(check_unix_system_bin_no_downgrade_with_version(None, "0.6.1", sys_bin).is_ok());
 
         // systemd_user_unit_path config base rejects relative paths and `..` components.
@@ -14191,11 +14282,19 @@ mod tests {
 
         // Windows Program Files path validation rejects UNC/device/relative/traversal.
         assert!(is_valid_windows_program_files_path_str(r"C:\Program Files"));
-        assert!(is_valid_windows_program_files_path_str(r"D:\Apps\Program Files"));
+        assert!(is_valid_windows_program_files_path_str(
+            r"D:\Apps\Program Files"
+        ));
         assert!(!is_valid_windows_program_files_path_str(""));
-        assert!(!is_valid_windows_program_files_path_str(r"\\attacker\share"));
-        assert!(!is_valid_windows_program_files_path_str(r"\\?\C:\Program Files"));
-        assert!(!is_valid_windows_program_files_path_str(r"C:\Program Files\..\Temp"));
+        assert!(!is_valid_windows_program_files_path_str(
+            r"\\attacker\share"
+        ));
+        assert!(!is_valid_windows_program_files_path_str(
+            r"\\?\C:\Program Files"
+        ));
+        assert!(!is_valid_windows_program_files_path_str(
+            r"C:\Program Files\..\Temp"
+        ));
         assert!(!is_valid_windows_program_files_path_str("Program Files"));
 
         // Windows upgrade elevated args preserve explicit engine override.
@@ -14214,17 +14313,23 @@ mod tests {
         );
 
         // Windows service upgrade preserves stopped/paused state.
-        assert!(should_start_windows_service_after_install(false, false, false));
-        assert!(should_start_windows_service_after_install(false, true, false));
-        assert!(should_start_windows_service_after_install(true, false, false));
+        assert!(should_start_windows_service_after_install(
+            false, false, false
+        ));
+        assert!(should_start_windows_service_after_install(
+            false, true, false
+        ));
+        assert!(should_start_windows_service_after_install(
+            true, false, false
+        ));
         assert!(should_start_windows_service_after_install(true, true, true));
-        assert!(!should_start_windows_service_after_install(true, true, false));
+        assert!(!should_start_windows_service_after_install(
+            true, true, false
+        ));
 
         // Fresh install preserves existing `language` from system or fallback user config.
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-va-r1-lang-preserve-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("vdpi-va-r1-lang-preserve-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).expect("create temp dir");
         let sys_cfg = base.join("sys.toml");
@@ -14270,10 +14375,8 @@ mod tests {
         assert!(!is_allowed_split_temp_file_owner(1001, 1000, None));
 
         // Oversized file exceeding MAX_SPLIT_APPS_TEMP_FILE_BYTES is rejected.
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-va-r1-split-temp-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("vdpi-va-r1-split-temp-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).expect("create temp dir");
         let oversized = base.join("vdpi-split-apps-oversized.txt");
@@ -14316,10 +14419,8 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn va_r1_windows_backup_rollback_and_single_read_wintun_copy() {
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-va-r1-win-backup-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("vdpi-va-r1-win-backup-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let src_dir = base.join("src");
         let bin_dir = base.join("bin");
@@ -14335,10 +14436,16 @@ mod tests {
         let backup = copy_binary_atomically_with_backup(&new_exe, &target_bin, true)
             .expect("atomic copy with backup")
             .expect("must retain backup when replacing existing target");
-        assert_eq!(fs::read(&target_bin).expect("read new bin"), b"new-vdpi-binary");
+        assert_eq!(
+            fs::read(&target_bin).expect("read new bin"),
+            b"new-vdpi-binary"
+        );
         assert!(backup.backup.is_file());
         backup.rollback().expect("rollback must restore old binary");
-        assert_eq!(fs::read(&target_bin).expect("read restored bin"), b"old-vdpi-binary");
+        assert_eq!(
+            fs::read(&target_bin).expect("read restored bin"),
+            b"old-vdpi-binary"
+        );
 
         // 2. copy_binary_atomically_with_backup + commit removes backup and keeps new binary.
         let backup2 = copy_binary_atomically_with_backup(&new_exe, &target_bin, true)
@@ -14347,7 +14454,10 @@ mod tests {
         let backup2_path = backup2.backup.clone();
         backup2.commit();
         assert!(!backup2_path.exists());
-        assert_eq!(fs::read(&target_bin).expect("read committed bin"), b"new-vdpi-binary");
+        assert_eq!(
+            fs::read(&target_bin).expect("read committed bin"),
+            b"new-vdpi-binary"
+        );
 
         // 3. Rollback returns Err when backup file is missing.
         let broken_backup = ReplacedFileBackup {
@@ -14357,8 +14467,7 @@ mod tests {
         assert!(broken_backup.rollback().is_err());
 
         // 4. Single-read copy_verified_wintun_to_bin_dir_with_expected_sha256 verifies & rolls back.
-        const ABC_SHA256: &str =
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let target_wintun = bin_dir.join("wintun.dll");
         let src_wintun = src_dir.join("wintun.dll");
         fs::write(&target_wintun, b"prior-wintun").expect("write prior wintun");
@@ -14372,7 +14481,10 @@ mod tests {
         )
         .expect("single-read verified wintun copy");
         assert!(copied);
-        assert_eq!(fs::read(&target_wintun).expect("read installed wintun"), b"abc");
+        assert_eq!(
+            fs::read(&target_wintun).expect("read installed wintun"),
+            b"abc"
+        );
         let wintun_backup = wintun_backup.expect("must retain wintun backup");
         wintun_backup
             .rollback()
@@ -14399,7 +14511,10 @@ mod tests {
         // 5. vdpi_root_dir resolves via SHGetKnownFolderPath to an absolute *\vdpi path.
         let root = vdpi_root_dir().expect("resolve Windows vdpi_root_dir");
         assert!(root.is_absolute());
-        assert_eq!(root.file_name().and_then(std::ffi::OsStr::to_str), Some("vdpi"));
+        assert_eq!(
+            root.file_name().and_then(std::ffi::OsStr::to_str),
+            Some("vdpi")
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -14409,10 +14524,8 @@ mod tests {
     fn va_r1_linux_write_system_unit_atomically_sets_0644_and_rejects_symlink() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-va-r1-linux-unit-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("vdpi-va-r1-linux-unit-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).expect("create temp dir");
 
@@ -14448,7 +14561,10 @@ mod tests {
         let sym_unit = base.join("sym.service");
         symlink(&sentinel, &sym_unit).expect("create symlink");
         assert!(write_linux_system_unit_atomically(&sym_unit, "[Unit]\n").is_err());
-        assert_eq!(fs::read_to_string(&sentinel).expect("sentinel intact"), "keep");
+        assert_eq!(
+            fs::read_to_string(&sentinel).expect("sentinel intact"),
+            "keep"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -14458,10 +14574,8 @@ mod tests {
     fn va_r1_macos_write_launch_daemon_plist_atomically_sets_0644_and_rejects_symlinks() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-va-r1-macos-plist-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("vdpi-va-r1-macos-plist-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let real_dir = base.join("daemons");
         fs::create_dir_all(&real_dir).expect("create temp dir");
@@ -14498,7 +14612,10 @@ mod tests {
         let sym_plist = real_dir.join("sym.plist");
         symlink(&sentinel, &sym_plist).expect("create symlink plist");
         assert!(write_macos_launch_daemon_plist_atomically(&sym_plist, "<plist/>").is_err());
-        assert_eq!(fs::read_to_string(&sentinel).expect("sentinel intact"), "keep");
+        assert_eq!(
+            fs::read_to_string(&sentinel).expect("sentinel intact"),
+            "keep"
+        );
 
         let sym_dir = base.join("sym_daemons");
         symlink(&real_dir, &sym_dir).expect("create symlink dir");
@@ -14549,10 +14666,8 @@ mod tests {
 
     #[test]
     fn runtime_state_pid_liveness_filters_prunes_dead_and_preserves_live() {
-        let base = std::env::temp_dir().join(format!(
-            "vdpi-state-pid-liveness-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("vdpi-state-pid-liveness-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).expect("create temp dir");
 
@@ -14726,8 +14841,7 @@ mod tests {
         let installed_bin = base.join("bin");
         fs::create_dir_all(&installed_bin).expect("create installed bin dir");
 
-        const ABC_SHA256: &str =
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let installed_wintun = installed_bin.join("wintun.dll");
         fs::write(&installed_wintun, b"abc").expect("write valid installed wintun");
 

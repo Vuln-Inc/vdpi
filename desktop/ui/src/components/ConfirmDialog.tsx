@@ -12,6 +12,7 @@ export interface ConfirmDialogProps {
   children?: ReactNode;
   confirmLabel: string;
   cancelLabel?: string;
+  alternativeAction?: { label: string; onClick: () => void };
   danger?: boolean;
   busy?: boolean;
   onConfirm: () => void;
@@ -125,6 +126,7 @@ const FALLBACK_STYLES = `
 
 :where(.confirm-dialog__actions) {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
@@ -214,6 +216,7 @@ export function ConfirmDialog({
   children,
   confirmLabel,
   cancelLabel,
+  alternativeAction,
   danger = false,
   busy = false,
   onConfirm,
@@ -382,6 +385,16 @@ export function ConfirmDialog({
           >
             {effectiveCancelLabel}
           </button>
+          {alternativeAction ? (
+            <button
+              type="button"
+              className="confirm-dialog__cancel"
+              disabled={busy}
+              onClick={alternativeAction.onClick}
+            >
+              {alternativeAction.label}
+            </button>
+          ) : null}
           <button
             ref={confirmBtnRef}
             type="button"

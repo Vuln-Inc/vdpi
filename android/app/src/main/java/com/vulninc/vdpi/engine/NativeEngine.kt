@@ -150,6 +150,9 @@ object NativeEngine {
     private external fun nativeSnapshotJson(): String
 
     @JvmStatic
+    private external fun nativeConsoleText(): String
+
+    @JvmStatic
     private external fun nativeRunDoctor(configJson: String): String
 
     @JvmStatic
@@ -336,6 +339,8 @@ object NativeEngine {
         if (!loaded) return
         runCatching { nativeStop() }
     }
+
+    fun consoleText(): String = if (loaded) nativeConsoleText() else ""
 
     fun snapshot(): TelemetrySnapshot {
         if (!loaded) return TelemetrySnapshot()

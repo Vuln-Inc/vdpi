@@ -491,6 +491,10 @@ const FALLBACK_STYLES = `
   white-space: nowrap;
 }
 
+.diag-auto-probe-table .diag-col-status {
+  width: 112px;
+}
+
 :where(.diag-check-cell) {
   display: flex;
   flex-direction: column;
@@ -1041,12 +1045,7 @@ interface RecoveryAction {
   onClick: () => void;
 }
 
-function resolveStageNumber(stage: string): number {
-  const numericMatch = /^stage\s*(\d{1,2})\b/i.exec(stage.trim());
-  if (numericMatch) {
-    const parsed = Number.parseInt(numericMatch[1], 10);
-    if (parsed >= 1 && parsed <= 11) return parsed;
-  }
+function resolveNamedStageNumber(stage: string): number | null {
   switch (stage) {
     case "ComboMultiRecord":
     case "Combo":
@@ -1090,8 +1089,24 @@ function resolveStageNumber(stage: string): number {
     case "Passthrough":
       return 11;
     default:
-      return 1;
+      return null;
   }
+}
+
+function formatAutoProbeStage(lang: ResolvedLanguage, raw: string): string {
+  const stage = raw.trim();
+  const numeric = /^stage\s*(\d+)$/i.exec(stage);
+  if (numeric) {
+    return tDiagnostics(lang, "autoProbeStageNumber", { stage: numeric[1] });
+  }
+
+  const number = resolveNamedStageNumber(stage);
+  return number === null
+    ? stage
+    : tDiagnostics(lang, "autoProbeStageValue", {
+        stage: number,
+        label: formatStageLabelLocalized(lang, stage),
+      });
 }
 
 function formatProbeElapsed(elapsedMs: number): string {
@@ -1100,20 +1115,32 @@ function formatProbeElapsed(elapsedMs: number): string {
   return `${(elapsedMs / 1000).toFixed(1)}s`;
 }
 
+function isDesktopProbeFallback(report: AutoProbeReport): boolean {
+  // The IPC response has no probe-source field. Match the two summaries
+  // emitted by the in-process fallback, not its non-specific "combo" tag.
+  return (
+    report.summary === "All probed endpoints responded cleanly - TUN mode with DoH is ready." ||
+    report.summary === "DPI or reachability interference detected - TUN mode with DoH is recommended."
+  );
+}
+
 function renderAutoProbeHostRow(
   host: AutoProbeHostResult,
   lang: ResolvedLanguage,
+  isFallback: boolean,
 ) {
   const isReachable = host.directOk || host.desyncOk;
   const rowStatus: DiagStatus = isReachable ? "pass" : "fail";
-  const stageText = host.bestStage
-    ? tDiagnostics(lang, "autoProbeStageValue", {
-        stage: resolveStageNumber(host.bestStage),
-        label: formatStageLabelLocalized(lang, host.bestStage),
-      })
-    : host.directOk
-      ? tOverview(lang, "stagePassthrough")
-      : tDiagnostics(lang, "autoProbeNoStageFound");
+  const stageText = isFallback
+    ? tDiagnostics(lang, "autoProbeStageNotTested")
+    : host.desyncOk && host.bestStage?.trim()
+      ? formatAutoProbeStage(lang, host.bestStage)
+      : host.directOk
+        ? tDiagnostics(lang, "autoProbeDirect")
+        : tDiagnostics(lang, isReachable ? "autoProbeNoStageReported" : "autoProbeNoStageFound");
+  const resultKey = isFallback
+    ? (isReachable ? "autoProbeHttpsOk" : "autoProbeHttpsNotVerified")
+    : (isReachable ? "autoProbeTlsReply" : "autoProbeNoTlsReply");
 
   return (
     <tr key={host.host} data-probe-host={host.host} data-status={rowStatus}>
@@ -1147,7 +1174,7 @@ function renderAutoProbeHostRow(
             className={`diag-status-dot diag-status-dot--${rowStatus}`}
             aria-hidden="true"
           />
-          <span>{tDiagnostics(lang, STATUS_LABEL_KEYS[rowStatus])}</span>
+          <span>{tDiagnostics(lang, resultKey)}</span>
         </span>
       </td>
     </tr>
@@ -1590,31 +1617,31 @@ function DiagnosticsViewComponent({
   const probeSummary = useMemo(() => {
     if (!probeReport) return null;
     const total = probeReport.hosts.length;
-    const passed = probeReport.hosts.filter(
-      (h: AutoProbeHostResult) => h.directOk || h.desyncOk,
-    ).length;
-    const firstStageHost = probeReport.hosts.find(
-      (h: AutoProbeHostResult) => (h.directOk || h.desyncOk) && h.bestStage,
-    );
-    const winningStage = firstStageHost?.bestStage ?? null;
-    const stageNumber = winningStage ? resolveStageNumber(winningStage) : 1;
-    const stageLabel = winningStage
-      ? formatStageLabelLocalized(lang, winningStage)
-      : tOverview(lang, "stagePassthrough");
+    const passed = probeReport.hosts.filter((h) => h.directOk || h.desyncOk).length;
+    const isFallback = isDesktopProbeFallback(probeReport);
     const packetFallbackRecommended =
-      probeReport.recommendedEngine === "packet" && passed === 0;
+      !isFallback && total > 0 && probeReport.recommendedEngine === "packet";
     return {
       total,
       passed,
-      stageNumber,
-      stageLabel,
+      isFallback,
       packetFallbackRecommended,
       elapsed: formatProbeElapsed(probeReport.elapsedMs),
     };
-  }, [lang, probeReport]);
+  }, [probeReport]);
 
   const packetModeSupported =
     status?.packetDriver?.supported !== false && status?.platform !== "macos";
+  const openPacketMode = probeSummary?.packetFallbackRecommended && packetModeSupported
+    ? onNavigate
+    : undefined;
+  const probeAdviceKey = probeSummary?.packetFallbackRecommended
+    ? (packetModeSupported ? "autoProbeRecPacketFallback" : "autoProbeRecPacketUnavailable")
+    : !probeSummary?.passed
+      ? "autoProbeRecCheckConnection"
+      : probeSummary.isFallback
+        ? "autoProbeRecTryFullProbe"
+        : "autoProbeRecTryMode";
 
   const hasRedactedText = Boolean(
     report && report.redactedText.trim().length > 0,
@@ -1818,69 +1845,6 @@ function DiagnosticsViewComponent({
 
       {probeReport && probeSummary ? (
         <>
-          {probeSummary.packetFallbackRecommended ? (
-            <InlineBanner
-              tone="warn"
-              title={tDiagnostics(lang, "autoProbeRecPacketFallbackTitle")}
-              description={
-                packetModeSupported
-                  ? tDiagnostics(lang, "autoProbeRecPacketFallbackDesc")
-                  : tDiagnostics(lang, "autoProbeRecPacketFallbackMac")
-              }
-              actionLabel={
-                packetModeSupported && onNavigate
-                  ? tDiagnostics(lang, "autoProbeBtnOpenPacketMode")
-                  : undefined
-              }
-              onAction={
-                packetModeSupported && onNavigate
-                  ? () => onNavigate("installation")
-                  : undefined
-              }
-            />
-          ) : probeSummary.passed === probeSummary.total &&
-            probeSummary.total > 0 ? (
-            <div
-              className="inline-banner diag-summary-banner diag-summary-banner--pass"
-              data-tone="success"
-              role="status"
-              aria-live="polite"
-              data-testid="auto-probe-recommendation"
-            >
-              <span className="diag-summary-banner__icon" aria-hidden="true">
-                <IconCheck size={16} />
-              </span>
-              <div className="diag-summary-banner__content">
-                <p className="diag-summary-banner__title">
-                  {tDiagnostics(lang, "autoProbeRecommendationTitle")}
-                </p>
-                <p className="diag-summary-banner__description">
-                  {tDiagnostics(
-                    lang,
-                    probeReport.recommendedEngine === "tun"
-                      ? "autoProbeRecTunReady"
-                      : "autoProbeRecProxyReady",
-                    {
-                      stage: probeSummary.stageNumber,
-                      label: probeSummary.stageLabel,
-                    },
-                  )}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <InlineBanner
-              tone="warn"
-              title={tDiagnostics(lang, "autoProbeRecommendationTitle")}
-              description={tDiagnostics(lang, "autoProbeRecPartial", {
-                passed: probeSummary.passed,
-                total: probeSummary.total,
-                stage: probeSummary.stageNumber,
-                label: probeSummary.stageLabel,
-              })}
-            />
-          )}
-
           <section
             className="card card-flush diag-card diag-results-card"
             data-running={probing ? "true" : "false"}
@@ -1892,40 +1856,82 @@ function DiagnosticsViewComponent({
                 {tDiagnostics(lang, "autoProbeCardTitle")}
               </h2>
               <span className="diag-results-meta tabular-nums">
-                {tDiagnostics(lang, "autoProbeSummaryPassed", {
-                  elapsed: probeSummary.elapsed,
-                  passed: probeSummary.passed,
-                  total: probeSummary.total,
-                })}
+                {tDiagnostics(
+                  lang,
+                  probeSummary.total === 0
+                    ? "autoProbeSummaryEmpty"
+                    : probeSummary.isFallback
+                      ? "autoProbeSummaryHttps"
+                      : "autoProbeSummaryTls",
+                  {
+                    elapsed: probeSummary.elapsed,
+                    passed: probeSummary.passed,
+                    total: probeSummary.total,
+                  },
+                )}
               </span>
             </div>
 
-            <div className="diag-table-wrap">
-              <table className="diag-table">
-                <thead>
-                  <tr>
-                    <th scope="col" className="diag-col-check">
-                      {tDiagnostics(lang, "autoProbeColHost")}
-                    </th>
-                    <th scope="col" className="diag-col-target">
-                      {tDiagnostics(lang, "autoProbeColStage")}
-                    </th>
-                    <th scope="col" className="diag-col-latency">
-                      {tDiagnostics(lang, "autoProbeColLatency")}
-                    </th>
-                    <th scope="col" className="diag-col-status">
-                      {tDiagnostics(lang, "autoProbeColStatus")}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {probeReport.hosts.map((host) =>
-                    renderAutoProbeHostRow(host, lang),
+            {probeSummary.total > 0 && (
+              <>
+                <div className="diag-table-wrap">
+                  <table className="diag-table diag-auto-probe-table">
+                    <thead>
+                      <tr>
+                        <th scope="col" className="diag-col-check">
+                          {tDiagnostics(lang, "autoProbeColHost")}
+                        </th>
+                        <th scope="col" className="diag-col-target">
+                          {tDiagnostics(lang, "autoProbeColStage")}
+                        </th>
+                        <th scope="col" className="diag-col-latency">
+                          {tDiagnostics(lang, "autoProbeColLatency")}
+                        </th>
+                        <th scope="col" className="diag-col-status">
+                          {tDiagnostics(lang, "autoProbeColStatus")}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {probeReport.hosts.map((host) =>
+                        renderAutoProbeHostRow(host, lang, probeSummary.isFallback),
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <footer className="diag-results-foot">
+                  {tDiagnostics(
+                    lang,
+                    probeSummary.isFallback ? "autoProbeFallbackScope" : "autoProbeTlsScope",
                   )}
-                </tbody>
-              </table>
-            </div>
+                </footer>
+              </>
+            )}
           </section>
+
+          {probeSummary.total > 0 && (
+            <div data-testid="auto-probe-recommendation">
+              <InlineBanner
+                tone={probeSummary.packetFallbackRecommended || probeSummary.passed === 0
+                  ? "warn"
+                  : "info"}
+                title={tDiagnostics(
+                  lang,
+                  probeSummary.packetFallbackRecommended && packetModeSupported
+                    ? "autoProbeRecPacketFallbackTitle"
+                    : "autoProbeRecommendationTitle",
+                )}
+                description={tDiagnostics(lang, probeAdviceKey, {
+                  mode: probeReport.recommendedEngine === "tun" ? "TUN" : "Proxy",
+                })}
+                actionLabel={openPacketMode
+                  ? tDiagnostics(lang, "autoProbeBtnOpenPacketMode")
+                  : undefined
+                }
+                onAction={openPacketMode ? () => openPacketMode("installation") : undefined}
+              />
+            </div>
+          )}
         </>
       ) : null}
 

@@ -17,6 +17,38 @@ public enum VdpiAppGroup {
     /// finally the default bundle ID.
     public static let extensionBundleId: String = resolveExtensionBundleId()
 
+    private static let consoleArchiveLimit = 128 * 1024
+    // Keep in sync with the Rust Console formatter. Unversioned archives may
+    // contain traffic data, so never read or migrate their contents.
+    private static let consoleArchiveHeader = "vdpi engine console v2 (UTC epoch milliseconds)\n"
+
+    private static func consoleArchiveURL() -> URL? {
+        guard let directory = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName)
+        else { return nil }
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent("vdpi-console.txt", isDirectory: false))
+        return directory.appendingPathComponent("vdpi-console-v2.txt", isDirectory: false)
+    }
+
+    public static func readConsoleArchive() -> String? {
+        guard let url = consoleArchiveURL(),
+              let file = try? FileHandle(forReadingFrom: url)
+        else { return nil }
+        defer { try? file.close() }
+        guard let data = try? file.read(upToCount: consoleArchiveLimit + 1),
+              data.count <= consoleArchiveLimit,
+              let text = String(data: data, encoding: .utf8),
+              text.hasPrefix(consoleArchiveHeader), data.count > consoleArchiveHeader.utf8.count
+        else { return nil }
+        return text
+    }
+
+    public static func saveConsoleArchive(_ text: String) {
+        guard let url = consoleArchiveURL(), text.hasPrefix(consoleArchiveHeader),
+              text.utf8.count > consoleArchiveHeader.utf8.count,
+              text.utf8.count <= consoleArchiveLimit else { return }
+        try? Data(text.utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
     private static let settingsKey = "vdpi_settings_v1"
     private static let appliedConfigKey = "vdpi_applied_config_v1"
 
@@ -170,6 +202,7 @@ public enum VdpiAppGroup {
 /// JSON-encoded request payloads exchanged over `NETunnelProviderSession.sendProviderMessage`.
 public enum ProviderMessage: Codable, Equatable, Sendable {
     case snapshot
+    case consoleText
     case clearCache
     case runDoctor(configJson: String)
     case reloadEngine

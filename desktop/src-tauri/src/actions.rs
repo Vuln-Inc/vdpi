@@ -915,8 +915,10 @@ fn switch_engine_with<FDetect, FWintun, FRun>(
 ) -> ActionResultDto
 where
     FDetect: FnOnce() -> ServiceState,
-    FWintun:
-        FnOnce(EngineMode, bool) -> Result<SwitchEngineWintunPreflight, (ActionErrorCodeDto, String)>,
+    FWintun: FnOnce(
+        EngineMode,
+        bool,
+    ) -> Result<SwitchEngineWintunPreflight, (ActionErrorCodeDto, String)>,
     FRun: FnOnce(&[&str], bool, bool) -> SidecarOutcome,
 {
     let target = engine_mode_from_dto(engine);
@@ -1434,6 +1436,192 @@ pub fn remove_packet_driver() -> ActionResultDto {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn verified_wintun_archive_dll(
+    archive: &[u8],
+    archive_sha256: &str,
+    member: &str,
+    dll_sha256: &str,
+    stage_archive: impl FnOnce(&[u8]) -> anyhow::Result<fs::File>,
+) -> anyhow::Result<Vec<u8>> {
+    use anyhow::{bail, Context};
+    use std::os::windows::process::CommandExt;
+    use vdpi::update::{sha256_hex, windows_system_tar_exe};
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    // Never send network bytes to the ZIP parser until the entire release archive matches.
+    if sha256_hex(archive) != archive_sha256 {
+        bail!("Wintun archive SHA-256 verification failed.");
+    }
+    let tar = windows_system_tar_exe()?;
+    let system_dir = tar
+        .parent()
+        .context("Cannot find Windows system directory")?;
+    // Windows tar needs seekable stdin for ZIPs. Pass an already-open file handle instead
+    // of reopening a staging path; extract only the fixed member to stdout, never to disk.
+    let staged_archive = stage_archive(archive)?;
+    let output = Command::new(&tar)
+        .current_dir(system_dir)
+        .args(["-xOf", "-", "--", member])
+        .stdin(Stdio::from(staged_archive))
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .context("Could not run Windows system tar.exe to extract verified Wintun")?;
+    if !output.status.success() {
+        bail!(
+            "Could not extract the pinned Wintun DLL from its archive ({}).",
+            output.status
+        );
+    }
+
+    if sha256_hex(&output.stdout) != dll_sha256 {
+        bail!("Wintun DLL SHA-256 verification failed.");
+    }
+    Ok(output.stdout)
+}
+
+const PROVISION_WINTUN_FLAG: &str = "--internal-provision-wintun";
+
+#[cfg(target_os = "windows")]
+fn provision_wintun_elevated() -> anyhow::Result<()> {
+    use anyhow::{bail, Context};
+    use vdpi::platform::windows_service::is_elevated;
+    use vdpi::platform::windows_tun::{
+        expected_wintun_dll_sha256, publish_verified_wintun_dll, stage_verified_wintun_archive,
+        WINTUN_ZIP_SHA256,
+    };
+
+    const URL: &str = "https://www.wintun.net/builds/wintun-0.14.1.zip";
+    const MAX_ARCHIVE_BYTES: usize = 4 * 1024 * 1024;
+    if !is_elevated() {
+        bail!("Administrator permission is required to provision Wintun.");
+    }
+    let expected_dll = expected_wintun_dll_sha256()?;
+    let member = match std::env::consts::ARCH {
+        "x86_64" => "wintun/bin/amd64/wintun.dll",
+        "aarch64" => "wintun/bin/arm64/wintun.dll",
+        _ => bail!("This Windows architecture is not supported by Wintun provisioning."),
+    };
+
+    let archive = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("Could not start the Wintun downloader")?
+        .block_on(async {
+            let client = reqwest::Client::builder()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(45))
+                .build()?;
+            let mut response = client.get(URL).send().await?;
+            if response.status() != reqwest::StatusCode::OK {
+                bail!("Wintun download returned HTTP {}.", response.status());
+            }
+            if response
+                .content_length()
+                .is_some_and(|n| n > MAX_ARCHIVE_BYTES as u64)
+            {
+                bail!("Wintun download exceeded the archive size limit.");
+            }
+            let mut archive = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                if chunk.len() > MAX_ARCHIVE_BYTES - archive.len() {
+                    bail!("Wintun download exceeded the archive size limit.");
+                }
+                archive.extend_from_slice(&chunk);
+            }
+            Ok(archive)
+        })?;
+    let dll = verified_wintun_archive_dll(
+        &archive,
+        WINTUN_ZIP_SHA256,
+        member,
+        expected_dll,
+        stage_verified_wintun_archive,
+    )?;
+    publish_verified_wintun_dll(&dll)
+}
+
+/// Handles the argument-only UAC child before Tauri/WebView startup.
+/// No caller-provided URLs, digests, input paths or output paths are accepted.
+pub fn try_run_internal_wintun_provision_cli() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(OsStr::new(PROVISION_WINTUN_FLAG)) {
+        return None;
+    }
+    if args.next().is_some() {
+        return Some(2);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Some(match provision_wintun_elevated() {
+            Ok(()) => 0,
+            Err(err) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "{}",
+                    redact_urls_in_text(&format!("{err:#}"))
+                );
+                1
+            }
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    Some(2)
+}
+
+/// Downloads and provisions Wintun on explicit request. Run on a blocking worker.
+pub fn provision_wintun() -> ActionResultDto {
+    #[cfg(target_os = "windows")]
+    {
+        use crate::status::{probe_wintun_preflight, WintunPreflightResult};
+        use std::path::Prefix;
+        use vdpi::platform::windows_service::{is_elevated, relaunch_elevated_and_wait};
+
+        const READY: &str = "Wintun is verified and ready for Full-PC (TUN) mode.";
+        if matches!(probe_wintun_preflight(false), WintunPreflightResult::Ready) {
+            return action_ok(READY, Some(false));
+        }
+        if let Err(err) = vdpi::platform::windows_tun::expected_wintun_dll_sha256() {
+            return action_err(err.to_string(), None);
+        }
+        let result = if is_elevated() {
+            provision_wintun_elevated()
+        } else {
+            (|| -> anyhow::Result<()> {
+                let exe = strip_windows_verbatim_prefix(&std::env::current_exe()?);
+                if !exe.is_absolute()
+                    || !matches!(exe.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+                {
+                    anyhow::bail!("Cannot elevate Desktop from a non-local executable path.");
+                }
+                verify_no_symlinks_in_path(&exe, false).map_err(anyhow::Error::msg)?;
+                relaunch_elevated_and_wait(&[PROVISION_WINTUN_FLAG.to_string()])
+            })()
+        };
+        if let Err(err) = result {
+            let message = redact_urls_in_text(&format!("{err:#}"));
+            if message.starts_with("UAC elevation was cancelled.") {
+                return action_cancelled();
+            }
+            return action_err(format!("Could not provision Wintun: {message}"), None);
+        }
+        match probe_wintun_preflight(false) {
+            WintunPreflightResult::Ready => action_ok(READY, Some(false)),
+            WintunPreflightResult::Missing(message) => {
+                action_err_with_code(message, ActionErrorCodeDto::WintunMissing)
+            }
+            WintunPreflightResult::Invalid(message) => {
+                action_err_with_code(message, ActionErrorCodeDto::WintunInvalid)
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    action_err("Wintun provisioning is only supported on Windows.", None)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VersionGuardMode {
     Install,
@@ -1681,11 +1869,22 @@ where
     let flag = engine_install_flag(engine);
     let outcome = match (seed_config_path, engine == EngineMode::Packet) {
         (Some(cfg_path), true) => run_cli(
-            &["--config", cfg_path, "install", flag, "--ack-packet-disclaimer"],
+            &[
+                "--config",
+                cfg_path,
+                "install",
+                flag,
+                "--ack-packet-disclaimer",
+            ],
             needs_elevation,
         ),
-        (None, true) => run_cli(&["install", flag, "--ack-packet-disclaimer"], needs_elevation),
-        (Some(cfg_path), false) => run_cli(&["--config", cfg_path, "install", flag], needs_elevation),
+        (None, true) => run_cli(
+            &["install", flag, "--ack-packet-disclaimer"],
+            needs_elevation,
+        ),
+        (Some(cfg_path), false) => {
+            run_cli(&["--config", cfg_path, "install", flag], needs_elevation)
+        }
         (None, false) => run_cli(&["install", flag], needs_elevation),
     };
     match outcome {
@@ -1784,11 +1983,10 @@ pub fn install_background_service(engine: Option<EngineModeDto>) -> ActionResult
     }
     let installed_binary_present = installed_binary_exists_on_disk();
     let disk_installed_version = detect_installed_info().and_then(|info| info.installed_version);
-    let installed_version = effective_installed_version_for_guard(
-        service_state,
-        disk_installed_version,
-        || crate::status::probe_live_version_quick(&cfg),
-    );
+    let installed_version =
+        effective_installed_version_for_guard(service_state, disk_installed_version, || {
+            crate::status::probe_live_version_quick(&cfg)
+        });
     let seed_config_path = resolve_windows_fresh_install_seed_config(service_state);
     let elevated = install_needs_elevation(target_engine, use_system);
 
@@ -1901,11 +2099,10 @@ pub fn upgrade_background_service() -> ActionResultDto {
         .and_then(|()| check_packet_mode_preflight(cfg.engine));
     let installed_binary_present = installed_binary_exists_on_disk();
     let disk_installed_version = detect_installed_info().and_then(|info| info.installed_version);
-    let installed_version = effective_installed_version_for_guard(
-        service_state,
-        disk_installed_version,
-        || crate::status::probe_live_version_quick(&cfg),
-    );
+    let installed_version =
+        effective_installed_version_for_guard(service_state, disk_installed_version, || {
+            crate::status::probe_live_version_quick(&cfg)
+        });
     let elevated = upgrade_needs_elevation(cfg.engine, use_system);
 
     let mut ran_elevated = false;
@@ -1974,10 +2171,19 @@ where
     let outcome = if !service_installed {
         match (seed_config_path, is_packet) {
             (Some(cfg_path), true) => run_cli(
-                &["--config", cfg_path, "install", flag, "--ack-packet-disclaimer"],
+                &[
+                    "--config",
+                    cfg_path,
+                    "install",
+                    flag,
+                    "--ack-packet-disclaimer",
+                ],
                 needs_elevation,
             ),
-            (None, true) => run_cli(&["install", flag, "--ack-packet-disclaimer"], needs_elevation),
+            (None, true) => run_cli(
+                &["install", flag, "--ack-packet-disclaimer"],
+                needs_elevation,
+            ),
             (Some(cfg_path), false) => {
                 run_cli(&["--config", cfg_path, "install", flag], needs_elevation)
             }
@@ -2062,11 +2268,10 @@ pub fn repair_background_service(engine: Option<EngineModeDto>) -> ActionResultD
     }
     let installed_binary_present = installed_binary_exists_on_disk();
     let disk_installed_version = detect_installed_info().and_then(|info| info.installed_version);
-    let installed_version = effective_installed_version_for_guard(
-        service_state,
-        disk_installed_version,
-        || crate::status::probe_live_version_quick(&cfg),
-    );
+    let installed_version =
+        effective_installed_version_for_guard(service_state, disk_installed_version, || {
+            crate::status::probe_live_version_quick(&cfg)
+        });
     let seed_config_path = resolve_windows_fresh_install_seed_config(service_state);
     let elevated = upgrade_needs_elevation(effective_engine, use_system);
 
@@ -2666,7 +2871,10 @@ fn validate_windows_path_syntax(raw: &str) -> Result<(), String> {
         return Err("Refusing to open a UNC network path.".to_string());
     }
     let bytes = replaced.as_bytes();
-    if !(bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\')
+    if !(bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\')
     {
         return Err("Directory path must be an absolute local drive path.".to_string());
     }
@@ -2794,7 +3002,10 @@ fn is_allowed_os_system_symlink(path: &Path, meta: &fs::Metadata) -> bool {
     is_allowed_os_system_symlink_path(path, meta.uid(), cfg!(target_os = "linux"))
 }
 
-fn verify_no_symlinks_in_path(path: &Path, allow_missing_tail: bool) -> Result<(), String> {
+pub(crate) fn verify_no_symlinks_in_path(
+    path: &Path,
+    allow_missing_tail: bool,
+) -> Result<(), String> {
     let components: Vec<Component<'_>> = path.components().collect();
     let last_normal_idx = components
         .iter()
@@ -2950,10 +3161,7 @@ fn allowed_vdpi_directories() -> Vec<AllowedDirectory> {
         }
     }
     if let Ok(installed_bin) = installed_binary_path() {
-        if let Some(parent) = installed_bin
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
+        if let Some(parent) = installed_bin.parent().filter(|p| !p.as_os_str().is_empty()) {
             push_allowed_dir(&mut dirs, parent.to_path_buf(), false);
         }
     }
@@ -3126,8 +3334,10 @@ fn spawn_os_file_manager(dir: &Path) -> Result<(), String> {
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = dir;
-        Err("Opening directories in the OS file manager is not supported on this platform."
-            .to_string())
+        Err(
+            "Opening directories in the OS file manager is not supported on this platform."
+                .to_string(),
+        )
     }
 }
 
@@ -3180,7 +3390,7 @@ where
             }
         }
         _ => Some(Err(
-            "Invalid arguments for --internal-reset-network.".to_string(),
+            "Invalid arguments for --internal-reset-network.".to_string()
         )),
     }
 }
@@ -3417,9 +3627,7 @@ where
             report.has_skipped_privileged(),
             false,
         ),
-        SelfResetOutcome::Cancelled => {
-            ActionResultDto::cancelled("Network reset was cancelled.")
-        }
+        SelfResetOutcome::Cancelled => ActionResultDto::cancelled("Network reset was cancelled."),
         SelfResetOutcome::ElevationUnavailable(_) => {
             let report = run_user_fallback();
             format_network_reset_outcome(
@@ -3496,6 +3704,58 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn wintun_provisioning_verifies_archive_before_extracting_the_pinned_dll() {
+        use vdpi::update::{sha256_hex, windows_system_tar_exe};
+
+        let root = TempDirGuard::new("wintun-archive");
+        let member = "wintun/bin/amd64/wintun.dll";
+        let dll = b"offline fixture, not a driver\n\r\n\0\x1a\xff";
+        let dll_path = root.path().join(member);
+        fs::create_dir_all(dll_path.parent().unwrap()).unwrap();
+        fs::write(&dll_path, dll).unwrap();
+        let zip = root.path().join("fixture.zip");
+        assert!(Command::new(windows_system_tar_exe().unwrap())
+            .args(["-caf", "fixture.zip", "wintun"])
+            .current_dir(root.path())
+            .status()
+            .unwrap()
+            .success());
+        let archive = fs::read(&zip).unwrap();
+        let archive_sha = sha256_hex(&archive);
+        let dll_sha = sha256_hex(dll);
+        let stage = |_: &[u8]| Ok(fs::File::open(&zip)?);
+        assert_eq!(
+            verified_wintun_archive_dll(&archive, &archive_sha, member, &dll_sha, stage).unwrap(),
+            dll
+        );
+        assert!(verified_wintun_archive_dll(
+            b"not a zip",
+            &archive_sha,
+            member,
+            &dll_sha,
+            |_| panic!("unverified archive reached staging")
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("archive SHA-256"));
+        assert!(
+            verified_wintun_archive_dll(&archive, &archive_sha, member, &archive_sha, stage)
+                .unwrap_err()
+                .to_string()
+                .contains("DLL SHA-256")
+        );
+        assert!(verified_wintun_archive_dll(
+            &archive,
+            &archive_sha,
+            "wintun/bin/arm64/wintun.dll",
+            &dll_sha,
+            stage
+        )
+        .is_err());
     }
 
     fn base_dns_update() -> DnsConfigUpdateDto {
@@ -3859,20 +4119,22 @@ mod tests {
         );
 
         // When both service and bundle fail, Invalid takes precedence over Missing.
-        let invalid_err = resolve_windows_tun_switch_wintun_preflight(EngineMode::Tun, true, |svc| {
-            if svc {
-                WintunPreflightResult::Invalid("service wintun corrupt".to_string())
-            } else {
-                WintunPreflightResult::Missing("bundle wintun missing".to_string())
-            }
-        })
-        .expect_err("must fail when both probes fail");
+        let invalid_err =
+            resolve_windows_tun_switch_wintun_preflight(EngineMode::Tun, true, |svc| {
+                if svc {
+                    WintunPreflightResult::Invalid("service wintun corrupt".to_string())
+                } else {
+                    WintunPreflightResult::Missing("bundle wintun missing".to_string())
+                }
+            })
+            .expect_err("must fail when both probes fail");
         assert_eq!(invalid_err.0, ActionErrorCodeDto::WintunInvalid);
 
-        let missing_err = resolve_windows_tun_switch_wintun_preflight(EngineMode::Tun, true, |_| {
-            WintunPreflightResult::Missing("wintun missing".to_string())
-        })
-        .expect_err("must fail when both probes are missing");
+        let missing_err =
+            resolve_windows_tun_switch_wintun_preflight(EngineMode::Tun, true, |_| {
+                WintunPreflightResult::Missing("wintun missing".to_string())
+            })
+            .expect_err("must fail when both probes are missing");
         assert_eq!(missing_err.0, ActionErrorCodeDto::WintunMissing);
 
         // Uninstalled service only probes bundle (`false`).
@@ -4018,7 +4280,10 @@ mod tests {
             |cfg, elevate, restart_if_running| {
                 user_sidecar_called.set(true);
                 assert!(!elevate, "user-scoped service must not elevate");
-                assert!(restart_if_running, "running user-scoped service must restart");
+                assert!(
+                    restart_if_running,
+                    "running user-scoped service must restart"
+                );
                 assert_eq!(cfg.block_quic, Some(true));
                 // Persist to cfg_path so subsequent no-op check sees updated config.
                 save_file_config_atomic(&cfg_path, cfg).expect("simulate sidecar apply");
@@ -4279,9 +4544,10 @@ mod tests {
         assert!(ok_install_proxy.ok);
         assert!(ok_install_proxy.message.contains("Proxy"));
 
-        let cancel_install = install_background_service_with(EngineMode::Tun, true, None, |_, _| {
-            SidecarOutcome::Cancelled
-        });
+        let cancel_install =
+            install_background_service_with(EngineMode::Tun, true, None, |_, _| {
+                SidecarOutcome::Cancelled
+            });
         assert!(!cancel_install.ok);
         assert_eq!(cancel_install.message, "Elevation was cancelled.");
         assert_eq!(cancel_install.cancelled, Some(true));
@@ -4352,12 +4618,8 @@ mod tests {
         let js_dto = release_check_to_dto(make(VersionRelation::Newer, "javascript:alert(1)"));
         assert_eq!(js_dto.release_url, REPO_RELEASES_URL);
 
-        assert!(
-            !release_check_to_dto(make(VersionRelation::Same, REPO_RELEASES_URL)).has_update
-        );
-        assert!(
-            !release_check_to_dto(make(VersionRelation::Older, REPO_RELEASES_URL)).has_update
-        );
+        assert!(!release_check_to_dto(make(VersionRelation::Same, REPO_RELEASES_URL)).has_update);
+        assert!(!release_check_to_dto(make(VersionRelation::Older, REPO_RELEASES_URL)).has_update);
         assert!(
             !release_check_to_dto(make(VersionRelation::Unknown, REPO_RELEASES_URL)).has_update
         );
@@ -4844,9 +5106,9 @@ mod tests {
             symlink(dir.path().join("missing-target"), &broken_link)
                 .expect("create broken symlink");
             assert!(!broken_link.exists());
-            assert!(uninstall_needs_elevation_for_paths(&[
-                broken_link.as_path()
-            ]));
+            assert!(uninstall_needs_elevation_for_paths(
+                &[broken_link.as_path()]
+            ));
         }
     }
 
@@ -5301,11 +5563,10 @@ mod tests {
         );
 
         // Repair blocks downgrade when installed > bundled (including via live version fallback).
-        let live_fallback = effective_installed_version_for_guard(
-            ServiceState::Running,
-            None,
-            || Some("0.7.0".to_string()),
-        );
+        let live_fallback =
+            effective_installed_version_for_guard(ServiceState::Running, None, || {
+                Some("0.7.0".to_string())
+            });
         assert_eq!(live_fallback.as_deref(), Some("0.7.0"));
 
         let repair_downgrade = repair_background_service_with(
@@ -5328,11 +5589,10 @@ mod tests {
         );
 
         // Stopped service does NOT query live daemon when disk version is None.
-        let stopped_fallback = effective_installed_version_for_guard(
-            ServiceState::Stopped,
-            None,
-            || unreachable!("stopped service must not probe live daemon"),
-        );
+        let stopped_fallback =
+            effective_installed_version_for_guard(ServiceState::Stopped, None, || {
+                unreachable!("stopped service must not probe live daemon")
+            });
         assert!(stopped_fallback.is_none());
     }
 
@@ -5345,15 +5605,17 @@ mod tests {
         fs::create_dir_all(&sub_dir).expect("create subdir");
 
         // Missing file returns None.
-        assert!(
-            resolve_verified_user_config_for_fresh_install_in(&cfg_file, cfg!(target_os = "windows"))
-                .is_none()
-        );
+        assert!(resolve_verified_user_config_for_fresh_install_in(
+            &cfg_file,
+            cfg!(target_os = "windows")
+        )
+        .is_none());
         // Directory returns None.
-        assert!(
-            resolve_verified_user_config_for_fresh_install_in(&sub_dir, cfg!(target_os = "windows"))
-                .is_none()
-        );
+        assert!(resolve_verified_user_config_for_fresh_install_in(
+            &sub_dir,
+            cfg!(target_os = "windows")
+        )
+        .is_none());
 
         // Regular file succeeds.
         fs::write(&cfg_file, "engine = \"tun\"\n").expect("write config.toml");
@@ -5368,9 +5630,7 @@ mod tests {
             use std::os::unix::fs::symlink;
             let link_cfg = dir.path().join("link-config.toml");
             symlink(&cfg_file, &link_cfg).expect("create symlink config");
-            assert!(
-                resolve_verified_user_config_for_fresh_install_in(&link_cfg, false).is_none()
-            );
+            assert!(resolve_verified_user_config_for_fresh_install_in(&link_cfg, false).is_none());
         }
 
         // Fresh install seed config prefers user_config_path, falls back to system_config_path,
@@ -5416,7 +5676,9 @@ mod tests {
         assert_eq!(
             default_engine_for_windows_service_binary_path(
                 true,
-                Some(r#""C:\Program Files\vdpi\bin\vdpi.exe" --service --tun --bind 127.0.0.1 --quiet"#),
+                Some(
+                    r#""C:\Program Files\vdpi\bin\vdpi.exe" --service --tun --bind 127.0.0.1 --quiet"#
+                ),
             ),
             EngineMode::Tun
         );
@@ -5456,12 +5718,30 @@ mod tests {
         );
 
         // Post-mutation Windows WinINET/env refresh and unelevated pause/uninstall cleanup rules.
-        assert_eq!(windows_post_mutation_actions(false, true, true, false), (false, false));
-        assert_eq!(windows_post_mutation_actions(true, true, false, false), (false, true));
-        assert_eq!(windows_post_mutation_actions(true, true, true, false), (true, true));
-        assert_eq!(windows_post_mutation_actions(true, true, true, true), (false, true));
-        assert_eq!(windows_post_mutation_actions(true, false, false, false), (false, false));
-        assert_eq!(windows_post_mutation_actions(true, false, true, false), (true, true));
+        assert_eq!(
+            windows_post_mutation_actions(false, true, true, false),
+            (false, false)
+        );
+        assert_eq!(
+            windows_post_mutation_actions(true, true, false, false),
+            (false, true)
+        );
+        assert_eq!(
+            windows_post_mutation_actions(true, true, true, false),
+            (true, true)
+        );
+        assert_eq!(
+            windows_post_mutation_actions(true, true, true, true),
+            (false, true)
+        );
+        assert_eq!(
+            windows_post_mutation_actions(true, false, false, false),
+            (false, false)
+        );
+        assert_eq!(
+            windows_post_mutation_actions(true, false, true, false),
+            (true, true)
+        );
     }
 
     #[tokio::test]
@@ -5492,32 +5772,24 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // Call within 30s TTL returns cached payload without hitting network.
-        let r2 = check_for_updates_cached_with(
-            &cache,
-            false,
-            t0 + Duration::from_secs(29),
-            || async {
+        let r2 =
+            check_for_updates_cached_with(&cache, false, t0 + Duration::from_secs(29), || async {
                 calls.fetch_add(1, Ordering::SeqCst);
                 Ok(sample_payload("v0.8.0"))
-            },
-        )
-        .await
-        .expect("cached update check succeeds");
+            })
+            .await
+            .expect("cached update check succeeds");
         assert_eq!(r2.latest_version, "v0.7.0");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // Explicit `force = true` bypasses cache and updates it.
-        let r3 = check_for_updates_cached_with(
-            &cache,
-            true,
-            t0 + Duration::from_secs(5),
-            || async {
+        let r3 =
+            check_for_updates_cached_with(&cache, true, t0 + Duration::from_secs(5), || async {
                 calls.fetch_add(1, Ordering::SeqCst);
                 Ok(sample_payload("v0.8.0"))
-            },
-        )
-        .await
-        .expect("forced update check succeeds");
+            })
+            .await
+            .expect("forced update check succeeds");
         assert_eq!(r3.latest_version, "v0.8.0");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
@@ -5552,7 +5824,9 @@ mod tests {
     fn internal_network_reset_cli_arg_parsing_is_strict() {
         assert!(parse_internal_network_reset_args(Vec::<&str>::new()).is_none());
         assert!(parse_internal_network_reset_args(["--minimized"]).is_none());
-        assert!(parse_internal_network_reset_args(["--other", "--internal-reset-network"]).is_none());
+        assert!(
+            parse_internal_network_reset_args(["--other", "--internal-reset-network"]).is_none()
+        );
 
         assert_eq!(
             parse_internal_network_reset_args(["--internal-reset-network"]),
@@ -5591,8 +5865,13 @@ mod tests {
         let valid_file = dir.path().join(".vdpi-netreset-1.0.abcd.json");
         fs::write(&valid_file, b"").expect("create empty placeholder");
 
-        write_internal_network_reset_result_file_in(&valid_file, dir.path(), b"{\"ok\":true}", false)
-            .expect("writing to valid 0-byte placeholder succeeds");
+        write_internal_network_reset_result_file_in(
+            &valid_file,
+            dir.path(),
+            b"{\"ok\":true}",
+            false,
+        )
+        .expect("writing to valid 0-byte placeholder succeeds");
         assert_eq!(
             fs::read_to_string(&valid_file).expect("read written json"),
             "{\"ok\":true}"
@@ -5712,7 +5991,11 @@ mod tests {
         assert_eq!(cancelled.message, "Network reset was cancelled.");
 
         let errored = reset_network_settings_with(
-            || SelfResetOutcome::Err("reset failed talking to https://secret.example/token".to_string()),
+            || {
+                SelfResetOutcome::Err(
+                    "reset failed talking to https://secret.example/token".to_string(),
+                )
+            },
             || unreachable!("hard error must not run UserOnly fallback"),
         );
         assert!(!errored.ok);
@@ -5722,15 +6005,28 @@ mod tests {
 
     #[test]
     fn packet_mode_helpers_preflight_and_install_flags_work() {
-        assert_eq!(engine_mode_from_dto(EngineModeDto::Packet), EngineMode::Packet);
+        assert_eq!(
+            engine_mode_from_dto(EngineModeDto::Packet),
+            EngineMode::Packet
+        );
         assert_eq!(engine_display_name(EngineMode::Packet), "Packet");
         assert_eq!(engine_cli_arg(EngineMode::Packet), "packet");
         assert_eq!(engine_install_flag(EngineMode::Packet), "--packet");
         assert!(engine_requires_elevation(EngineMode::Packet));
         assert!(engine_requires_elevation(EngineMode::Tun));
         assert!(!engine_requires_elevation(EngineMode::Proxy));
-        assert!(install_needs_elevation_for_os("linux", EngineMode::Packet, false, false));
-        assert!(upgrade_needs_elevation_for_os("linux", EngineMode::Packet, false, false));
+        assert!(install_needs_elevation_for_os(
+            "linux",
+            EngineMode::Packet,
+            false,
+            false
+        ));
+        assert!(upgrade_needs_elevation_for_os(
+            "linux",
+            EngineMode::Packet,
+            false,
+            false
+        ));
 
         assert_eq!(
             default_engine_for_windows_service_binary_path(
@@ -5785,16 +6081,12 @@ mod tests {
         };
         assert!(evaluate_packet_driver_preflight(&ready).is_ok());
 
-        let install_res = install_background_service_with(
-            EngineMode::Packet,
-            true,
-            None,
-            |args, elevated| {
+        let install_res =
+            install_background_service_with(EngineMode::Packet, true, None, |args, elevated| {
                 assert_eq!(args, &["install", "--packet", "--ack-packet-disclaimer"]);
                 assert!(elevated);
                 SidecarOutcome::Ok(String::new())
-            },
-        );
+            });
         assert!(install_res.ok);
         assert!(install_res.message.contains("Packet"));
     }

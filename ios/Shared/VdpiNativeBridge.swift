@@ -169,6 +169,10 @@ public enum VdpiNativeBridge {
         vdpi_ios_clear_cache()
     }
 
+    public static func consoleText() -> String {
+        takeOwnedString(vdpi_ios_console_text()) ?? ""
+    }
+
     public static func snapshotJson() -> String {
         takeOwnedString(vdpi_ios_snapshot_json()) ?? "{\"running\":false}"
     }
@@ -223,6 +227,6 @@ public enum VdpiNativeBridge {
         if let native = takeOwnedString(vdpi_ios_version()), !native.isEmpty {
             return native
         }
-        return (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.7.0"
+        return (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.7.1"
     }
 }

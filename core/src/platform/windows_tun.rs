@@ -1022,17 +1022,18 @@ fn atomic_write_verified_wintun_dll(
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = parent.join(format!("{file_name}.tmp.{pid}.{seq}"));
 
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(win32::FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(0);
+    }
+    let mut tmp_file = opts
+        .open(&tmp_path)
+        .with_context(|| format!("failed to create staging file {}", tmp_path.display()))?;
     let write_res = (|| -> Result<()> {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            opts.custom_flags(win32::FILE_FLAG_OPEN_REPARSE_POINT);
-        }
-        let mut tmp_file = opts
-            .open(&tmp_path)
-            .with_context(|| format!("failed to create staging file {}", tmp_path.display()))?;
         #[cfg(target_os = "windows")]
         win32::verify_open_handle_not_reparse_point(&tmp_file, &tmp_path, false)?;
         tmp_file
@@ -1043,6 +1044,7 @@ fn atomic_write_verified_wintun_dll(
             .with_context(|| format!("failed to sync staging file {}", tmp_path.display()))?;
         Ok(())
     })();
+    drop(tmp_file);
 
     if let Err(err) = write_res {
         let _ = std::fs::remove_file(&tmp_path);
@@ -1074,6 +1076,75 @@ fn atomic_write_verified_wintun_dll(
 
     verify_wintun_dll_sha256(target, expected_sha256)?;
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn system_wintun_cache_target() -> Result<PathBuf> {
+    if !crate::platform::windows_service::is_elevated() {
+        bail!("Administrator permission is required to provision Wintun.");
+    }
+    let program_data = crate::platform::windows::known_program_data_dir();
+    win32::require_fixed_drive(&program_data)?;
+    Ok(program_data
+        .join("vdpi")
+        .join("runtime")
+        .join(runtime_wintun_dll_filename()))
+}
+
+#[cfg(target_os = "windows")]
+fn stage_wintun_archive_file(parent: &Path, bytes: &[u8]) -> Result<std::fs::File> {
+    use std::io::{Seek, Write};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let path = parent.join(format!(
+        ".wintun-archive-{}-{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .custom_flags(win32::FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_DELETE_ON_CLOSE)
+        .open(&path)
+        .context("could not create exclusive Wintun archive staging file")?;
+    win32::verify_open_handle_not_reparse_point(&file, &path, false)?;
+    file.write_all(bytes)
+        .context("could not stage Wintun archive")?;
+    file.rewind()
+        .context("could not rewind staged Wintun archive")?;
+    Ok(file)
+}
+
+/// Opens a seekable, delete-on-close file for parsing the exactly pinned upstream ZIP.
+/// An elevated caller is limited to the hardened, fixed ProgramData runtime cache.
+#[cfg(target_os = "windows")]
+pub fn stage_verified_wintun_archive(bytes: &[u8]) -> Result<std::fs::File> {
+    if sha256_hex(bytes) != WINTUN_ZIP_SHA256 {
+        bail!("Wintun archive SHA-256 verification failed.");
+    }
+    let target = system_wintun_cache_target()?;
+    let parent = target
+        .parent()
+        .expect("fixed runtime cache target has a parent");
+    win32::prepare_runtime_cache_dir(parent, &target, true)?;
+    stage_wintun_archive_file(parent, bytes)
+}
+
+/// Atomically stages the exact architecture-pinned DLL for the existing Wintun loader.
+/// This does not load the DLL, create an adapter, or install a Windows service.
+#[cfg(target_os = "windows")]
+pub fn publish_verified_wintun_dll(bytes: &[u8]) -> Result<()> {
+    let expected = expected_wintun_dll_sha256()?;
+    if sha256_hex(bytes) != expected {
+        bail!("Wintun DLL SHA-256 verification failed.");
+    }
+    let target = system_wintun_cache_target()?;
+    atomic_write_verified_wintun_dll(&target, bytes, expected, true)
 }
 
 /// Verifies `embedded_bytes` against `expected_sha256` and atomically writes it into the first
@@ -2642,6 +2713,21 @@ mod win32 {
 
         create_and_verify_runtime_dir(parent, dacl_ctx.as_ref())?;
         reject_reparse_point_before_rename(target)?;
+        Ok(())
+    }
+
+    pub(super) fn require_fixed_drive(path: &Path) -> Result<()> {
+        let drive_root = extract_local_drive_root(path)
+            .ok_or_else(|| anyhow!("Wintun path has no local drive root: {}", path.display()))?;
+        let drive_root_w = encode_wide(&drive_root);
+        // SAFETY: drive_root_w is a NUL-terminated local drive root.
+        let drive_type = unsafe { GetDriveTypeW(drive_root_w.as_ptr()) };
+        if drive_type != DRIVE_FIXED {
+            bail!(
+                "refusing to use Wintun from non-fixed drive: {}",
+                path.display()
+            );
+        }
         Ok(())
     }
 
@@ -6430,6 +6516,39 @@ mod tests {
             ]
         );
         assert!(cache.iter().all(|p| p.parent() != Some(exe_dir.as_path())));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn wintun_archive_staging_is_seekable_and_removes_the_temporary_file() {
+        use std::io::Read;
+
+        let parent = std::env::temp_dir().join(format!(
+            "vdpi-wintun-archive-staging-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&parent).unwrap();
+        let mut archive = stage_wintun_archive_file(&parent, b"not a driver").unwrap();
+        let mut bytes = Vec::new();
+        archive.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"not a driver");
+        drop(archive);
+        assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 0);
+        std::fs::remove_dir(parent).unwrap();
+    }
+
+    #[cfg(all(target_os = "windows", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[test]
+    fn wintun_provisioning_rejects_unpinned_bytes_before_accessing_the_system_cache() {
+        let bytes = b"offline fixture, not a driver or release archive";
+        assert!(stage_verified_wintun_archive(bytes)
+            .unwrap_err()
+            .to_string()
+            .contains("archive SHA-256 verification failed"));
+        assert!(publish_verified_wintun_dll(bytes)
+            .unwrap_err()
+            .to_string()
+            .contains("DLL SHA-256 verification failed"));
     }
 
     #[test]

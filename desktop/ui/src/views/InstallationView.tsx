@@ -30,6 +30,7 @@ import { tInstallation } from "../i18n/installation";
 import { localizeActionMessage } from "../i18n/shell";
 import { compareSemver, formatBytes, scrubUrlsInText } from "../lib/format";
 import type {
+  ActionResult,
   AppUpdateProgress,
   CliVersionRelation,
   DesktopSettingsPayload,
@@ -57,9 +58,12 @@ export interface InstallationViewProps {
   } | null;
   onInstallService: (engine: EngineMode) => void | Promise<void>;
   onSwitchEngine?: (engine: EngineMode) => void | Promise<void>;
+  offerWinDivertRemovalOnSwitch?: boolean;
+  winDivertRemovalAvailable?: boolean;
   onUpgradeService: () => void | Promise<void>;
   onRepairService: (engine?: EngineMode) => void | Promise<void>;
   onUninstallService: () => void | Promise<void>;
+  onProvisionWintun?: () => Promise<ActionResult>;
   onInstallPacketDriver?: () => void | Promise<void>;
   onRemovePacketDriver?: () => void | Promise<void>;
   onResetNetwork?: () => void | Promise<void>;
@@ -922,9 +926,12 @@ function areInstallationPropsEqual(
     ) ||
     prev.onInstallService !== next.onInstallService ||
     prev.onSwitchEngine !== next.onSwitchEngine ||
+    prev.offerWinDivertRemovalOnSwitch !== next.offerWinDivertRemovalOnSwitch ||
+    prev.winDivertRemovalAvailable !== next.winDivertRemovalAvailable ||
     prev.onUpgradeService !== next.onUpgradeService ||
     prev.onRepairService !== next.onRepairService ||
     prev.onUninstallService !== next.onUninstallService ||
+    prev.onProvisionWintun !== next.onProvisionWintun ||
     prev.onInstallPacketDriver !== next.onInstallPacketDriver ||
     prev.onRemovePacketDriver !== next.onRemovePacketDriver ||
     prev.onResetNetwork !== next.onResetNetwork ||
@@ -1032,9 +1039,12 @@ function InstallationViewComponent({
   installError,
   onInstallService,
   onSwitchEngine,
+  offerWinDivertRemovalOnSwitch,
+  winDivertRemovalAvailable = true,
   onUpgradeService,
   onRepairService,
   onUninstallService,
+  onProvisionWintun,
   onInstallPacketDriver,
   onRemovePacketDriver,
   onResetNetwork,
@@ -1059,6 +1069,7 @@ function InstallationViewComponent({
   const confirmInFlightRef = useRef(false);
   const openingReleaseRef = useRef(false);
   const recheckingWintunRef = useRef(false);
+  const provisioningWintunRef = useRef(false);
   const wintunFeedbackTimerRef = useRef<number | null>(null);
   const prevServiceStateRef = useRef<ServiceState | undefined>(
     status?.serviceState,
@@ -1073,6 +1084,8 @@ function InstallationViewComponent({
   const [pendingSwitchEngine, setPendingSwitchEngine] =
     useState<EngineMode | null>(null);
   const [recheckingWintun, setRecheckingWintun] = useState(false);
+  const [provisioningWintun, setProvisioningWintun] = useState(false);
+  const [wintunProvisionError, setWintunProvisionError] = useState<string | null>(null);
   const [wintunRecheckFeedback, setWintunRecheckFeedback] =
     useState<WintunRecheckFeedbackKind | null>(null);
   const [wintunRecheckDoneSeq, setWintunRecheckDoneSeq] = useState(0);
@@ -1249,7 +1262,7 @@ function InstallationViewComponent({
     normalizedBusy === "removing_packet_driver";
 
   const isAnyServiceBusy = Boolean(
-    normalizedBusy || pendingOp || isResettingNetwork,
+    normalizedBusy || pendingOp || isResettingNetwork || provisioningWintun,
   );
 
   const packetDriver = status?.packetDriver ?? null;
@@ -1272,11 +1285,13 @@ function InstallationViewComponent({
     wintunNotReady && isWintunHashMismatch(status?.wintun.message),
   );
 
-  const showSetupWintunWarning = Boolean(
+  const setupNeedsWintun = Boolean(
     isNotInstalled && selectedEngine === "tun" && wintunNotReady,
   );
+  const showSetupWintunWarning =
+    setupNeedsWintun || Boolean(isNotInstalled && wintunNotReady && onProvisionWintun);
   const showInstalledWintunWarning = Boolean(
-    isInstalled && activeEngine === "tun" && wintunNotReady,
+    isInstalled && wintunNotReady && (activeEngine === "tun" || onProvisionWintun),
   );
   const tunSwitchBlocked = Boolean(
     wintunNotReady && activeEngine !== "tun",
@@ -1309,7 +1324,7 @@ function InstallationViewComponent({
   }, [wintunRecheckDoneSeq]);
 
   const installDisabled =
-    !status || isAnyServiceBusy || bundledMissing || showSetupWintunWarning;
+    !status || isAnyServiceBusy || bundledMissing || setupNeedsWintun;
 
   const repairDisabled =
     !status ||
@@ -1507,8 +1522,8 @@ function InstallationViewComponent({
     if (nextEngine === "tun" && wintunNotReady) {
       return;
     }
-    if (nextEngine === "packet") {
-      // Packet Mode always routes directly to App's mandatory PacketModeWarningModal.
+    if (nextEngine === "packet" || offerWinDivertRemovalOnSwitch) {
+      // App owns the confirmations for entering Packet Mode or leaving it with WinDivert installed.
       onClearInstallError();
       void onSwitchEngine(nextEngine);
       return;
@@ -1561,6 +1576,37 @@ function InstallationViewComponent({
       if (mountedRef.current) {
         setRecheckingWintun(false);
       }
+    }
+  };
+
+  const handleProvisionWintun = async () => {
+    if (
+      !onProvisionWintun || !wintunNotReady || isAnyServiceBusy ||
+      recheckingWintunRef.current || provisioningWintunRef.current
+    ) return;
+    provisioningWintunRef.current = true;
+    setProvisioningWintun(true);
+    setWintunProvisionError(null);
+    setWintunRecheckFeedback(null);
+    const fallback = lang === "tr"
+      ? "Wintun hazırlanamadı. Proxy modunu kullanabilir veya tekrar deneyebilirsiniz."
+      : "Could not prepare Wintun. You can use Proxy mode or retry.";
+    try {
+      const result = await onProvisionWintun();
+      if (result.ok) {
+        await onRefreshStatus();
+        if (mountedRef.current) setWintunRecheckDoneSeq((prev) => prev + 1);
+      } else if (mountedRef.current) {
+        const message = result.message?.trim();
+        setWintunProvisionError(message
+          ? localizeActionMessage(lang, scrubUrlsInText(message))
+          : fallback);
+      }
+    } catch {
+      if (mountedRef.current) setWintunProvisionError(fallback);
+    } finally {
+      provisioningWintunRef.current = false;
+      if (mountedRef.current) setProvisioningWintun(false);
     }
   };
 
@@ -1669,10 +1715,15 @@ function InstallationViewComponent({
               : tInstallation(lang, "wintunMissingTitle")}
           </p>
           <p className="install-callout__desc">
-            {wintunInvalid
-              ? tInstallation(lang, "wintunInvalidDesc")
-              : tInstallation(lang, "wintunMissingDesc")}
+            {onProvisionWintun
+              ? tInstallation(lang, "wintunProvisionDesc")
+              : tInstallation(lang, wintunInvalid ? "wintunInvalidDesc" : "wintunMissingDesc")}
           </p>
+          {wintunProvisionError ? (
+            <p className="install-callout__feedback install-callout__feedback--error" role="alert">
+              {wintunProvisionError}
+            </p>
+          ) : null}
           {wintunFeedbackText ? (
             <p
               className={
@@ -1690,6 +1741,20 @@ function InstallationViewComponent({
         </div>
       </div>
       <div className="install-actions-group">
+        {onProvisionWintun ? (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={isAnyServiceBusy || recheckingWintun}
+            aria-busy={provisioningWintun || pendingOp === "provisioning_wintun"}
+            onClick={() => void handleProvisionWintun()}
+          >
+            {provisioningWintun ? <span className="spinner" aria-hidden="true" /> : null}
+            <span>{provisioningWintun
+              ? lang === "tr" ? "Wintun hazırlanıyor…" : "Preparing Wintun…"
+              : lang === "tr" ? "Doğrulanmış Wintun'u indir" : "Download verified Wintun"}</span>
+          </button>
+        ) : null}
         <button
           type="button"
           className="btn btn-secondary btn-sm"
@@ -2568,7 +2633,7 @@ function InstallationViewComponent({
 
               {/* Installed TUN mode Wintun warning */}
               {showInstalledWintunWarning ? (
-                renderWintunCallout(true)
+                renderWintunCallout(activeEngine === "tun")
               ) : wintunRecheckFeedback === "ready" && wintunFeedbackText ? (
                 <div
                   className="install-callout install-callout--success"
@@ -3014,8 +3079,9 @@ function InstallationViewComponent({
                     <button
                       type="button"
                       className="btn btn-danger btn-sm"
-                      disabled={isAnyServiceBusy}
+                      disabled={isAnyServiceBusy || !winDivertRemovalAvailable}
                       aria-busy={isRemovingPacketDriver}
+                      title={!winDivertRemovalAvailable ? tInstallation(lang, "packetDriverRemovalBlocked") : undefined}
                       data-testid="btn-remove-packet-driver"
                       onClick={() => {
                         void onRemovePacketDriver();

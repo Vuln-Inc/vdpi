@@ -113,7 +113,7 @@ public final class TunnelManager: ObservableObject {
                 return trimmed
             }
         }
-        return "0.7.0"
+        return "0.7.1"
     }
 
     private static let providerConfigSettingsKey = "vdpiSettingsJSON"
@@ -1572,9 +1572,19 @@ public final class TunnelManager: ObservableObject {
         return "https://\(formattedHost)\(portSuffix)/[redacted]"
     }
 
+    func consoleText() async -> String? {
+        if let session = vpnManager?.connection as? NETunnelProviderSession,
+           session.status == .connected || session.status == .reasserting {
+            guard let data = await sendMessage(.consoleText, via: session),
+                  let text = String(data: data, encoding: .utf8), !text.isEmpty else { return nil }
+            return text
+        }
+        return VdpiAppGroup.readConsoleArchive()
+    }
+
     private static func timeoutSeconds(for message: ProviderMessage) -> TimeInterval {
         switch message {
-        case .snapshot, .clearCache:
+        case .snapshot, .consoleText, .clearCache:
             return 5
         case .reloadEngine, .reloadEngineWithSettings:
             return 15
