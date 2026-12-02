@@ -2,7 +2,7 @@
 
 **English** | [Türkçe](./README.tr.md)
 
-# <img src="./desktop/src-tauri/icons/128x128.png" width="26" height="26" align="middle" alt=""> vdpi
+# <sup><img src="./desktop/src-tauri/icons/128x128.png" width="26" height="26" align="middle" alt=""></sup> vdpi
 
 Open blocked websites and online games on your own device.  
 vdpi runs 100% locally on desktop and mobile with no external relays or remote servers. Your traffic goes straight to the internet.
@@ -15,18 +15,20 @@ vdpi runs 100% locally on desktop and mobile with no external relays or remote s
 
 </div>
 
-<p align="center">
-  <img src="docs/screenshots/desktop-gui-overview.png" alt="vdpi Desktop app showing connection status, Proxy and TUN switch, and live speed graph" width="49%">
-  <img src="docs/screenshots/desktop-gui-split.png" alt="vdpi Desktop app picker for routing specific apps" width="49%">
-</p>
+## Screenshots
+
+Desktop overview and Console. The desktop preview uses sample data.
 
 <p align="center">
-  <img src="docs/screenshots/hero-showcase.png" alt="vdpi Desktop, terminal interface, and mobile app" width="100%">
+  <img src="docs/screenshots/v0.7.1/desktop-overview-en.png" alt="Desktop overview" width="49%">
+  <img src="docs/screenshots/v0.7.1/desktop-console-en.png" alt="Desktop Console" width="49%">
 </p>
 
+Android tunnel screen and Engine Logs.
+
 <p align="center">
-  <img src="docs/screenshots/tui-showcase.png" alt="vdpi diagnostics and DNS selector in the terminal" width="49%">
-  <img src="docs/screenshots/mobile-showcase.png" alt="vdpi mobile Settings, Tunnel, and Diagnostics screens" width="49%">
+  <img src="docs/screenshots/v0.7.1/android-tunnel-en.png" alt="Android tunnel screen" width="28%">
+  <img src="docs/screenshots/v0.7.1/android-console-en.png" alt="Android Engine Logs" width="28%">
 </p>
 
 ---

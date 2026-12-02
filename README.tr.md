@@ -2,7 +2,7 @@
 
 [English](./README.md) | **Türkçe**
 
-# <img src="./desktop/src-tauri/icons/128x128.png" width="26" height="26" align="middle" alt=""> vdpi
+# <sup><img src="./desktop/src-tauri/icons/128x128.png" width="26" height="26" align="middle" alt=""></sup> vdpi
 
 Engelli siteleri ve çevrimiçi oyunları kendi cihazınızda açın.  
 vdpi masaüstü ve mobilde %100 yerel olarak çalışır, dış aktarma sunucusu veya uzak sunucu kullanmaz. Trafiğiniz doğrudan internete gider.
@@ -15,18 +15,20 @@ vdpi masaüstü ve mobilde %100 yerel olarak çalışır, dış aktarma sunucusu
 
 </div>
 
-<p align="center">
-  <img src="docs/screenshots/desktop-gui-overview.png" alt="vdpi Masaüstü uygulaması: bağlantı durumu, Proxy ve TUN geçişi, canlı hız grafiği" width="49%">
-  <img src="docs/screenshots/desktop-gui-split.png" alt="vdpi Masaüstü uygulama seçici ekranı" width="49%">
-</p>
+## Ekran görüntüleri
+
+Masaüstü Genel Bakış ve Konsol ekranları. Masaüstü önizlemesinde örnek veriler gösterilir.
 
 <p align="center">
-  <img src="docs/screenshots/hero-showcase.png" alt="vdpi Masaüstü, terminal arayüzü ve mobil uygulama" width="100%">
+  <img src="docs/screenshots/v0.7.1/desktop-overview-tr.png" alt="Masaüstü Genel Bakış" width="49%">
+  <img src="docs/screenshots/v0.7.1/desktop-console-tr.png" alt="Masaüstü Konsol" width="49%">
 </p>
 
+Android Tünel ve Motor Günlükleri ekranları.
+
 <p align="center">
-  <img src="docs/screenshots/tui-showcase.png" alt="vdpi terminal tanılama ve DNS seçimi" width="49%">
-  <img src="docs/screenshots/mobile-showcase.png" alt="vdpi mobil Ayarlar, Tünel ve Tanılama ekranları" width="49%">
+  <img src="docs/screenshots/v0.7.1/android-tunnel-tr.png" alt="Android Tünel ekranı" width="28%">
+  <img src="docs/screenshots/v0.7.1/android-console-tr.png" alt="Android Motor Günlükleri" width="28%">
 </p>
 
 ---
