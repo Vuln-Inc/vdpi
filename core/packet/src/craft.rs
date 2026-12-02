@@ -674,12 +674,10 @@ mod tests {
     use etherparse::PacketBuilder;
 
     fn rfc1071_sum(mut sum: u32, data: &[u8]) -> u32 {
-        let mut chunks = data.chunks_exact(2);
-        for chunk in &mut chunks {
-            sum += u32::from(u16::from_be_bytes([chunk[0], chunk[1]]));
-        }
-        if let Some(&last) = chunks.remainder().first() {
-            sum += u32::from(u16::from_be_bytes([last, 0]));
+        let mut iter = data.iter().copied();
+        while let Some(hi) = iter.next() {
+            let lo = iter.next().unwrap_or(0);
+            sum += u32::from(u16::from_be_bytes([hi, lo]));
         }
         sum
     }

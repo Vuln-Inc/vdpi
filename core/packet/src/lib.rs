@@ -151,13 +151,13 @@ pub fn packet_capability() -> PacketCapability {
                 ),
             };
         }
-        return PacketCapability {
+        PacketCapability {
             supported: true,
             backend: "nfqueue".to_string(),
             requires_driver_download: false,
             anticheat_warning: false,
             reason: None,
-        };
+        }
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
