@@ -385,16 +385,17 @@ describe("App", () => {
     const stickyBar = screen.getByRole("region", {
       name: "Unsaved DNS and rule changes",
     });
-    fireEvent.click(within(stickyBar).getByRole("button", { name: "Save & Apply" }));
-
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("region", { name: "Unsaved DNS and rule changes" }),
-      ).not.toBeInTheDocument();
+    // Flush the save and its effects before leaving the dirty-state guard.
+    await act(async () => {
+      fireEvent.click(within(stickyBar).getByRole("button", { name: "Save & Apply" }));
     });
+    expect(stickyBar).not.toBeInTheDocument();
 
     // Switch back to Overview and confirm redacted DoH preview is displayed without leaking token
     fireEvent.click(getNavButton("Overview"));
+    expect(
+      screen.queryByRole("alertdialog", { name: /discard unsaved dns/i }),
+    ).not.toBeInTheDocument();
     await screen.findByRole("heading", { name: "Protected" });
 
     const telemetry = screen.getByLabelText("Live telemetry");
