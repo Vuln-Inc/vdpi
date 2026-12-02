@@ -118,6 +118,10 @@ jobs:
             check_isolation vdpi-ios "${target}"
           done
       - name: Run Unit & Integration Tests
+        env:
+          # Windows driver tests require a plain path, not an 8.3 temp alias.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: cargo test --workspace --locked
 
   build-android:
