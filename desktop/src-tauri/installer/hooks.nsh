@@ -37,6 +37,14 @@
     ${EndIf}
     ${If} $0 = 0
       System::Call 'RSTRTMGR::RmGetList(p R0, *i .r1, *i .r2, p 0, *i .r3) i .r0'
+      ${If} $0 = ${ERROR_MORE_DATA}
+      ${AndIf} $3 = 0
+        DetailPrint "Closing running vdpi processes..."
+        System::Call 'RSTRTMGR::RmShutdown(p R0, i 0, p 0) i .r0'
+        ${If} $0 = 0
+          System::Call 'RSTRTMGR::RmGetList(p R0, *i .r1, *i .r2, p 0, *i .r3) i .r0'
+        ${EndIf}
+      ${EndIf}
     ${EndIf}
     Push $0
     !insertmacro RestartManager_EndSession $R0
@@ -51,7 +59,10 @@
     nsExec::ExecToStack '"$INSTDIR\vdpi.exe" --internal-windows-setup-cleanup'
     Pop $0
     Pop $1
-    ${If} $0 != 0
+    ${If} $0 == 23
+      DetailPrint $1
+      Abort "WinDivert cleanup is not complete. Restart Windows, then retry uninstall before starting Packet Mode again."
+    ${ElseIf} $0 != 0
       DetailPrint $1
       Abort "vdpi runtime cleanup did not complete. The app was not removed. Check the details, then retry uninstall."
     ${EndIf}

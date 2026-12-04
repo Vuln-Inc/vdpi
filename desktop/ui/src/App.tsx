@@ -430,7 +430,6 @@ function canRemoveWinDivert(status: DesktopStatusSnapshot | null): boolean {
     status !== null &&
     hasInstalledWinDivert(status) &&
     !isUsingPacketMode(status) &&
-    status.packetDriver?.driverActive === false &&
     ((status.serviceState !== "running" && !status.temporarySession) || status.live !== null)
   );
 }
@@ -2513,6 +2512,8 @@ function AppShellContent({
             tShell(currentLang, "packetDriverRemoveCancelled"),
           ),
         );
+      } else if (!result.ok && result.needsRestart) {
+        pushToast("warn", tShell(currentLang, "packetDriverRemoveRestart"));
       } else if (!result.ok && isCalmTransientCode(result.code)) {
         pushToast(
           "info",

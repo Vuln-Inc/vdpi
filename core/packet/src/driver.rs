@@ -23,6 +23,21 @@ pub const WINDIVERT_X86_SYS_SHA256: &str =
 
 const SHA256_READ_CHUNK_BYTES: usize = 64 * 1024;
 
+/// The driver has not been removed. Restart Windows and retry cleanup.
+#[derive(Debug)]
+pub struct PacketDriverRestartRequired;
+
+impl std::fmt::Display for PacketDriverRestartRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WinDivert is still registered or loaded. Restart Windows, then retry cleanup before starting Packet Mode again.")
+    }
+}
+
+impl std::error::Error for PacketDriverRestartRequired {}
+
+/// Dedicated exit status for a cleanup that requires a restart and retry.
+pub const PACKET_DRIVER_RESTART_EXIT_CODE: i32 = 23;
+
 #[cfg(windows)]
 const MAX_WINDIVERT_ZIP_BYTES: u64 = 10 * 1024 * 1024;
 #[cfg(any(windows, test))]
@@ -581,7 +596,7 @@ fn local_driver_path(raw: &str) -> Option<&str> {
 }
 
 #[cfg(any(windows, test))]
-fn should_delete_service(owned: &str, configured: &str, stopped: bool) -> Result<bool> {
+fn is_owned_service_path(owned: &str, configured: &str) -> Result<bool> {
     let configured = local_driver_path(configured)
         .context("cannot identify the WinDivert service binary path safely")?;
     if !configured.eq_ignore_ascii_case(owned) {
@@ -591,9 +606,6 @@ fn should_delete_service(owned: &str, configured: &str, stopped: bool) -> Result
         bail!(
             "WinDivert path differs from the vdpi cache in case; file identity is not established"
         );
-    }
-    if !stopped {
-        bail!("WinDivert is active; the configured path does not establish which driver is loaded or which apps use it. Retry after restarting Windows");
     }
     Ok(true)
 }
@@ -789,8 +801,8 @@ mod win_impl {
     use windows_sys::Win32::System::Services::{
         CloseServiceHandle, DeleteService, OpenSCManagerW, OpenServiceW, QueryServiceConfigW,
         QueryServiceStatus, QUERY_SERVICE_CONFIGW, SC_HANDLE, SC_MANAGER_CONNECT,
-        SERVICE_DEMAND_START, SERVICE_KERNEL_DRIVER, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS,
-        SERVICE_STATUS, SERVICE_STOPPED,
+        SERVICE_DEMAND_START, SERVICE_DISABLED, SERVICE_KERNEL_DRIVER, SERVICE_QUERY_CONFIG,
+        SERVICE_QUERY_STATUS, SERVICE_STATUS, SERVICE_STOPPED,
     };
 
     const WINDIVERT_V2_SERVICE: &str = "WinDivert";
@@ -1132,16 +1144,19 @@ mod win_impl {
         mut retry: impl FnMut() -> bool,
     ) -> Result<()> {
         loop {
-            match probe() {
+            let marked = match probe() {
                 Err(err) if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => {
                     return Ok(())
                 }
-                Err(err) if err.raw_os_error() == Some(ERROR_SERVICE_MARKED_FOR_DELETE as i32) => {}
+                Err(err) if err.raw_os_error() == Some(ERROR_SERVICE_MARKED_FOR_DELETE as i32) => true,
                 Err(err) => return Err(err).context("cannot confirm WinDivert service removal"),
-                Ok(()) => {}
-            }
+                Ok(()) => false,
+            };
             if !retry() {
-                bail!("WinDivert service removal is pending or the service was recreated; cached files were retained. Retry after restarting Windows");
+                if marked {
+                    return Err(PacketDriverRestartRequired.into());
+                }
+                bail!("WinDivert service is still present or was recreated; cached files were retained");
             }
         }
     }
@@ -1179,14 +1194,14 @@ mod win_impl {
             result => result.context("OpenServiceW for WinDivert configuration")?,
         };
         let config = query_service_config(&service)?;
-        let stopped = query_stopped(&service)?;
+
         let mut owned = None;
         for spec in [X64_ARCH_SPEC, X86_ARCH_SPEC] {
             let path = dir.join(spec.sys_filename);
             let expected = path
                 .to_str()
                 .context("WinDivert cache path is not Unicode")?;
-            if should_delete_service(expected, &config.path, stopped)? {
+            if is_owned_service_path(expected, &config.path)? {
                 owned = Some((path, spec.sys_sha256));
                 break;
             }
@@ -1201,7 +1216,7 @@ mod win_impl {
         };
         if name != WINDIVERT_V2_SERVICE
             || config.service_type != SERVICE_KERNEL_DRIVER
-            || config.start_type != SERVICE_DEMAND_START
+            || !matches!(config.start_type, SERVICE_DEMAND_START | SERVICE_DISABLED)
         {
             bail!("cannot prove ownership of the configured WinDivert service");
         }
@@ -1215,8 +1230,13 @@ mod win_impl {
             }
             result => result.context("OpenServiceW for WinDivert deletion")?,
         };
-        if query_service_config(&delete_handle)? != config || !query_stopped(&delete_handle)? {
-            bail!("WinDivert configuration or state changed during cleanup; refusing deletion");
+        if query_service_config(&delete_handle)? != config {
+            bail!("WinDivert configuration changed during cleanup; refusing deletion");
+        }
+        // The configured path and pinned file do not identify the loaded image or
+        // its users. Never request a stop on an active shared WinDivert service.
+        if !query_stopped(&delete_handle)? {
+            return Err(PacketDriverRestartRequired.into());
         }
         // SAFETY: We kept the original SCM handle open to pin the registration, and
         // rechecked the configuration and stopped state via the DELETE-capable handle.
@@ -1593,14 +1613,13 @@ mod tests {
     static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
     #[test]
-    fn windivert_service_path_is_not_proof_of_active_ownership() {
+    fn windivert_service_path_requires_an_exact_unambiguous_match() {
         let owned = r"C:\ProgramData\vdpi\runtime\packet\WinDivert64.sys";
         let external = r"C:\OtherApp\WinDivert64.sys";
-        assert!(should_delete_service(owned, external, true).is_ok_and(|delete| !delete));
-        assert!(should_delete_service(owned, owned, false).is_err());
-        assert!(should_delete_service(owned, owned, true).is_ok_and(|delete| delete));
+        assert!(!is_owned_service_path(owned, external).unwrap());
+        assert!(is_owned_service_path(owned, owned).unwrap());
         let quoted_nt = format!(r#""\??\{owned}""#);
-        assert!(should_delete_service(owned, &quoted_nt, true).is_ok_and(|delete| delete));
+        assert!(is_owned_service_path(owned, &quoted_nt).unwrap());
         for ambiguous in [
             r"%ProgramData%\vdpi\runtime\packet\WinDivert64.sys",
             r"C:\ProgramData\vdpi\runtime\packet\..\packet\WinDivert64.sys",
@@ -1609,7 +1628,7 @@ mod tests {
             r#""C:\ProgramData\vdpi\runtime\packet\WinDivert64.sys" extra"#,
         ] {
             assert!(
-                should_delete_service(owned, ambiguous, true).is_err(),
+                is_owned_service_path(owned, ambiguous).is_err(),
                 "{ambiguous}"
             );
         }
@@ -1646,7 +1665,9 @@ mod tests {
         let pending =
             win_impl::confirm_service_removed(|| winerr(ERROR_SERVICE_MARKED_FOR_DELETE), || false)
                 .unwrap_err();
-        assert!(pending.to_string().contains("pending"));
+        assert!(pending.is::<PacketDriverRestartRequired>());
+        let recreated = win_impl::confirm_service_removed(|| Ok(()), || false).unwrap_err();
+        assert!(!recreated.is::<PacketDriverRestartRequired>());
         let denied = win_impl::confirm_service_removed(
             || winerr(ERROR_ACCESS_DENIED),
             || panic!("SCM access errors must not be retried as pending removal"),

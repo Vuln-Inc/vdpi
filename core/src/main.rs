@@ -37,6 +37,18 @@ mod tui_dashboard;
 mod tui_tools;
 
 fn main() -> Result<()> {
+    let result = run();
+    #[cfg(target_os = "windows")]
+    if let Err(err) = &result {
+        if err.is::<vdpi_packet::driver::PacketDriverRestartRequired>() {
+            eprintln!("{err:#}");
+            std::process::exit(vdpi_packet::driver::PACKET_DRIVER_RESTART_EXIT_CODE);
+        }
+    }
+    result
+}
+
+fn run() -> Result<()> {
     #[cfg(target_os = "windows")]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--internal-windows-setup-cleanup"))
@@ -72,6 +84,10 @@ fn main() -> Result<()> {
 
     let res = run_main();
     if let Err(ref err) = res {
+        #[cfg(target_os = "windows")]
+        if err.is::<vdpi_packet::driver::PacketDriverRestartRequired>() {
+            return res;
+        }
         if err.chain().any(|cause| cause.is::<ApplyFileRestartError>()) {
             eprintln!("Error: {err:#}");
             std::process::exit(EXIT_CODE_APPLY_RESTART_FAILED);
@@ -1368,7 +1384,7 @@ async fn handle_packet_driver_command(action: PacketDriverCommand, json: bool) -
                     });
                     println!("{}", serde_json::to_string_pretty(&payload)?);
                 } else {
-                    println!("Packet Mode driver stopped and removed cleanly.");
+                    println!("Packet Mode driver cleanup complete.");
                     print!("{}", format_packet_driver_status(&status));
                 }
                 Ok(())
@@ -6750,7 +6766,7 @@ mod desktop_packet {
     use vdpi::service::{clear_runtime_state, write_runtime_state_with_meta};
     use vdpi_packet::{
         ensure_packet_driver_installed, inspect_packet_driver_status, packet_capability,
-        run_packet_engine, stop_packet_driver_service, PacketEngineConfig, PacketEngineStats,
+        stop_packet_driver_service, PacketEngineConfig, PacketEngineStats,
     };
 
     pub(super) async fn run_packet_daemon(
@@ -6835,6 +6851,22 @@ mod desktop_packet {
             (None, None, None)
         };
 
+        let packet_cfg = PacketEngineConfig {
+            desync_tcp: true,
+            desync_udp: cfg.udp_desync_preburst,
+            bad_checksum_fake: true,
+            low_ttl_fake: 3,
+            split_pos: cfg.chunk_size.clamp(1, 32),
+            fake_repeats: 2,
+            block_quic: cfg.block_quic,
+            bypass_ips: Vec::new(),
+            driver_dir: None,
+        };
+        let packet_stats = Arc::new(PacketEngineStats::default());
+        #[cfg(windows)]
+        let engine = vdpi_packet::windows::prepare_windivert_engine(
+            packet_cfg, Arc::clone(&packet_stats), shutdown_rx.clone(), ctx.clone(),
+        ).await?;
         let backend_name = cap.backend.clone();
         let meta_backend = backend_name.clone();
         let meta_dns = cfg.dns_addr.clone();
@@ -6860,24 +6892,16 @@ mod desktop_packet {
             None,
         );
 
-        let packet_cfg = PacketEngineConfig {
-            desync_tcp: true,
-            desync_udp: cfg.udp_desync_preburst,
-            bad_checksum_fake: true,
-            low_ttl_fake: 3,
-            split_pos: cfg.chunk_size.clamp(1, 32),
-            fake_repeats: 2,
-            block_quic: cfg.block_quic,
-            bypass_ips: Vec::new(),
-            driver_dir: None,
-        };
-        let packet_stats = Arc::new(PacketEngineStats::default());
+        #[cfg(windows)]
+        tokio::spawn(vdpi::platform::windows_service::sample_packet_traffic(
+            ctx.clone(), shutdown_rx.clone(),
+        ));
         let (packet_done_tx, mut packet_done_rx) = watch::channel(false);
-        let engine_stats = Arc::clone(&packet_stats);
-        let engine_shutdown_rx = shutdown_rx.clone();
+        #[cfg(not(windows))]
+        let engine = vdpi_packet::run_packet_engine(packet_cfg, Arc::clone(&packet_stats), shutdown_rx.clone());
         let engine_shutdown_tx = shutdown_tx.clone();
         let mut packet_task = tokio::spawn(async move {
-            let res = run_packet_engine(packet_cfg, engine_stats, engine_shutdown_rx).await;
+            let res = engine.await;
             let _ = packet_done_tx.send(true);
             let _ = engine_shutdown_tx.send(true);
             res

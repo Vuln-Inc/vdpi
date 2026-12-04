@@ -12,7 +12,20 @@ const en = {
   navDns: "DNS & Rules",
   navDiagnostics: "Diagnostics",
   navConsole: "Console",
-  consoleDescription: "Local app and engine diagnostics. No traffic contents or destinations are included.",
+  consoleDescription: "Local app and engine logs",
+  consoleControls: "Console controls",
+  consoleLive: "Live",
+  consoleEmpty: "No log entries yet.",
+  consoleLevels: "Log levels",
+  consoleLevelAll: "All",
+  consoleLevelInfo: "Info",
+  consoleLevelDebug: "Debug",
+  consoleLevelWarn: "Warn",
+  consoleLevelError: "Error",
+  consoleTime: "Time (UTC)",
+  consoleLevel: "Level",
+  consoleSource: "Source",
+  consoleMessage: "Message",
   consoleFilter: "Filter logs",
   consoleCopy: "Copy full logs",
   consoleCopied: "Full logs copied",
@@ -137,9 +150,11 @@ const en = {
   packetDriverDownloadFailed:
     "Failed to download or verify WinDivert driver.",
   packetDriverRemoveSuccess:
-    "WinDivert driver unloaded and removed from disk.",
+    "vdpi's WinDivert files are no longer on disk.",
   packetDriverRemoveCancelled: "WinDivert driver removal cancelled.",
   packetDriverRemoveFailed: "Failed to remove WinDivert driver.",
+  packetDriverRemoveRestart:
+    "WinDivert was not removed. Restart Windows, then try again before using Packet Mode.",
   winDivertRemovalTitle: "Remove WinDivert",
   winDivertRemovalBody:
     "Remove the downloaded WinDivert driver files from this computer. To use Packet Mode again, you’ll need to download the driver again. Windows may ask for administrator permission.",
@@ -148,7 +163,7 @@ const en = {
   winDivertSwitchAndRemove: "Switch and remove",
   winDivertKeep: "Keep for later",
   winDivertRemovalStateChanged:
-    "WinDivert was not removed. Check that TUN or Proxy is selected, Packet Mode is no longer running, and the driver is inactive, then try again.",
+    "WinDivert was not removed. Confirm that TUN or Proxy is selected and Packet Mode is no longer running, then try again.",
 
   // ServiceOperation labels
   opInstalling: "Installing service...",
@@ -279,7 +294,20 @@ const tr: ShellDict = {
   navDns: "DNS ve Kurallar",
   navDiagnostics: "Tanılama",
   navConsole: "Konsol",
-  consoleDescription: "Yerel uygulama ve motor tanılama kayıtları. Trafik içeriği veya hedefleri kaydedilmez.",
+  consoleDescription: "Yerel uygulama ve motor günlükleri",
+  consoleControls: "Konsol denetimleri",
+  consoleLive: "Canlı",
+  consoleEmpty: "Henüz günlük kaydı yok.",
+  consoleLevels: "Günlük düzeyleri",
+  consoleLevelAll: "Tümü",
+  consoleLevelInfo: "Bilgi",
+  consoleLevelDebug: "Hata ayıklama",
+  consoleLevelWarn: "Uyarı",
+  consoleLevelError: "Hata",
+  consoleTime: "Saat (UTC)",
+  consoleLevel: "Düzey",
+  consoleSource: "Kaynak",
+  consoleMessage: "Mesaj",
   consoleFilter: "Günlükleri filtrele",
   consoleCopy: "Tüm günlükleri kopyala",
   consoleCopied: "Tüm günlükler kopyalandı",
@@ -405,9 +433,11 @@ const tr: ShellDict = {
   packetDriverDownloadFailed:
     "WinDivert sürücüsü indirilemedi veya doğrulanamadı.",
   packetDriverRemoveSuccess:
-    "WinDivert sürücüsü kaldırıldı ve diskten silindi.",
+    "vdpi’nin WinDivert dosyaları artık diskte değil.",
   packetDriverRemoveCancelled: "WinDivert sürücüsü kaldırma işlemi iptal edildi.",
   packetDriverRemoveFailed: "WinDivert sürücüsü kaldırılamadı.",
+  packetDriverRemoveRestart:
+    "WinDivert kaldırılmadı. Windows’u yeniden başlatın ve Paket Modunu kullanmadan önce tekrar deneyin.",
   winDivertRemovalTitle: "WinDivert’i Kaldır",
   winDivertRemovalBody:
     "İndirilen WinDivert sürücü dosyaları bu bilgisayardan silinir. Paket Modunu tekrar kullanmak için sürücüyü yeniden indirmeniz gerekir. Windows yönetici izni isteyebilir.",
@@ -416,7 +446,7 @@ const tr: ShellDict = {
   winDivertSwitchAndRemove: "Geç ve kaldır",
   winDivertKeep: "Sonrası için sakla",
   winDivertRemovalStateChanged:
-    "WinDivert kaldırılmadı. TUN veya Proxy’nin seçili, Paket Modunun kapalı ve sürücünün devre dışı olduğunu kontrol edip tekrar deneyin.",
+    "WinDivert kaldırılmadı. TUN veya Proxy’nin seçili ve Paket Modunun kapalı olduğunu kontrol edip tekrar deneyin.",
 
   // ServiceOperation labels
   opInstalling: "Servis kuruluyor...",

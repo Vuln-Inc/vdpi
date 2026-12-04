@@ -1026,6 +1026,24 @@ where
 /// (`engine tun|proxy|packet`). Otherwise persists atomically to `config.toml`.
 pub fn switch_engine(engine: EngineModeDto) -> ActionResultDto {
     let target = engine_mode_from_dto(engine);
+    // Restarting SCM alone keeps its old executable, even when two builds share a version.
+    #[cfg(windows)]
+    if target == EngineMode::Packet && is_system_service_installed() {
+        if let (Ok(bundled), Ok(installed)) = (
+            sidecar::resolve_bundled_vdpi_cli_binary(),
+            installed_binary_path(),
+        ) {
+            if let (Ok(a), Ok(b)) = (
+                vdpi::update::sha256_file(&bundled),
+                vdpi::update::sha256_file(&installed),
+            ) {
+                if a != b {
+                    // Reuse the guarded repair flow (driver verification, UAC, rollback).
+                    return repair_background_service(Some(engine));
+                }
+            }
+        }
+    }
     let user_cfg_path = user_config_path();
     let sys_cfg_path = system_config_path();
     let fallback = (sys_cfg_path != user_cfg_path).then_some(sys_cfg_path.as_path());
@@ -1410,25 +1428,26 @@ pub(crate) fn packet_driver_sidecar_result(
     }
 }
 
-/// Cleanly stops and unloads the Packet Mode driver/rules and removes any
-/// downloaded WinDivert driver files from disk.
+/// Removes vdpi's verified WinDivert files and stopped registration.
+/// A still-loaded driver can require a restart and another cleanup attempt.
 pub fn remove_packet_driver() -> ActionResultDto {
+    const REMOVED: &str = "vdpi's WinDivert cleanup is complete.";
     #[cfg(target_os = "windows")]
     if !vdpi::platform::windows_service::is_elevated() {
-        let outcome = sidecar::run_vdpi_cli_elevated(&["packet-driver", "remove"], 60);
-        return packet_driver_sidecar_result(
-            outcome,
-            "Packet driver stopped, unloaded, and removed from disk.",
-            "Failed to remove packet driver",
-        );
+        return match sidecar::remove_win_divert_elevated() {
+            Ok(SidecarOutcome::Ok(_)) => action_ok(REMOVED, Some(false)),
+            Err(err) => action_err(err.to_string(), Some(true)),
+            Ok(SidecarOutcome::Cancelled) => action_cancelled(),
+            Ok(SidecarOutcome::SavedNeedsRestart(_)) => action_err("Unexpected config result during WinDivert cleanup.", None),
+            Ok(SidecarOutcome::Err(detail)) => action_err(format!("Failed to remove packet driver: {detail}"), None),
+        };
     }
 
-    stop_packet_driver_best_effort();
     match vdpi_packet::remove_packet_driver(None) {
-        Ok(()) => action_ok(
-            "Packet driver stopped, unloaded, and removed from disk.",
-            Some(false),
-        ),
+        Ok(()) => action_ok(REMOVED, Some(false)),
+        Err(err) if err.is::<vdpi_packet::driver::PacketDriverRestartRequired>() => {
+            action_err(err.to_string(), Some(true))
+        }
         Err(err) => action_err(
             format_config_persistence_error("Failed to remove packet driver", &err),
             None,

@@ -11,7 +11,7 @@ members = [
 default-members = ["core"]
 
 [workspace.package]
-version = "0.7.1"
+version = "0.7.2"
 edition = "2021"
 authors = ["Vuln-Inc"]
 license = "MIT"
@@ -19,9 +19,9 @@ repository = "https://github.com/Vuln-Inc/vdpi"
 homepage = "https://github.com/Vuln-Inc/vdpi"
 
 [workspace.dependencies]
-vdpi-core = { version = "0.7.1", path = "core/engine" }
-vdpi-tun = { version = "0.7.1", path = "core/tun" }
-vdpi-packet = { version = "0.7.1", path = "core/packet" }
+vdpi-core = { version = "0.7.2", path = "core/engine" }
+vdpi-tun = { version = "0.7.2", path = "core/tun" }
+vdpi-packet = { version = "0.7.2", path = "core/packet" }
 
 [profile.release]
 opt-level = 3

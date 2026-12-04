@@ -15,6 +15,9 @@
 //!   in strict order so pausing, stopping, or switching modes cleanly unloads
 //!   `WinDivert64.sys` for anti-cheat compatibility.
 
+mod stream;
+use stream::TcpBridge;
+use vdpi_core::desync::EngineContext;
 use crate::craft::craft_desync_packets;
 use crate::{PacketEngineConfig, PacketEngineStats};
 use anyhow::{Context, Result};
@@ -316,7 +319,7 @@ pub fn build_windivert_filter(cfg: &PacketEngineConfig) -> Result<String> {
 
     if cfg.desync_tcp {
         clauses.push(
-            "(tcp and tcp.PayloadLength > 0 and (tcp.DstPort == 80 or tcp.DstPort == 443))",
+            "(tcp and (tcp.DstPort == 80 or tcp.DstPort == 443))",
         );
     }
 
@@ -710,12 +713,22 @@ fn format_windivert_open_error(err: u32) -> String {
 pub async fn run_windivert_engine(
     cfg: PacketEngineConfig,
     stats: Arc<PacketEngineStats>,
-    mut shutdown_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
 ) -> Result<()> {
     if *shutdown_rx.borrow() {
         return Ok(());
     }
 
+    let ctx = EngineContext::new(Default::default())?;
+    prepare_windivert_engine(cfg, stats, shutdown_rx, ctx).await?.await
+}
+
+pub async fn prepare_windivert_engine(
+    cfg: PacketEngineConfig,
+    stats: Arc<PacketEngineStats>,
+    shutdown_rx: watch::Receiver<bool>,
+    ctx: EngineContext,
+) -> Result<impl std::future::Future<Output = Result<()>> + Send> {
     // 1. Fail closed before loading any DLL: verify WinDivert.dll + .sys SHA-256.
     let dll_path = resolve_verified_driver_dll(cfg.driver_dir.as_deref())?;
     let filter = build_windivert_filter(&cfg)?;
@@ -736,6 +749,13 @@ pub async fn run_windivert_engine(
             .context("WinDivert startup task panicked")??,
     );
 
+    Ok(run_open_session(session, cfg, stats, shutdown_rx, ctx))
+}
+
+async fn run_open_session(
+    session: Arc<WinDivertSession>, cfg: PacketEngineConfig, stats: Arc<PacketEngineStats>,
+    mut shutdown_rx: watch::Receiver<bool>, ctx: EngineContext,
+) -> Result<()> {
     // Handle shutdown signaled while WinDivertOpen was starting up.
     if *shutdown_rx.borrow() {
         let _ = tokio::task::spawn_blocking(move || drop(session)).await;
@@ -743,10 +763,11 @@ pub async fn run_windivert_engine(
     }
 
     // 3. Spawn dedicated blocking capture/desync worker.
+    let bridge = cfg.desync_tcp.then(|| TcpBridge::start(session.clone(), ctx, stats.clone(), shutdown_rx.clone()));
     let worker_session = Arc::clone(&session);
     let worker_stats = Arc::clone(&stats);
     let worker_handle = tokio::task::spawn_blocking(move || {
-        run_packet_loop(worker_session, cfg, worker_stats)
+        run_packet_loop(worker_session, cfg, worker_stats, bridge)
     });
 
     // 4. Spawn async shutdown watcher that immediately calls WinDivertShutdown
@@ -797,6 +818,7 @@ fn run_packet_loop(
     session: Arc<WinDivertSession>,
     cfg: PacketEngineConfig,
     stats: Arc<PacketEngineStats>,
+    mut bridge: Option<TcpBridge>,
 ) -> Result<()> {
     let bypass_set: HashSet<IpAddr> = cfg.bypass_ips.iter().copied().collect();
     let mut buf = vec![0u8; WINDIVERT_MTU_MAX];
@@ -877,8 +899,15 @@ fn run_packet_loop(
             }
         }
 
-        // Optional QUIC blocking: drop outbound UDP/443 so clients fall back to TCP/443.
-        if cfg.block_quic && is_udp_port_443(raw_packet) {
+        if extract_transport_protocol(raw_packet) == Some(6) {
+            if !bridge.as_mut().is_some_and(|b| b.route(raw_packet, &addr)) {
+                inject_packet(&session, raw_packet, &addr)?;
+            }
+            continue;
+        }
+
+        // Prevent new QUIC connections without dropping unrelated UDP on port 443.
+        if cfg.block_quic && is_quic_initial_on_443(raw_packet) {
             stats.udp_desynced.fetch_add(1, Ordering::Relaxed);
             continue;
         }
@@ -1069,7 +1098,7 @@ fn extract_transport_protocol(raw: &[u8]) -> Option<u8> {
     parse_ip_transport(raw).map(|(proto, _)| proto)
 }
 
-fn is_udp_port_443(raw: &[u8]) -> bool {
+fn is_quic_initial_on_443(raw: &[u8]) -> bool {
     let Some((proto, offset)) = parse_ip_transport(raw) else {
         return false;
     };
@@ -1077,7 +1106,9 @@ fn is_udp_port_443(raw: &[u8]) -> bool {
         return false;
     }
     let dst_port = u16::from_be_bytes([raw[offset + 2], raw[offset + 3]]);
-    dst_port == 443
+    let udp_len = usize::from(u16::from_be_bytes([raw[offset + 4], raw[offset + 5]]));
+    dst_port == 443 && raw.get(offset + 8..offset + udp_len)
+        .is_some_and(vdpi_core::tls::is_quic_long_header_initial)
 }
 
 #[cfg(test)]
@@ -1195,7 +1226,7 @@ mod tests {
         let filter = build_windivert_filter(&cfg).expect("default filter should succeed");
 
         assert!(filter.starts_with("outbound and not loopback and not impostor and ("));
-        assert!(filter.contains("tcp.PayloadLength > 0"));
+        assert!(!filter.contains("tcp.PayloadLength > 0"), "stream routing must receive the opening SYN and subsequent ACKs");
         assert!(filter.contains("tcp.DstPort == 80 or tcp.DstPort == 443"));
         assert!(filter.contains("udp.PayloadLength > 0"));
         assert!(filter.contains("udp.DstPort == 443"));
@@ -1272,7 +1303,10 @@ mod tests {
         v4[22..24].copy_from_slice(&443u16.to_be_bytes());
         assert_eq!(extract_dst_ip(&v4), Some(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))));
         assert_eq!(extract_transport_protocol(&v4), Some(17));
-        assert!(is_udp_port_443(&v4));
+        // A RakNet ping on 443 is still game traffic, not QUIC.
+        v4.extend_from_slice(&[0x01; 32]);
+        v4[24..26].copy_from_slice(&40u16.to_be_bytes());
+        assert!(!is_quic_initial_on_443(&v4));
 
         // Minimal IPv6 + UDP header targeting 2606:4700:4700::1111 port 443
         let mut v6 = vec![0u8; 48];
@@ -1283,10 +1317,13 @@ mod tests {
         v6[42..44].copy_from_slice(&443u16.to_be_bytes());
         assert_eq!(extract_dst_ip(&v6), Some(IpAddr::V6(dst_v6)));
         assert_eq!(extract_transport_protocol(&v6), Some(17));
-        assert!(is_udp_port_443(&v6));
+        v6.extend_from_slice(&[0xc0, 0, 0, 0, 1, 8, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 32]);
+        v6.extend_from_slice(&[0; 32]);
+        v6[44..46].copy_from_slice(&57u16.to_be_bytes());
+        assert!(is_quic_initial_on_443(&v6));
 
         // Truncated packet must not panic
         assert_eq!(extract_dst_ip(&[0x45, 0x00]), None);
-        assert!(!is_udp_port_443(&[0x45, 0x00]));
+        assert!(!is_quic_initial_on_443(&[0x45, 0x00]));
     }
 }

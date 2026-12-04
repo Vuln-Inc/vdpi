@@ -15,6 +15,11 @@ def listing(*paths):
 
 
 class InstallerHookTests(unittest.TestCase):
+    def test_uninstall_requests_orderly_close_before_runtime_cleanup(self):
+        hook = (Path(__file__).parent / "hooks.nsh").read_text(encoding="utf-8")
+        self.assertIn("RmShutdown(p R0, i 0, p 0)", hook)
+        self.assertLess(hook.index("RmShutdown("), hook.index("--internal-windows-setup-cleanup"))
+
     def test_setup_config_wires_preinstall_and_preuninstall_hooks(self):
         directory = Path(__file__).parent
         config = json.loads((directory / "windows.json").read_text(encoding="utf-8"))

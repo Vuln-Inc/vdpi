@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-03
+
+- Fixed switching to Packet Mode when the Windows background service uses an older engine build.
+- Fixed Windows Packet Mode startup status and traffic counters.
+- Allow WinDivert cleanup from vdpi Settings after leaving Packet Mode without removing another app's driver registration.
+- Ask running vdpi processes to close before uninstalling and show when a Windows restart is required to finish cleanup.
+- Added severity filters, search, and a live or paused indicator to the Desktop Console.
+
 ## [0.7.1] - 2026-12-02
 
 - Added Windows Desktop Setup and kept the portable ZIP.
@@ -320,7 +328,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Configured `CODE_SIGN_ENTITLEMENTS` in iOS `project.yml` so XcodeGen preserves `.entitlements` files.
 - Fixed release workflow entitlement verification and restricted automatic release runs to version tags and manual dispatch.
 
-[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/Vuln-Inc/vdpi/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/Vuln-Inc/vdpi/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.6...v0.7.0
 [0.6.6]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.5...v0.6.6

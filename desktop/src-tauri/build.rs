@@ -10,5 +10,12 @@ fn main() {
         );
     }
 
-    tauri_build::build()
+    if target_os == "windows" && cfg!(feature = "windows-portable-admin") {
+        let windows = tauri_build::WindowsAttributes::new()
+            .app_manifest(include_str!("windows-portable-admin.manifest"));
+        tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
+            .expect("failed to build the Windows portable desktop");
+    } else {
+        tauri_build::build();
+    }
 }

@@ -522,6 +522,11 @@ fn detect_windows_install_kind_with(
 pub fn detect_self_update_support() -> SelfUpdateSupport {
     #[cfg(target_os = "windows")]
     {
+        if cfg!(feature = "windows-portable-admin") {
+            return SelfUpdateSupport::Unsupported {
+                reason: "Update this administrator-only portable build manually. Standard releases do not include its administrator manifest.".to_string(),
+            };
+        }
         if std::env::consts::ARCH != "x86_64" {
             return SelfUpdateSupport::Unsupported {
                 reason: format!(

@@ -25,8 +25,11 @@ vdpi-core.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+vdpi-tun.workspace = true
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
     "Win32_System_Services",
 ] }

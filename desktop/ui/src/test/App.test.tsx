@@ -1245,7 +1245,10 @@ describe("App", () => {
     await screen.findByRole("heading", { name: "Protected" });
     fireEvent.click(getNavButton("Console"));
     expect(await screen.findByRole("heading", { name: "Console" })).toBeInTheDocument();
-    const search = screen.getByRole("searchbox", { name: "Filter logs" });
+    const actions = within(screen.getByRole("group", { name: "Console controls" }));
+    fireEvent.click(actions.getByRole("button", { name: "Pause view" }));
+    expect(actions.getByRole("button", { name: "Resume view" })).toBeEnabled();
+    const search = actions.getByRole("searchbox", { name: "Filter logs" });
     fireEvent.change(search, { target: { value: "does-not-match" } });
     fireEvent.click(await screen.findByRole("button", { name: "Copy full logs" }));
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
@@ -1573,21 +1576,31 @@ describe("App", () => {
     expect(removeButton).not.toBeInTheDocument();
   });
 
-  it("disables the Settings WinDivert removal action while the driver is active", async () => {
+  it("lets Settings retry cleanup of a still-loaded driver after leaving Packet Mode", async () => {
     statusSnapshotOverride = {
       platform: "windows", packetDriver: { ...installedWinDivert, driverActive: true },
     };
+    const removeSpy = vi.fn(async () => ({ ok: false, needsRestart: true, message: "Restart required." }));
+    removePacketDriverOverride = removeSpy;
     render(<App />);
     await screen.findByRole("heading", { name: "Protected" });
     fireEvent.click(getNavButton("Settings"));
-    expect(await screen.findByRole("button", { name: "Remove WinDivert" })).toBeDisabled();
+    const button = await screen.findByRole("button", { name: "Remove WinDivert" });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove WinDivert" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove WinDivert" }));
+    expect(await screen.findByText(/Restart Windows, then try again/i)).toBeInTheDocument();
+    expect(removeSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/WinDivert files are no longer on disk/i)).not.toBeInTheDocument();
   });
 
-  it("does not remove WinDivert from Settings if the driver becomes active before confirmation", async () => {
-    let driverActive = false;
+  it("does not remove WinDivert from Settings if Packet Mode resumes before confirmation", async () => {
+    let packet = false;
     statusSnapshotOverride = (snapshot) => ({
       ...snapshot, platform: "windows",
-      packetDriver: { ...installedWinDivert, driverActive },
+      configuredEngine: packet ? "packet" : snapshot.configuredEngine,
+      packetDriver: { ...installedWinDivert, driverActive: packet },
     });
     const removeSpy = vi.fn();
     removePacketDriverOverride = removeSpy;
@@ -1596,7 +1609,7 @@ describe("App", () => {
     fireEvent.click(getNavButton("Settings"));
     fireEvent.click(await screen.findByRole("button", { name: "Remove WinDivert" }));
     const dialog = await screen.findByRole("alertdialog", { name: "Remove WinDivert" });
-    driverActive = true;
+    packet = true;
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove WinDivert" }));
     expect(await screen.findByText(/WinDivert was not removed/i)).toBeInTheDocument();
     expect(removeSpy).not.toHaveBeenCalled();

@@ -166,7 +166,7 @@ const en = {
   btnResetNetwork: "Reset Network",
   winDivertLabel: "WinDivert driver",
   winDivertDesc: "Remove the downloaded driver files. Packet Mode will need to download them again.",
-  winDivertBlockedDesc: "Switch to TUN or Proxy and wait for WinDivert to unload before removing the driver files.",
+  winDivertBlockedDesc: "Switch to TUN or Proxy and wait for the switch to finish before removing the driver files.",
   btnResettingNetwork: "Resetting...",
   tutorialLabel: "Setup guide & tutorial",
   tutorialDesc:
@@ -363,7 +363,7 @@ const tr: SettingsDict = {
   btnResetNetwork: "Ağı Sıfırla",
   winDivertLabel: "WinDivert sürücüsü",
   winDivertDesc: "İndirilen sürücü dosyalarını kaldırın. Paket Modu bu dosyaları yeniden indirmek zorunda kalır.",
-  winDivertBlockedDesc: "Sürücü dosyalarını kaldırmadan önce TUN veya Proxy moduna geçin ve WinDivert’in devre dışı kalmasını bekleyin.",
+  winDivertBlockedDesc: "Sürücü dosyalarını kaldırmadan önce TUN veya Proxy moduna geçin ve geçişin tamamlanmasını bekleyin.",
   btnResettingNetwork: "Sıfırlanıyor...",
   tutorialLabel: "Kurulum rehberi ve tanıtım",
   tutorialDesc:

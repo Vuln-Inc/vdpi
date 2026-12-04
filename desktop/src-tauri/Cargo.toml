@@ -1,6 +1,6 @@
 [package]
 name = "vdpi-desktop"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2021"
 authors = ["Vuln-Inc"]
 description = "Native desktop GUI for vdpi anti-DPI engine"
@@ -17,6 +17,10 @@ crate-type = ["rlib"]
 [[bin]]
 name = "vdpi-desktop"
 path = "src/main.rs"
+
+[features]
+# Opt-in for standalone Windows portable builds, not per-user installers.
+windows-portable-admin = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

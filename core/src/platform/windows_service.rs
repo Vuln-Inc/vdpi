@@ -441,6 +441,9 @@ pub fn is_elevated() -> bool {
 fn classify_elevated_child_exit(exit_code: Dword) -> Result<()> {
     match exit_code {
         0 | STATUS_CONTROL_C_EXIT | DBG_TERMINATE_PROCESS => Ok(()),
+        code if code == vdpi_packet::driver::PACKET_DRIVER_RESTART_EXIT_CODE as Dword => {
+            Err(vdpi_packet::driver::PacketDriverRestartRequired.into())
+        }
         code if code >= 0x10000 => bail!(
             "elevated vdpi command failed (exit code {code} / 0x{code:08X}); \
              re-run from an elevated Administrator terminal to see full error output"
@@ -662,7 +665,10 @@ fn relaunch_elevated_and_wait_impl(args: &[String], require_success: bool) -> Re
         bail!("GetExitCodeProcess for elevated vdpi command failed with Win32 error {err}");
     }
 
-    if require_success && exit_code != 0 {
+    if require_success
+        && exit_code != 0
+        && exit_code != vdpi_packet::driver::PACKET_DRIVER_RESTART_EXIT_CODE as Dword
+    {
         bail!("elevated vdpi cleanup failed (exit code {exit_code})");
     }
     classify_elevated_child_exit(exit_code)
@@ -1250,6 +1256,32 @@ fn run_service_runtime(handle: ServiceStatusHandle, cfg: RuntimeConfig) -> Resul
     result
 }
 
+// Bulk downloads bypass the WinDivert handshake filter. Report actual octets on
+// the outbound interface, not intercepted packet lengths or synthesized traffic.
+pub async fn sample_packet_traffic(ctx: EngineContext, mut stop: watch::Receiver<bool>) {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestInterface, GetIfEntry2, MIB_IF_ROW2};
+    let mut previous = None;
+    while !*stop.borrow() {
+        let mut index = 0;
+        // Route lookup only: no connection or packet is sent to this address.
+        let current = if unsafe { GetBestInterface(u32::from_ne_bytes([192, 0, 2, 1]), &mut index) } == 0 {
+            let mut row = MIB_IF_ROW2 { InterfaceIndex: index, ..Default::default() };
+            (unsafe { GetIfEntry2(&mut row) } == 0).then_some( (unsafe { row.InterfaceLuid.Value }, row.OutOctets, row.InOctets))
+        } else { None };
+        if let (Some((id, tx, rx)), Some((prev_id, prev_tx, prev_rx))) = (current, previous) {
+            if id == prev_id && tx >= prev_tx && rx >= prev_rx {
+                ctx.telemetry.bytes_tx.fetch_add(tx - prev_tx, Ordering::Relaxed);
+                ctx.telemetry.bytes_rx.fetch_add(rx - prev_rx, Ordering::Relaxed);
+            }
+        }
+        previous = current;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+            _ = stop.changed() => break,
+        }
+    }
+}
+
 async fn run_packet_service_runtime(
     handle: ServiceStatusHandle,
     cfg: RuntimeConfig,
@@ -1290,6 +1322,21 @@ async fn run_packet_service_runtime(
         None
     };
 
+    let packet_cfg = vdpi_packet::PacketEngineConfig {
+        desync_tcp: true,
+        desync_udp: cfg.udp_desync_preburst,
+        bad_checksum_fake: true,
+        low_ttl_fake: 3,
+        split_pos: cfg.chunk_size.clamp(1, 32),
+        fake_repeats: 2,
+        block_quic: cfg.block_quic,
+        bypass_ips: Vec::new(),
+        driver_dir: None,
+    };
+    let packet_stats = Arc::new(vdpi_packet::PacketEngineStats::default());
+    let engine = vdpi_packet::windows::prepare_windivert_engine(
+        packet_cfg, Arc::clone(&packet_stats), shutdown_rx.clone(), ctx.clone(),
+    ).await?;
     let meta_dns = cfg.dns_addr.clone();
     let meta_fn: HealthMetaFn = Arc::new(move || HealthRuntimeMeta {
         engine: EngineMode::Packet,
@@ -1313,23 +1360,10 @@ async fn run_packet_service_runtime(
         None,
     );
 
-    let packet_cfg = vdpi_packet::PacketEngineConfig {
-        desync_tcp: true,
-        desync_udp: cfg.udp_desync_preburst,
-        bad_checksum_fake: true,
-        low_ttl_fake: 3,
-        split_pos: cfg.chunk_size.clamp(1, 32),
-        fake_repeats: 2,
-        block_quic: cfg.block_quic,
-        bypass_ips: Vec::new(),
-        driver_dir: None,
-    };
-    let packet_stats = Arc::new(vdpi_packet::PacketEngineStats::default());
+    tokio::spawn(sample_packet_traffic(ctx.clone(), shutdown_rx.clone()));
     let (packet_done_tx, mut packet_done_rx) = watch::channel(false);
-    let engine_shutdown_rx = shutdown_rx.clone();
     let mut packet_task = tokio::spawn(async move {
-        let res =
-            vdpi_packet::run_packet_engine(packet_cfg, packet_stats, engine_shutdown_rx).await;
+        let res = engine.await;
         let _ = packet_done_tx.send(true);
         res
     });
@@ -2606,37 +2640,7 @@ fn setup_cleanup_only_accepts_the_managed_service_command() {
 
 /// Stops and removes the `vdpi` Windows service. Returns `Ok(true)` if a service was removed.
 pub fn uninstall_windows_service() -> Result<bool> {
-    let scm = open_scm(SC_MANAGER_ALL_ACCESS)?;
-    let name_wide = to_wide_null(SERVICE_NAME);
-    let raw = unsafe {
-        OpenServiceW(
-            scm.0,
-            name_wide.as_ptr(),
-            SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE,
-        )
-    };
-    if raw.is_null() {
-        let err = unsafe { GetLastError() };
-        if err == ERROR_SERVICE_DOES_NOT_EXIST {
-            return Ok(false);
-        }
-        bail!("OpenServiceW('{SERVICE_NAME}') failed with Win32 error {err}");
-    }
-    let svc = ScmHandle(raw);
-
-    stop_service_handle(svc.0)?;
-
-    let deleted = unsafe { DeleteService(svc.0) };
-    if deleted == 0 {
-        let err = unsafe { GetLastError() };
-        if err != ERROR_SERVICE_MARKED_FOR_DELETE {
-            bail!("DeleteService('{SERVICE_NAME}') failed with Win32 error {err}");
-        }
-    }
-
-    drop(svc);
-    thread::sleep(Duration::from_millis(150));
-    Ok(true)
+    setup_managed_service(true)
 }
 
 /// Queries the status and configuration of the `vdpi` Windows service without requiring Admin rights.
@@ -3191,6 +3195,11 @@ mod tests {
         assert!(classify_elevated_child_exit(0).is_ok());
         assert!(classify_elevated_child_exit(STATUS_CONTROL_C_EXIT).is_ok());
         assert!(classify_elevated_child_exit(DBG_TERMINATE_PROCESS).is_ok());
+        let restart = classify_elevated_child_exit(
+            vdpi_packet::driver::PACKET_DRIVER_RESTART_EXIT_CODE as Dword,
+        )
+        .unwrap_err();
+        assert!(restart.is::<vdpi_packet::driver::PacketDriverRestartRequired>());
 
         let err_small = classify_elevated_child_exit(1).unwrap_err().to_string();
         assert!(err_small.contains("exit code 1"));

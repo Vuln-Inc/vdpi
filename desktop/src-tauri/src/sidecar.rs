@@ -1734,6 +1734,21 @@ fn classify_windows_launch_error(code: u32) -> SidecarOutcome {
 }
 
 #[cfg(any(target_os = "windows", test))]
+fn classify_windows_elevated_exit(
+    exit_code: u32,
+    params: &str,
+    allow_saved_needs_restart: bool,
+) -> Result<SidecarOutcome, vdpi_packet::driver::PacketDriverRestartRequired> {
+    if params == "packet-driver remove"
+        && exit_code == vdpi_packet::driver::PACKET_DRIVER_RESTART_EXIT_CODE as u32
+    {
+        Err(vdpi_packet::driver::PacketDriverRestartRequired)
+    } else {
+        Ok(classify_windows_exit_code(exit_code, allow_saved_needs_restart))
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
 fn classify_windows_exit_code(exit_code: u32, allow_saved_needs_restart: bool) -> SidecarOutcome {
     match exit_code {
         0 => SidecarOutcome::Ok(String::new()),
@@ -1793,8 +1808,9 @@ mod win_elevate {
     use vdpi::update::strip_windows_verbatim_prefix;
 
     use super::{
-        bounded_timeout_ms, build_windows_parameters, classify_windows_exit_code,
-        classify_windows_launch_error, resolve_windows_system32_dir_from, SidecarOutcome,
+        bounded_timeout_ms, build_windows_parameters, classify_windows_elevated_exit,
+        classify_windows_exit_code, classify_windows_launch_error, resolve_windows_system32_dir_from,
+        SidecarOutcome,
     };
 
     const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
@@ -1921,7 +1937,7 @@ mod win_elevate {
         params: &str,
         timeout_secs: u64,
         allow_saved_needs_restart: bool,
-    ) -> SidecarOutcome {
+    ) -> Result<SidecarOutcome, vdpi_packet::driver::PacketDriverRestartRequired> {
         // Initialize COM STA as documented by Microsoft for `ShellExecuteExW`.
         let _com_guard = ComStaGuard::init();
 
@@ -1960,13 +1976,13 @@ mod win_elevate {
         let ok = unsafe { ShellExecuteExW(&mut info) };
         if ok == 0 {
             let err = unsafe { GetLastError() };
-            return classify_windows_launch_error(err);
+            return Ok(classify_windows_launch_error(err));
         }
 
         if info.h_process == 0 {
-            return SidecarOutcome::Err(
+            return Ok(SidecarOutcome::Err(
                 "Elevated vdpi launch did not return a process handle.".to_string(),
-            );
+            ));
         }
 
         let process = ProcessHandleGuard(info.h_process);
@@ -1981,40 +1997,45 @@ mod win_elevate {
                 let got_exit = unsafe { GetExitCodeProcess(process.0, &mut exit_code) };
                 if got_exit == 0 {
                     let err = unsafe { GetLastError() };
-                    return SidecarOutcome::Err(format!(
+                    return Ok(SidecarOutcome::Err(format!(
                         "Failed to read elevated vdpi exit code (Win32 error {err})."
-                    ));
+                    )));
                 }
-                classify_windows_exit_code(exit_code, allow_saved_needs_restart)
+                classify_windows_elevated_exit(exit_code, params, allow_saved_needs_restart)
             }
             WAIT_TIMEOUT => {
                 // Best-effort termination; may return ACCESS_DENIED from medium IL to elevated IL.
                 unsafe {
                     let _ = TerminateProcess(process.0, 1);
                 }
-                SidecarOutcome::Err(format!(
+                Ok(SidecarOutcome::Err(format!(
                     "Elevated vdpi command timed out after {}s.",
                     timeout_secs.max(1)
-                ))
+                )))
             }
             other => {
                 let err = unsafe { GetLastError() };
-                SidecarOutcome::Err(format!(
+                Ok(SidecarOutcome::Err(format!(
                     "Waiting for elevated vdpi command failed (result {other}, Win32 error {err})."
-                ))
+                )))
             }
         }
     }
 
-    pub(super) fn run_elevated(
+    pub(super) fn run_elevated(bin: &Path, args: &[&str], timeout_secs: u64, allow_saved_needs_restart: bool) -> SidecarOutcome {
+        run_elevated_checked(bin, args, timeout_secs, allow_saved_needs_restart)
+            .unwrap_or_else(|err| SidecarOutcome::Err(err.to_string()))
+    }
+
+    pub(super) fn run_elevated_checked(
         bin: &Path,
         args: &[&str],
         timeout_secs: u64,
         allow_saved_needs_restart: bool,
-    ) -> SidecarOutcome {
+    ) -> Result<SidecarOutcome, vdpi_packet::driver::PacketDriverRestartRequired> {
         let params = match build_windows_parameters(args) {
             Ok(p) => p,
-            Err(err) => return SidecarOutcome::Err(err),
+            Err(err) => return Ok(SidecarOutcome::Err(err)),
         };
         let clean_bin = strip_windows_verbatim_prefix(bin);
 
@@ -2033,17 +2054,17 @@ mod win_elevate {
             }) {
             Ok(h) => h,
             Err(err) => {
-                return SidecarOutcome::Err(format!(
+                return Ok(SidecarOutcome::Err(format!(
                     "Failed to spawn elevation helper thread: {err}"
-                ));
+                )));
             }
         };
 
         match handle.join() {
             Ok(outcome) => outcome,
-            Err(_) => SidecarOutcome::Err(
+            Err(_) => Ok(SidecarOutcome::Err(
                 "Elevated vdpi helper thread panicked before completing.".to_string(),
-            ),
+            )),
         }
     }
 
@@ -2938,6 +2959,15 @@ pub fn run_vdpi_cli_elevated(args: &[&str], timeout_secs: u64) -> SidecarOutcome
         Err(err) => return SidecarOutcome::Err(err),
     };
     run_resolved_vdpi_cli_elevated(&bin, args, timeout_secs, allow_saved_needs_restart)
+}
+
+#[cfg(windows)]
+pub fn remove_win_divert_elevated() -> Result<SidecarOutcome, vdpi_packet::driver::PacketDriverRestartRequired> {
+    let bin = match resolve_vdpi_cli_binary_for_elevation(false) {
+        Ok(path) => path,
+        Err(err) => return Ok(SidecarOutcome::Err(err)),
+    };
+    win_elevate::run_elevated_checked(&bin, &["packet-driver", "remove"], 60, false)
 }
 
 struct TempFileGuard {
@@ -4719,6 +4749,21 @@ mod tests {
             format_non_zero_detail("vdpi command", None, "", ""),
             "vdpi command was terminated before completing."
         );
+    }
+
+    #[test]
+    fn windows_cleanup_restart_exit_is_scoped_to_remove() {
+        let restart = vdpi_packet::driver::PACKET_DRIVER_RESTART_EXIT_CODE as u32;
+        let params = build_windows_parameters(&["packet-driver", "remove"]).unwrap();
+        assert!(classify_windows_elevated_exit(restart, &params, false).is_err());
+        assert!(matches!(
+            classify_windows_elevated_exit(restart, "packet-driver install", false),
+            Ok(SidecarOutcome::Err(_))
+        ));
+        assert!(matches!(
+            classify_windows_elevated_exit(2, &params, false),
+            Ok(SidecarOutcome::Err(_))
+        ));
     }
 
     #[test]
