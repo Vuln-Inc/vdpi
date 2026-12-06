@@ -1,7 +1,1 @@
-- Added Windows Desktop Setup and kept the portable ZIP.
-- Added verified Wintun downloads in Windows Desktop. Proxy Mode still works without Wintun.
-- Added a local Console on Desktop, Android, and iOS for client events. Copied logs exclude traffic, destinations, and credentials.
-- Fixed Windows LAN address detection when a tunnel owns the default route.
-- Fixed Desktop Auto-Probe results that counted successful TLS replies as failures.
-- Fixed the update action in Desktop Settings for packages that support in-app updates.
-- Simplified the Packet Mode warning and added an option to remove vdpi's WinDivert files after switching modes on Windows.
+- Windows Desktop Setup copies pinned wintun.dll next to the app so TUN Mode starts without a separate Wintun download.

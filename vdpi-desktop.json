@@ -1,12 +1,12 @@
 {
-    "version": "0.7.1",
+    "version": "0.7.3",
     "description": "Native desktop GUI for the self-healing vdpi anti-DPI engine",
     "homepage": "https://vuln-inc.github.io/vdpi/",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Vuln-Inc/vdpi/releases/download/v0.7.1/vdpi-desktop-windows-x86_64-portable.zip",
-            "hash": "2907bf3a7fb6cbcae833a6dbf0c1a75398729b8c0f5bd64f89cfef187dbe91fb"
+            "url": "https://github.com/Vuln-Inc/vdpi/releases/download/v0.7.3/vdpi-desktop-windows-x86_64-portable.zip",
+            "hash": "9e07f74079966eb83b87f844d503d52c9fc782794e761f610c7896e74ae200f2"
         }
     },
     "bin": [

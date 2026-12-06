@@ -21,6 +21,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "0.7.3",
+          "buildVersion": "26",
+          "date": "2026-12-06T22:54:30Z",
+          "localizedDescription": "- Windows Desktop Setup copies pinned wintun.dll next to the app so TUN Mode starts without a separate Wintun download.",
+          "downloadURL": "https://github.com/Vuln-Inc/vdpi/releases/download/v0.7.3/vdpi-ios-unsigned.ipa",
+          "size": 8299355,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.7.1",
           "buildVersion": "24",
           "date": "2026-12-02T20:39:38Z",
@@ -127,11 +136,11 @@
         ],
         "privacy": {}
       },
-      "version": "0.7.1",
-      "versionDate": "2026-12-02T20:39:38Z",
-      "versionDescription": "- Added a local Console for client events. Copied logs exclude traffic, destinations, and credentials.",
-      "downloadURL": "https://github.com/Vuln-Inc/vdpi/releases/download/v0.7.1/vdpi-ios-unsigned.ipa",
-      "size": 8297800
+      "version": "0.7.3",
+      "versionDate": "2026-12-06T22:54:30Z",
+      "versionDescription": "- Windows Desktop Setup copies pinned wintun.dll next to the app so TUN Mode starts without a separate Wintun download.",
+      "downloadURL": "https://github.com/Vuln-Inc/vdpi/releases/download/v0.7.3/vdpi-ios-unsigned.ipa",
+      "size": 8299355
     }
   ],
   "news": []
