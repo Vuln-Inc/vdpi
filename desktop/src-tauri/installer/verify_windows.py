@@ -9,6 +9,7 @@ import zipfile
 
 
 BINARIES = ("vdpi-desktop.exe", "vdpi.exe")
+WINTUN_FILES = ("wintun.dll", "WINTUN-LICENSE.txt")
 UNINSTALLER = "uninstall.exe"
 # Temporary UI and installer support files from the pinned Tauri/NSIS template.
 NSIS_SUPPORT = {
@@ -18,7 +19,7 @@ NSIS_SUPPORT = {
     "$PLUGINSDIR/nsis_tauri_utils.dll",
     "$PLUGINSDIR/StartMenu.dll",
 }
-REQUIRED = {*BINARIES, UNINSTALLER}
+REQUIRED = {*BINARIES, *WINTUN_FILES, UNINSTALLER}
 
 
 def validate_payload(listing):
@@ -64,10 +65,10 @@ def verify_installer(seven_zip, installer, portable_zip):
             extracted = Path(temp) / name
             if not extracted.is_file() or extracted.stat().st_size == 0:
                 raise ValueError(f"missing or empty extracted NSIS member: {name}")
-        for name in BINARIES:
+        for name in (*BINARIES, *WINTUN_FILES):
             with (Path(temp) / name).open("rb") as binary:
                 verify_binary(name, binary, portable)
-    print(f"Verified app-only NSIS payload: {installer}")
+    print(f"Verified Windows NSIS payload: {installer}")
 
 
 def main():

@@ -85,6 +85,8 @@ The compiled binary is written to `target\x86_64-pc-windows-msvc\release\vdpi.ex
 
 Desktop TUN mode on Windows (`--tun` / `engine = "tun"`) loads the signed WireGuard **Wintun** user-mode driver DLL (`wintun.dll`, `amd64` build from [wintun.net](https://www.wintun.net/)):
 
+- **Desktop Setup**: Copies wintun.dll next to vdpi-desktop.exe.
+
 - **Local development / portable runs**: Place `wintun.dll` in the same directory as `vdpi.exe` (e.g., `target\release\wintun.dll`).
 - **Installed Windows Service (`vdpi install`)**: Place `wintun.dll` alongside the installed executable at `%ProgramFiles%\vdpi\bin\wintun.dll`.
 - **Proxy mode (`--proxy`)**: Does not require `wintun.dll`.

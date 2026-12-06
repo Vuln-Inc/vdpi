@@ -7,7 +7,7 @@
 Engelli siteleri ve çevrimiçi oyunları kendi cihazınızda açın.  
 vdpi masaüstü ve mobilde %100 yerel olarak çalışır, dış aktarma sunucusu veya uzak sunucu kullanmaz. Trafiğiniz doğrudan internete gider.
 
-[![Sürüm](https://img.shields.io/badge/Release-v0.7.1-38bdf8?style=for-the-badge&logo=github)](https://github.com/Vuln-Inc/vdpi/releases/latest)
+[![Sürüm](https://img.shields.io/badge/Release-v0.7.3-38bdf8?style=for-the-badge&logo=github)](https://github.com/Vuln-Inc/vdpi/releases/latest)
 [![Lisans: MIT](https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge)](./LICENSE)
 [![Platformlar](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-818cf8?style=for-the-badge)](#kurulum)
 
@@ -65,9 +65,9 @@ Tüm indirme seçeneklerine [vuln-inc.github.io/vdpi](https://vuln-inc.github.io
 
 #### Windows (Windows 10 ve 11)
 
-[vdpi Desktop kurulum dosyasını](https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-windows-x86_64-setup.exe) çalıştırın. Başlat menüsünden **vdpi Desktop**'ı açın. Kurulum yalnızca uygulamayı ve komut satırı aracını yükler. WebView2 gereklidir.
+[vdpi Desktop kurulum dosyasını](https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-windows-x86_64-setup.exe) çalıştırın. Başlat menüsünden **vdpi Desktop**'ı açın. Kurulum masaüstü uygulamasını yükler ve doğrulanmış Wintun dosyasını yanına kopyalar. WebView2 gereklidir.
 
-Tam PC koruması için **Kurulum** ekranında **Doğrulanmış Wintun'u indir** düğmesini seçin. Proxy Modu Wintun gerektirmez.
+Proxy Modu Wintun gerektirmez.
 
 Taşınabilir sürüm için [vdpi-desktop-windows-x86_64-portable.zip](https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-windows-x86_64-portable.zip) arşivini çıkarın ve `vdpi-desktop.exe` dosyasını açın.
 

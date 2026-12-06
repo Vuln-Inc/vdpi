@@ -6,7 +6,7 @@ import { ConsoleView } from "../views/ConsoleView";
 vi.mock("../lib/ipc", () => ({ getConsoleLog: vi.fn() }));
 
 const report = [
-  "vdpi desktop console v0.7.2 (windows/x86_64)",
+  "vdpi desktop console v0.7.3 (windows/x86_64)",
   "vdpi engine console v2 (UTC epoch milliseconds)",
   "#1 1796330846157 [info] [startup] desktop application started",
   "#2 1796330846584 [debug] [status] [error] in the message, not the level",

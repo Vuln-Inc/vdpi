@@ -3,7 +3,9 @@
     "useLocalToolsDir": true,
     "createUpdaterArtifacts": false,
     "resources": {
-      "target/windows-installer/vdpi.exe": "vdpi.exe"
+      "target/windows-installer/vdpi.exe": "vdpi.exe",
+      "target/windows-installer/wintun.dll": "wintun.dll",
+      "target/windows-installer/WINTUN-LICENSE.txt": "WINTUN-LICENSE.txt"
     },
     "windows": {
       "allowDowngrades": false,

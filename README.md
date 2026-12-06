@@ -7,7 +7,7 @@
 Open blocked websites and online games on your own device.  
 vdpi runs 100% locally on desktop and mobile with no external relays or remote servers. Your traffic goes straight to the internet.
 
-[![Release](https://img.shields.io/badge/Release-v0.7.1-38bdf8?style=for-the-badge&logo=github)](https://github.com/Vuln-Inc/vdpi/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v0.7.3-38bdf8?style=for-the-badge&logo=github)](https://github.com/Vuln-Inc/vdpi/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge)](./LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-818cf8?style=for-the-badge)](#install)
 
@@ -65,9 +65,9 @@ You can also browse all downloads at [vuln-inc.github.io/vdpi](https://vuln-inc.
 
 #### Windows (Windows 10 and 11)
 
-Run [vdpi Desktop Setup](https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-windows-x86_64-setup.exe), then open **vdpi Desktop** from Start. Setup installs the app and CLI only. It requires WebView2.
+Run [vdpi Desktop Setup](https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-windows-x86_64-setup.exe), then open **vdpi Desktop** from Start. Setup installs the desktop app and copies pinned Wintun next to it. It requires WebView2.
 
-For full-PC protection, open **Installation** and select **Download verified Wintun**. Proxy Mode does not require Wintun.
+Proxy Mode does not require Wintun.
 
 For a portable copy, extract [vdpi-desktop-windows-x86_64-portable.zip](https://github.com/Vuln-Inc/vdpi/releases/latest/download/vdpi-desktop-windows-x86_64-portable.zip) and open `vdpi-desktop.exe`.
 

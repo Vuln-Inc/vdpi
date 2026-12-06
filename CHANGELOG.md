@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-07
+
+- Windows Desktop Setup copies pinned wintun.dll next to the app so TUN Mode starts without a separate Wintun download.
+
 ## [0.7.2] - 2026-12-03
 
 - Fixed switching to Packet Mode when the Windows background service uses an older engine build.
@@ -328,7 +332,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Configured `CODE_SIGN_ENTITLEMENTS` in iOS `project.yml` so XcodeGen preserves `.entitlements` files.
 - Fixed release workflow entitlement verification and restricted automatic release runs to version tags and manual dispatch.
 
-[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/Vuln-Inc/vdpi/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/Vuln-Inc/vdpi/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/Vuln-Inc/vdpi/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/Vuln-Inc/vdpi/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Vuln-Inc/vdpi/compare/v0.6.6...v0.7.0

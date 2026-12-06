@@ -469,7 +469,7 @@ function ensureStyles(): void {
 function formatVersionPill(version: string | undefined | null): string {
   const trimmed = version?.trim();
   const normalized = trimmed ? trimmed.replace(/^[vV]/, "") : "";
-  const base = normalized.length > 0 ? normalized : "0.7.2";
+  const base = normalized.length > 0 ? normalized : "0.7.3";
   return `v${base}`;
 }
 

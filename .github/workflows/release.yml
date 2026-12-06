@@ -815,7 +815,7 @@ jobs:
             $zip.Dispose()
           }
           Write-Host "Verified Windows desktop portable archive (vdpi-desktop.exe + vdpi.exe + SHA-256-verified wintun.dll [$actualPortableDllSha256] + WINTUN-LICENSE.txt)"
-      - name: Build & Verify App-Only Windows Desktop Installer
+      - name: Build & Verify Windows Desktop Installer
         id: installer
         shell: pwsh
         run: |
@@ -824,6 +824,14 @@ jobs:
           $stageDir = 'desktop/src-tauri/target/windows-installer'
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
           Copy-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/vdpi.exe' -Destination "$stageDir/vdpi.exe" -Force
+          if (-not $env:WINTUN_DLL_PATH -or -not (Test-Path -LiteralPath $env:WINTUN_DLL_PATH)) {
+            throw "WINTUN_DLL_PATH is missing or invalid: '$($env:WINTUN_DLL_PATH)'"
+          }
+          if (-not $env:WINTUN_LICENSE_PATH -or -not (Test-Path -LiteralPath $env:WINTUN_LICENSE_PATH)) {
+            throw "WINTUN_LICENSE_PATH is missing or invalid: '$($env:WINTUN_LICENSE_PATH)'"
+          }
+          Copy-Item -LiteralPath $env:WINTUN_DLL_PATH -Destination "$stageDir/wintun.dll" -Force
+          Copy-Item -LiteralPath $env:WINTUN_LICENSE_PATH -Destination "$stageDir/WINTUN-LICENSE.txt" -Force
 
           # Reuse the portable GUI build as-is; the Tauri updater is not used.
           npx --prefix desktop/ui tauri bundle --config $installerConfig --bundles nsis --target x86_64-pc-windows-msvc --ci --no-binary-patching
@@ -1452,7 +1460,7 @@ jobs:
             sed "s|__BASE_URL__|${BASE_URL}|g" <<'EOF'
           ## Downloads
 
-          Desktop GUI packages include the `vdpi` engine. The Windows setup adds `vdpi Desktop` to Start and leaves tunnel setup to the app. The Windows portable ZIP also includes `wintun.dll`.
+          Desktop GUI packages include the `vdpi` engine. The Windows setup adds `vdpi Desktop` to Start and copies the pinned `wintun.dll` beside the app. The Windows portable ZIP also includes `wintun.dll`.
 
           | Platform | File | Notes |
           | :--- | :--- | :--- |
